@@ -1,0 +1,43 @@
+{
+  "bundle_sha256": "5a0526133c4ee4d55f5d86be0976b7b1ec619b0285aa627c9870f8abd935d66b",
+  "dependencies": {
+    "requirements": []
+  },
+  "description": "Runs Claude Code, Codex CLI, and OpenCode translators inside an isolated managed container.",
+  "endpoints": [],
+  "files": {
+    "README.md": "9769e5c4a344e0d6d701d6a2ea07313101bbc2cf5e9aaac293cda87c01b2fca0"
+  },
+  "id": "ai_harness",
+  "kind": "service",
+  "kind_api": "bazarr.service.v1",
+  "min_host_version": "2.8.0",
+  "name": "AI Harness",
+  "permissions": [
+    "docker",
+    "network"
+  ],
+  "platforms": [
+    "linux-x86_64",
+    "linux-aarch64"
+  ],
+  "provides": [
+    "ai_harness.v1"
+  ],
+  "requires": [],
+  "runtime": {
+    "artifact": "oci",
+    "image": "ghcr.io/lavx/bazarr-ai-harness",
+    "index_digest": "sha256:b3247f26140ced9913a6da6f70543640987f227e40f7c77d81148a4507eeddae",
+    "process": "daemon"
+  },
+  "schema_version": 2,
+  "source": {
+    "commit": "0000000000000000000000000000000000000000",
+    "path": "plugins/ai_harness",
+    "ref": "main",
+    "repo": "LavX/bazarr-plugin-catalog",
+    "type": "github"
+  },
+  "version": "0.1.0"
+}

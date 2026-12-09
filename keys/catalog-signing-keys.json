@@ -1,0 +1,14 @@
+{
+  "key_file_version": 1,
+  "keys": [
+    {
+      "added": "2026-12-09",
+      "algorithm": "ed25519",
+      "key_id": "96475610df303c6d",
+      "public_key": "WCo/swNk6Ie+bD0PLS4Gap4CQM0BTmH2etNEPx1C334="
+    }
+  ],
+  "revocations": [],
+  "root_key_id": "92e723ae063b7414",
+  "signature": "cjbS5hxz2XIHrFCU4mvMpY3/Uepqv8eBjuzbl5vLLVbHOotu8CFQI8IAb+ysTSivg+LqCJq68CExbgXbAOzRBQ=="
+}

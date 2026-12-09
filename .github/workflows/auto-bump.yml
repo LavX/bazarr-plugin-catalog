@@ -1,0 +1,118 @@
+name: Auto bump plugin release
+
+on:
+  repository_dispatch:
+    types: [plugin-release, service-image-release]
+  workflow_dispatch:
+    inputs:
+      event_type:
+        description: Dispatch event type to simulate
+        type: choice
+        required: true
+        default: plugin-release
+        options:
+          - plugin-release
+          - service-image-release
+      plugin:
+        description: Plugin id (for plugin-release)
+        type: string
+        default: ai_translator
+      version:
+        description: Plugin version without v prefix (for plugin-release)
+        type: string
+        default: ""
+      digest:
+        description: OCI index digest sha256:... (for service-image-release)
+        type: string
+        default: ""
+      tag:
+        description: Source release tag
+        type: string
+        default: ""
+      ref:
+        description: Source ref
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  bump:
+    name: Open beta bump PR
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: beta
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Apply bump to beta checkout
+        id: bump
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_ACTION: ${{ github.event.action }}
+          CLIENT_PAYLOAD: ${{ toJson(github.event.client_payload) }}
+          INPUT_EVENT_TYPE: ${{ inputs.event_type }}
+          INPUT_PLUGIN: ${{ inputs.plugin }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_DIGEST: ${{ inputs.digest }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_REF: ${{ inputs.ref }}
+        run: |
+          if [ "$EVENT_NAME" = "repository_dispatch" ]; then
+            event_type="$DISPATCH_ACTION"
+            payload="$CLIENT_PAYLOAD"
+          else
+            event_type="$INPUT_EVENT_TYPE"
+            payload="$(python3 -c '
+          import json, os
+          print(json.dumps({
+              "plugin": os.environ["INPUT_PLUGIN"],
+              "version": os.environ["INPUT_VERSION"],
+              "digest": os.environ["INPUT_DIGEST"],
+              "tag": os.environ["INPUT_TAG"],
+              "ref": os.environ["INPUT_REF"],
+          }))
+          ')"
+          fi
+          python3 -B scripts/auto_bump.py \
+            --event-type "$event_type" \
+            --payload-json "$payload" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Run catalog validation and tests
+        if: steps.bump.outputs.changed == 'true'
+        run: |
+          python3 -B -m sdk validate
+          python3 -B -m unittest -v tests.test_auto_bump tests.test_plugin_feed
+
+      - name: Push branch and open PR to beta
+        if: steps.bump.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ steps.bump.outputs.branch }}
+          TITLE: ${{ steps.bump.outputs.title }}
+          BODY: ${{ steps.bump.outputs.body }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add catalog.json plugins
+          if git diff --cached --quiet; then
+            echo "No staged changes; skipping PR."
+            exit 0
+          fi
+          git commit -m "$TITLE"
+          git push --force-with-lease origin "HEAD:refs/heads/$BRANCH"
+          existing="$(gh pr list --base beta --head "$BRANCH" --state open --json url --jq '.[0].url // empty')"
+          if [ -z "$existing" ]; then
+            gh pr create --base beta --head "$BRANCH" --title "$TITLE" --body "$BODY"
+          else
+            echo "Updated existing PR: $existing"
+          fi

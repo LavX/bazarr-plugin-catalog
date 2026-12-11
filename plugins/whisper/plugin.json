@@ -1,5 +1,5 @@
 {
-  "bundle_sha256": "637ada1a35d32adc9f5925079c5c5f59af6cfa065607d744893661ba0cb847d4",
+  "bundle_sha256": "6da8b15aa37c5caac853c1d536a8262e33b7e5eabfd6129604dd834263cd6734",
   "dependencies": {
     "requirements": [
       {
@@ -99,7 +99,7 @@
   "entry_class": "WhisperPlugin",
   "entry_module": "whisper",
   "files": {
-    "whisper.py": "09e903e5f2fdd3abad3bcc77e2e7e280b0f4925ba8ac8ade9e46ca4ed49db037"
+    "whisper.py": "2e113ffbe27cbe19c2fa1d2afaf8ff26ab3114bc2196ac08a50ff93ac64b4f70"
   },
   "id": "whisper",
   "kind": "transcriber",
@@ -162,6 +162,13 @@
         "type": "options"
       },
       {
+        "default": "",
+        "description": "Optional direct path to a local GGML .bin model file (overrides the dropdown model in local mode).",
+        "key": "custom_model_path",
+        "label": "Custom Local GGML Model Path",
+        "type": "text"
+      },
+      {
         "default": 0,
         "description": "CPU threads for local Whisper (0 = automatic).",
         "key": "threads",
@@ -221,7 +228,7 @@
       },
       {
         "default": false,
-        "description": "Enable Voice Activity Detection on external Whisper ASR servers.",
+        "description": "Enable Silero Voice Activity Detection (locally via whisper.cpp or on external Whisper ASR servers) to skip silence and music.",
         "key": "vad_filter",
         "label": "VAD Filter",
         "type": "toggle"
@@ -292,5 +299,5 @@
     "repo": "LavX/bazarr-plugin-catalog",
     "type": "github"
   },
-  "version": "2.0.0"
+  "version": "2.1.0"
 }

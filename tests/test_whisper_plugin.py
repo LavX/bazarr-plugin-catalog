@@ -152,6 +152,122 @@ class WhisperPluginBehaviorTests(unittest.TestCase):
             self.assertTrue(deleted["deleted"])
             self.assertFalse((models_dir / "ggml-base.bin").exists())
 
+    def test_local_silero_vad_and_custom_ggml_models(self):
+        import tempfile
+        from types import SimpleNamespace
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            models_dir = Path(tmp) / "models"
+            models_dir.mkdir()
+            custom_local_bin = Path(tmp) / "my-distil-v3.bin"
+            custom_local_bin.write_bytes(b"GGML" + b"\x00" * 1024)
+
+            engine = self.mod.LocalWhisperEngine(models_dir=models_dir)
+
+            def fake_download(url, dest, *, expected_sha256=None, **_kwargs):
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(b"GGML" + b"\x01" * 2048)
+                return dest.stat().st_size
+
+            with mock.patch.object(self.mod, "_download_file_verified", side_effect=fake_download) as dl_mock:
+                # 1. Pre-download and delete Silero VAD
+                vad_res = engine.download_model(self.mod.SILERO_VAD_MODEL_ID)
+                self.assertEqual(vad_res["model"], "silero-vad")
+                self.assertTrue(vad_res["downloaded"])
+                self.assertTrue(engine.vad_downloaded())
+                self.assertEqual(dl_mock.call_args.kwargs["expected_sha256"], self.mod.SILERO_VAD_SHA256)
+
+                # 2. Download a custom GGML model over HTTPS
+                custom_res = engine.download_model(
+                    "https://huggingface.co/distil-whisper/distil-large-v3-ggml/resolve/main/ggml-distil-large-v3.bin",
+                    custom_name="distil-large-v3",
+                )
+                self.assertEqual(custom_res["model"], "custom/distil-large-v3")
+                self.assertTrue(custom_res["path"].endswith("custom/distil-large-v3.bin"))
+                self.assertTrue(custom_res["downloaded"])
+
+                # Reject insecure HTTP URLs and path-traversal model IDs
+                with self.assertRaises(Exception):
+                    engine.download_model("http://example.com/ggml-bad.bin")
+                with self.assertRaises(Exception):
+                    engine.delete_model("custom/../escape")
+
+                # Custom model appears in local model listing
+                listed = engine.list_models()
+                custom_opt = next(m for m in listed if m["value"] == "custom/distil-large-v3")
+                self.assertTrue(custom_opt["downloaded"])
+                self.assertTrue(custom_opt["custom"])
+
+                # 3. Verify LocalWhisperEngine.transcribe forwards vad + vad_model_path to Model.transcribe
+                transcribe_calls = []
+
+                class _FakeModel:
+                    def transcribe(self, audio, **kwargs):
+                        transcribe_calls.append(kwargs)
+                        return [SimpleNamespace(t0=0, t1=150, text="Clean speech")]
+
+                with mock.patch.object(engine, "_load_model", return_value=_FakeModel()) as load_mock:
+                    srt = engine.transcribe(
+                        b"\x00\x01" * 160,
+                        model_name="custom/distil-large-v3",
+                        custom_model_path=str(custom_local_bin),
+                        language_alpha2="en",
+                        translate=False,
+                        threads=4,
+                        initial_prompt="",
+                        temperature=None,
+                        word_timestamps=False,
+                        vad_filter=True,
+                    )
+                self.assertIn(b"Clean speech", srt)
+                load_mock.assert_called_once_with(
+                    "custom/distil-large-v3",
+                    4,
+                    custom_model_path=str(custom_local_bin),
+                    ctx=None,
+                )
+                self.assertTrue(transcribe_calls[0]["vad"])
+                self.assertEqual(transcribe_calls[0]["vad_model_path"], str(engine.vad_model_path()))
+
+                # 4. Plugin test() reports vad_downloaded and checks custom_model_path
+                with mock.patch.object(
+                    engine,
+                    "available_info",
+                    return_value={"engine": "whisper.cpp (pywhispercpp)", "version": "1.5.1", "cpu_count": 8},
+                ):
+                    plugin = self.mod.WhisperPlugin(
+                        ffmpeg_prober=lambda _p: "ffmpeg version 7.1",
+                        local_engine=engine,
+                    )
+                    ok_probe = plugin.test(
+                        {
+                            "api_mode": "local",
+                            "model": "custom/distil-large-v3",
+                            "custom_model_path": str(custom_local_bin),
+                            "vad_filter": True,
+                        },
+                        {},
+                    )
+                    self.assertTrue(ok_probe["ok"])
+                    self.assertTrue(ok_probe["vad_downloaded"])
+                    self.assertTrue(ok_probe["model_downloaded"])
+
+                    with self.assertRaises(self.mod.PluginError):
+                        plugin.test(
+                            {
+                                "api_mode": "local",
+                                "custom_model_path": str(Path(tmp) / "does-not-exist.bin"),
+                            },
+                            {},
+                        )
+
+                # 5. Delete custom model and Silero VAD
+                self.assertTrue(engine.delete_model("custom/distil-large-v3")["deleted"])
+                self.assertFalse(any(m["value"] == "custom/distil-large-v3" for m in engine.list_models()))
+                self.assertTrue(engine.delete_model(self.mod.SILERO_VAD_MODEL_ID)["deleted"])
+                self.assertFalse(engine.vad_downloaded())
+
     def test_options_discovers_live_models_and_prioritizes_whisper(self):
         fake = _FakeHttpClient(
             {

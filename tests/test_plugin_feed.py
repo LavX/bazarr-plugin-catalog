@@ -757,9 +757,9 @@ class Python315MatrixTests(PluginFeedTestCase):
             cwd=ROOT, capture_output=True, text=True, check=True,
         )
         matrix = json.loads(result.stdout)
-        self.assertEqual(matrix["python_requires"], ">=3.12,<3.16")
-        self.assertEqual(matrix["python_versions"], ["3.12", "3.13", "3.14", "3.15"])
-        self.assertEqual(matrix["abi_tags"], ["cp312", "cp313", "cp314", "cp315", "abi3"])
+        self.assertEqual(matrix["python_requires"], ">=3.13,<3.16")
+        self.assertEqual(matrix["python_versions"], ["3.13", "3.14", "3.15"])
+        self.assertEqual(matrix["abi_tags"], ["cp313", "cp314", "cp315", "abi3"])
 
     def test_ai_translator_covers_cp315_and_pydantic_core_is_guarded(self):
         body = cli.build_signed_feed(ROOT, "beta")

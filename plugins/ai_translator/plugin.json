@@ -166,7 +166,6 @@
     "windows-x86_64"
   ],
   "python_tags": [
-    "cp312",
     "cp313",
     "cp314",
     "cp315"

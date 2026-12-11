@@ -1,0 +1,43 @@
+{
+  "bundle_sha256": "db19e43a1d5c0d90cb6813337e93a1b119f7c253b075ddcc0b0d12de142661f2",
+  "dependencies": {
+    "requirements": []
+  },
+  "description": "Runs transcribe.cpp Vulkan GGUF models (Whisper Large-v3-Turbo and Parakeet TDT v3) with built-in Silero VAD on AMD and Intel GPUs (/dev/dri) inside an isolated managed container (~14.5 GB image; models auto-download into persistent cache).",
+  "endpoints": [],
+  "files": {
+    "README.md": "519bec85cd35bc28765233ddda1e14d0ca688c255cd06b1007da10edb0f0b9e2"
+  },
+  "id": "whisper_gpu_vulkan",
+  "kind": "service",
+  "kind_api": "bazarr.service.v1",
+  "min_host_version": "2.8.1",
+  "name": "Whisper GPU (AMD / Intel Vulkan)",
+  "permissions": [
+    "docker",
+    "network"
+  ],
+  "platforms": [
+    "linux-x86_64"
+  ],
+  "provides": [
+    "whisper_gpu.v1",
+    "whisper_gpu_vulkan.v1"
+  ],
+  "requires": [],
+  "runtime": {
+    "artifact": "oci",
+    "image": "ghcr.io/godsquantum/speaches-reloaded",
+    "index_digest": "sha256:9f4bacbd09bb88a9106c13a799cf0b1d2e097442d9912bde1f74570bbe0bb2ae",
+    "process": "daemon"
+  },
+  "schema_version": 2,
+  "source": {
+    "commit": "0000000000000000000000000000000000000000",
+    "path": "plugins/whisper_gpu_vulkan",
+    "ref": "main",
+    "repo": "LavX/bazarr-plugin-catalog",
+    "type": "github"
+  },
+  "version": "0.9.0"
+}

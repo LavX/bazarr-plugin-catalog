@@ -1,0 +1,44 @@
+{
+  "bundle_sha256": "a15a393ab6a3a151dcbd75e5b394b7c8578059c7e54f09537e007bf6ac386f96",
+  "dependencies": {
+    "requirements": []
+  },
+  "description": "Runs Whisper Large-v3-Turbo and NVIDIA Parakeet TDT v3 on NVIDIA GPUs (CUDA) inside an isolated managed container.",
+  "endpoints": [],
+  "files": {
+    "README.md": "e3e5b0d0143bfa942fa8b6142905e748f06eaeb9f6b3034dc76950639e0c3421"
+  },
+  "id": "whisper_gpu_cuda",
+  "kind": "service",
+  "kind_api": "bazarr.service.v1",
+  "min_host_version": "2.8.1",
+  "name": "Whisper GPU (NVIDIA CUDA)",
+  "permissions": [
+    "docker",
+    "network"
+  ],
+  "platforms": [
+    "linux-x86_64",
+    "linux-aarch64"
+  ],
+  "provides": [
+    "whisper_gpu.v1",
+    "whisper_gpu_cuda.v1"
+  ],
+  "requires": [],
+  "runtime": {
+    "artifact": "oci",
+    "image": "ghcr.io/speaches-ai/speaches",
+    "index_digest": "sha256:6ec12ebf890a17e0d4b242a8ba9e0eb1fb836e60e8a3c857aea9838d541579ac",
+    "process": "daemon"
+  },
+  "schema_version": 2,
+  "source": {
+    "commit": "0000000000000000000000000000000000000000",
+    "path": "plugins/whisper_gpu_cuda",
+    "ref": "main",
+    "repo": "LavX/bazarr-plugin-catalog",
+    "type": "github"
+  },
+  "version": "0.9.0"
+}

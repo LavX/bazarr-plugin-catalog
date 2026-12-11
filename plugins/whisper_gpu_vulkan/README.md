@@ -1,0 +1,1 @@
+Managed AMD and Intel Vulkan speech-to-text container service (`whisper_gpu.v1`, `whisper_gpu_vulkan.v1`) running Speaches Reloaded (`whisper.cpp` Vulkan via `/dev/dri`) pinned by OCI index digest for Bazarr+ hosts that enable `BAZARR_MANAGED_CONTAINERS`.

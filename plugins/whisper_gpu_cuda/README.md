@@ -1,0 +1,1 @@
+Managed NVIDIA CUDA speech-to-text container service (`whisper_gpu.v1`, `whisper_gpu_cuda.v1`) running Speaches (`faster-whisper` and NVIDIA Parakeet TDT v3) pinned by multi-arch OCI index digest for Bazarr+ hosts that enable `BAZARR_MANAGED_CONTAINERS` with NVIDIA Container Toolkit.

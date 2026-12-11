@@ -67,6 +67,23 @@ class WhisperManifestTests(unittest.TestCase):
         api_key_field = next(f for f in manifest["settings"]["fields"] if f["key"] == "api_key")
         self.assertTrue(api_key_field.get("secret"))
 
+    def test_gpu_service_manifests_and_hashes_are_valid(self):
+        for plugin_id, expected_cap in (
+            ("whisper_gpu_cuda", "whisper_gpu_cuda.v1"),
+            ("whisper_gpu_vulkan", "whisper_gpu_vulkan.v1"),
+        ):
+            pdir = ROOT / "plugins" / plugin_id
+            manifest = json.loads((pdir / "plugin.json").read_text(encoding="utf-8"))
+            cli.validate_plugin_envelope(f"plugins/{plugin_id}/plugin.json", manifest)
+            self.assertEqual(manifest["id"], plugin_id)
+            self.assertEqual(manifest["kind"], "service")
+            self.assertEqual(manifest["kind_api"], "bazarr.service.v1")
+            self.assertEqual(manifest["runtime"]["artifact"], "oci")
+            self.assertEqual(manifest["runtime"]["process"], "daemon")
+            self.assertIn("whisper_gpu.v1", manifest["provides"])
+            self.assertIn(expected_cap, manifest["provides"])
+            self.assertEqual(manifest["bundle_sha256"], cli.bundle_sha256(manifest, pdir))
+
 
 @unittest.skipUnless(BAZARR_SDK_DIR.is_dir(), "bazarr_plugin_sdk checkout not present")
 class WhisperPluginBehaviorTests(unittest.TestCase):

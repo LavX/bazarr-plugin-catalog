@@ -1,0 +1,43 @@
+{
+  "bundle_sha256": "dbf3cb9e0a842addc077da27bebba22c1e1a1ec73cd07c200e0b9f610d9f74d7",
+  "dependencies": {
+    "requirements": []
+  },
+  "description": "Runs Whisper Large-v3-Turbo on AMD and Intel GPUs (Vulkan via /dev/dri) inside an isolated managed container.",
+  "endpoints": [],
+  "files": {
+    "README.md": "c7cc83a1fe820977695ec12fcee119fd81a63163c341ff3b25ecd5c53c78ad62"
+  },
+  "id": "whisper_gpu_vulkan",
+  "kind": "service",
+  "kind_api": "bazarr.service.v1",
+  "min_host_version": "2.8.1",
+  "name": "Whisper GPU (AMD / Intel Vulkan)",
+  "permissions": [
+    "docker",
+    "network"
+  ],
+  "platforms": [
+    "linux-x86_64"
+  ],
+  "provides": [
+    "whisper_gpu.v1",
+    "whisper_gpu_vulkan.v1"
+  ],
+  "requires": [],
+  "runtime": {
+    "artifact": "oci",
+    "image": "ghcr.io/godsquantum/speaches-reloaded",
+    "index_digest": "sha256:9f4bacbd09bb88a9106c13a799cf0b1d2e097442d9912bde1f74570bbe0bb2ae",
+    "process": "daemon"
+  },
+  "schema_version": 2,
+  "source": {
+    "commit": "0000000000000000000000000000000000000000",
+    "path": "plugins/whisper_gpu_vulkan",
+    "ref": "main",
+    "repo": "LavX/bazarr-plugin-catalog",
+    "type": "github"
+  },
+  "version": "0.9.0"
+}

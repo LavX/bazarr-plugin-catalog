@@ -1,9 +1,10 @@
-"""WhisperAI transcriber plugin for the Bazarr+ Plugin Hub.
+"""WhisperAI & Parakeet transcriber plugin for the Bazarr+ Plugin Hub.
 
-Runs Whisper locally out of the box via whisper.cpp (pywhispercpp) with
-automatic model management in Bazarr+'s persistent plugin data folder, while
-also supporting external Whisper ASR / Subgen and OpenAI-compatible Audio API
-servers when users prefer remote GPU hosting.
+Runs local speech-to-text out of the box via whisper.cpp (pywhispercpp, 99
+languages) or NVIDIA Parakeet TDT 0.6B v3 (sherpa-onnx, 25 European languages,
+5x to 18x real-time on CPU), with automatic model and Silero VAD management in
+Bazarr+'s persistent plugin data folder. Also supports external Whisper ASR /
+Subgen and OpenAI-compatible Audio API servers for GPU or remote hosting.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ import base64
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import time
 import urllib.error
@@ -36,9 +38,14 @@ PCM_MIME_TYPE = "application/octet-stream"
 DETECT_SAMPLE_SECONDS = 30
 
 API_MODE_LOCAL = "local"
+API_MODE_LOCAL_PARAKEET = "local_parakeet"
 API_MODE_WHISPER_ASR = "whisper_asr"
 API_MODE_OPENAI = "openai_compatible"
-VALID_API_MODES = frozenset({API_MODE_LOCAL, API_MODE_WHISPER_ASR, API_MODE_OPENAI})
+VALID_API_MODES = frozenset(
+    {API_MODE_LOCAL, API_MODE_LOCAL_PARAKEET, API_MODE_WHISPER_ASR, API_MODE_OPENAI}
+)
+DEFAULT_LOCAL_WHISPER_MODEL = "large-v3-turbo-q5_0"
+DEFAULT_LOCAL_PARAKEET_MODEL = "parakeet-tdt-0.6b-v3-int8"
 
 SILERO_VAD_MODEL_ID = "silero-vad"
 SILERO_VAD_FILENAME = "ggml-silero-v5.1.2.bin"
@@ -48,6 +55,77 @@ SILERO_VAD_URL = (
 SILERO_VAD_SHA256 = (
     "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf"
 )
+
+SILERO_VAD_ONNX_MODEL_ID = "silero-vad-onnx"
+SILERO_VAD_ONNX_FILENAME = "silero_vad.onnx"
+SILERO_VAD_ONNX_URL = (
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
+)
+SILERO_VAD_ONNX_SHA256 = (
+    "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"
+)
+
+PARAKEET_V3_LANGUAGES: frozenset[str] = frozenset(
+    {
+        "bg",
+        "hr",
+        "cs",
+        "da",
+        "nl",
+        "en",
+        "et",
+        "fi",
+        "fr",
+        "de",
+        "el",
+        "hu",
+        "it",
+        "lv",
+        "lt",
+        "mt",
+        "pl",
+        "pt",
+        "ro",
+        "sk",
+        "sl",
+        "es",
+        "sv",
+        "ru",
+        "uk",
+    }
+)
+
+PARAKEET_MODELS: dict[str, dict[str, Any]] = {
+    DEFAULT_LOCAL_PARAKEET_MODEL: {
+        "value": DEFAULT_LOCAL_PARAKEET_MODEL,
+        "approx_size": "~670 MB",
+        "note": "Fastest CPU (25 European languages, native word timestamps)",
+        "recommended": True,
+        "files": (
+            (
+                "encoder.int8.onnx",
+                "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/main/encoder.int8.onnx",
+                "1afbe69c1ffdabee94755f42e4daf1d93549131a3da11356bda84fcef0f2c479",
+            ),
+            (
+                "decoder.int8.onnx",
+                "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/main/decoder.int8.onnx",
+                "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5",
+            ),
+            (
+                "joiner.int8.onnx",
+                "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/main/joiner.int8.onnx",
+                "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98",
+            ),
+            (
+                "tokens.txt",
+                "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/main/tokens.txt",
+                "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+            ),
+        ),
+    }
+}
+
 CUSTOM_MODEL_PREFIX = "custom/"
 CUSTOM_MODEL_MAX_BYTES = 8 * 1024 * 1024 * 1024  # 8 GiB safety cap
 
@@ -58,46 +136,67 @@ AUDIO_FORMAT_SPECS: dict[str, tuple[str, str, list[str]]] = {
     "ogg": ("audio.ogg", "audio/ogg", ["-f", "ogg", "-acodec", "libopus", "-b:a", "48k"]),
 }
 
-# Curated GGML whisper.cpp models ordered from fastest to highest accuracy.
+# Curated modern GGML whisper.cpp models (avoiding obsolete unquantized 2022 defaults).
 LOCAL_GGML_MODELS: tuple[dict[str, Any], ...] = (
-    {"value": "tiny", "approx_size": "~75 MB", "note": "Fastest, lowest accuracy"},
-    {"value": "tiny-q5_1", "approx_size": "~31 MB", "note": "Quantized tiny"},
-    {"value": "tiny.en", "approx_size": "~75 MB", "note": "English-only tiny"},
-    {"value": "base", "approx_size": "~148 MB", "note": "Balanced default for CPU", "recommended": True},
-    {"value": "base-q5_1", "approx_size": "~57 MB", "note": "Quantized base"},
-    {"value": "base.en", "approx_size": "~148 MB", "note": "English-only base"},
-    {"value": "small", "approx_size": "~488 MB", "note": "Good multilingual accuracy"},
-    {"value": "small-q5_1", "approx_size": "~190 MB", "note": "Quantized small"},
-    {"value": "small.en", "approx_size": "~488 MB", "note": "English-only small"},
-    {"value": "medium", "approx_size": "~1.5 GB", "note": "High accuracy"},
-    {"value": "medium-q5_0", "approx_size": "~539 MB", "note": "Quantized medium"},
-    {"value": "medium.en", "approx_size": "~1.5 GB", "note": "English-only medium"},
-    {"value": "large-v3-turbo-q5_0", "approx_size": "~574 MB", "note": "Best quality/speed balance", "recommended": True},
-    {"value": "large-v3-turbo-q8_0", "approx_size": "~874 MB", "note": "High quality quantized turbo"},
-    {"value": "large-v3-turbo", "approx_size": "~1.6 GB", "note": "Full precision turbo"},
-    {"value": "large-v3-q5_0", "approx_size": "~1.1 GB", "note": "Quantized large-v3"},
-    {"value": "large-v3", "approx_size": "~3.1 GB", "note": "Maximum accuracy"},
+    {
+        "value": "large-v3-turbo-q5_0",
+        "approx_size": "~574 MB",
+        "note": "Recommended default: fast, near large-v3 accuracy (99 languages, transcribe only)",
+        "recommended": True,
+    },
+    {
+        "value": "large-v3-turbo-q8_0",
+        "approx_size": "~874 MB",
+        "note": "Near-lossless quantized Turbo (99 languages, transcribe only)",
+    },
+    {
+        "value": "large-v3-q5_0",
+        "approx_size": "~1.1 GB",
+        "note": "Maximum Whisper accuracy + supports audio-to-English translation",
+    },
+    {
+        "value": "medium-q5_0",
+        "approx_size": "~539 MB",
+        "note": "Compact option with audio-to-English translation",
+    },
+    {
+        "value": "small-q5_1",
+        "approx_size": "~190 MB",
+        "note": "Low-RAM / weak CPU fallback",
+    },
 )
 
 LOCAL_MODEL_NAMES: frozenset[str] = frozenset(
     {item["value"] for item in LOCAL_GGML_MODELS}
     | {
+        "tiny",
+        "tiny-q5_1",
         "tiny-q8_0",
+        "tiny.en",
         "tiny.en-q5_1",
         "tiny.en-q8_0",
+        "base",
+        "base-q5_1",
         "base-q8_0",
+        "base.en",
         "base.en-q5_1",
         "base.en-q8_0",
+        "small",
         "small-q8_0",
+        "small.en",
         "small.en-q5_1",
         "small.en-q8_0",
+        "medium",
         "medium-q8_0",
+        "medium.en",
         "medium.en-q5_0",
         "medium.en-q8_0",
         "large-v1",
         "large-v2",
         "large-v2-q5_0",
         "large-v2-q8_0",
+        "large-v3",
+        "large-v3-turbo",
     }
 )
 
@@ -424,10 +523,13 @@ def normalize_config(raw: dict[str, Any] | None) -> dict[str, Any]:
         raise PluginError(
             INVALID_CONFIG,
             f"Unsupported Whisper mode: {api_mode}",
-            field_errors={"api_mode": "Must be local, whisper_asr, or openai_compatible."},
+            field_errors={
+                "api_mode": "Must be local, local_parakeet, whisper_asr, or openai_compatible."
+            },
         )
     endpoint = str(config.get("endpoint") or "").strip().rstrip("/")
-    if api_mode != API_MODE_LOCAL:
+    is_local_mode = api_mode in (API_MODE_LOCAL, API_MODE_LOCAL_PARAKEET)
+    if not is_local_mode:
         if not endpoint:
             raise PluginError(
                 INVALID_CONFIG,
@@ -445,7 +547,12 @@ def normalize_config(raw: dict[str, Any] | None) -> dict[str, Any]:
     audio_format = str(config.get("audio_format") or "flac").strip().lower()
     if audio_format not in AUDIO_FORMAT_SPECS:
         audio_format = "flac"
-    default_model = "base" if api_mode == API_MODE_LOCAL else ""
+    if api_mode == API_MODE_LOCAL:
+        default_model = DEFAULT_LOCAL_WHISPER_MODEL
+    elif api_mode == API_MODE_LOCAL_PARAKEET:
+        default_model = DEFAULT_LOCAL_PARAKEET_MODEL
+    else:
+        default_model = ""
     model = str(config.get("model") or default_model).strip()
     custom_model_path = str(config.get("custom_model_path") or "").strip()
     if api_mode == API_MODE_LOCAL and not custom_model_path:
@@ -457,8 +564,11 @@ def normalize_config(raw: dict[str, Any] | None) -> dict[str, Any]:
                     "model": "Select a built-in whisper.cpp model, a downloaded custom GGML model, or set Custom Model Path."
                 },
             )
+    if api_mode == API_MODE_LOCAL_PARAKEET and model not in PARAKEET_MODELS:
+        model = DEFAULT_LOCAL_PARAKEET_MODEL
     initial_prompt = str(config.get("initial_prompt") or "").strip()
     temperature = _as_optional_float(config.get("temperature"), 0.0, 1.0)
+    default_vad = is_local_mode
     return {
         "api_mode": api_mode,
         "endpoint": endpoint,
@@ -467,7 +577,7 @@ def normalize_config(raw: dict[str, Any] | None) -> dict[str, Any]:
         "threads": _as_int(config.get("threads"), 0, 0, 64),
         "beam_size": _as_int(config.get("beam_size"), 5, 1, 10),
         "audio_format": audio_format,
-        "vad_filter": _as_bool(config.get("vad_filter"), False),
+        "vad_filter": _as_bool(config.get("vad_filter"), default_vad),
         "word_timestamps": _as_bool(config.get("word_timestamps"), False),
         "temperature": temperature,
         "initial_prompt": initial_prompt,
@@ -607,6 +717,133 @@ def _format_srt_timestamp(centiseconds: int) -> str:
     sec = msec // 1000
     msec -= sec * 1000
     return f"{hr:02d}:{minute:02d}:{sec:02d},{msec:03d}"
+
+
+def _format_srt_seconds(seconds: float) -> str:
+    msec = max(0, int(round(float(seconds) * 1000.0)))
+    hr = msec // 3_600_000
+    msec -= hr * 3_600_000
+    minute = msec // 60_000
+    msec -= minute * 60_000
+    sec = msec // 1000
+    msec -= sec * 1000
+    return f"{hr:02d}:{minute:02d}:{sec:02d},{msec:03d}"
+
+
+def _wrap_subtitle_text(text: str, max_line: int = 42) -> str:
+    clean = " ".join(str(text or "").split())
+    if len(clean) <= max_line:
+        return clean
+    words = clean.split(" ")
+    mid = len(clean) // 2
+    best_idx = 1
+    best_dist = len(clean)
+    acc = 0
+    for idx in range(1, len(words)):
+        acc += len(words[idx - 1]) + (1 if idx > 1 else 0)
+        dist = abs(acc - mid)
+        if dist < best_dist:
+            best_dist = dist
+            best_idx = idx
+    return " ".join(words[:best_idx]) + "\n" + " ".join(words[best_idx:])
+
+
+def _parakeet_tokens_to_cues(
+    tokens: list[str],
+    timestamps: list[float],
+    durations: list[float],
+    *,
+    offset_sec: float,
+    fallback_text: str,
+    fallback_duration: float,
+) -> list[tuple[float, float, str]]:
+    """Group NeMo SentencePiece token timestamps into crisp SRT cues."""
+    if not tokens or not timestamps or len(tokens) != len(timestamps):
+        clean = " ".join(str(fallback_text or "").split())
+        if not clean:
+            return []
+        return [
+            (
+                max(0.0, offset_sec),
+                max(offset_sec + 0.4, offset_sec + max(fallback_duration, 0.4)),
+                clean,
+            )
+        ]
+
+    # Step 1: merge subword tokens into whole words with (start, end, word).
+    words: list[tuple[float, float, str]] = []
+    for idx, raw_tok in enumerate(tokens):
+        tok = str(raw_tok or "")
+        if not tok:
+            continue
+        t_start = max(0.0, offset_sec + float(timestamps[idx]))
+        dur = (
+            float(durations[idx])
+            if durations and idx < len(durations) and float(durations[idx]) > 0
+            else (
+                max(0.08, float(timestamps[idx + 1]) - float(timestamps[idx]))
+                if idx + 1 < len(timestamps)
+                else 0.25
+            )
+        )
+        t_end = max(t_start + 0.05, t_start + dur)
+        starts_word = tok.startswith("\u2581") or tok.startswith(" ")
+        piece = tok.lstrip("\u2581 ")
+        if not piece:
+            continue
+        if starts_word or not words:
+            words.append((t_start, t_end, piece))
+        else:
+            prev_start, _prev_end, prev_word = words[-1]
+            words[-1] = (prev_start, max(t_end, prev_start + 0.05), prev_word + piece)
+
+    if not words:
+        clean = " ".join(str(fallback_text or "").split())
+        if not clean:
+            return []
+        return [(max(0.0, offset_sec), offset_sec + max(fallback_duration, 0.5), clean)]
+
+    # Step 2: group words into natural subtitle cues (<= 84 chars, <= 6.5s).
+    cues: list[tuple[float, float, str]] = []
+    cur_start, cur_end, cur_words = words[0][0], words[0][1], [words[0][2]]
+    cur_len = len(words[0][2])
+
+    for w_start, w_end, word in words[1:]:
+        pause = w_start - cur_end
+        last_word = cur_words[-1]
+        sentence_end = last_word.endswith((".", "?", "!", "\u2026"))
+        duration = cur_end - cur_start
+        should_split = (
+            pause >= 0.7
+            or (sentence_end and (duration >= 1.2 or cur_len >= 32))
+            or (cur_len + 1 + len(word) > 84)
+            or (w_end - cur_start > 6.5)
+        )
+        if should_split:
+            cues.append((cur_start, max(cur_end, cur_start + 0.35), " ".join(cur_words)))
+            cur_start, cur_end, cur_words, cur_len = w_start, w_end, [word], len(word)
+        else:
+            cur_words.append(word)
+            cur_end = max(cur_end, w_end)
+            cur_len += 1 + len(word)
+
+    if cur_words:
+        cues.append((cur_start, max(cur_end, cur_start + 0.35), " ".join(cur_words)))
+    return cues
+
+
+def _cues_to_srt(cues: list[tuple[float, float, str]]) -> bytes:
+    lines: list[str] = []
+    index = 1
+    for start_sec, end_sec, text in cues:
+        wrapped = _wrap_subtitle_text(text)
+        if not wrapped:
+            continue
+        start = _format_srt_seconds(start_sec)
+        end = _format_srt_seconds(max(end_sec, start_sec + 0.3))
+        lines.append(f"{index}\n{start} --> {end}\n{wrapped}\n")
+        index += 1
+    return "\n".join(lines).encode("utf-8")
 
 
 def _segments_to_srt(segments: list[Any]) -> bytes:
@@ -1005,6 +1242,7 @@ class LocalWhisperEngine:
                         "size_bytes": size_bytes,
                     }
                 )
+        curated_names = {entry["value"] for entry in LOCAL_GGML_MODELS}
         for entry in LOCAL_GGML_MODELS:
             name = entry["value"]
             path = self.model_path(name)
@@ -1024,6 +1262,24 @@ class LocalWhisperEngine:
                     "size_bytes": size_bytes,
                 }
             )
+        # Preserve visibility of any previously downloaded legacy GGML models on disk.
+        for legacy_name in sorted(LOCAL_MODEL_NAMES - curated_names):
+            path = self.model_path(legacy_name)
+            if path.is_file() and path.stat().st_size > 0:
+                size_bytes = path.stat().st_size
+                size_mb = max(1, round(size_bytes / (1024 * 1024)))
+                results.append(
+                    {
+                        "value": legacy_name,
+                        "label": f"{legacy_name} (~{size_mb} MB) - Downloaded legacy GGML model",
+                        "approx_size": f"{size_mb} MB",
+                        "note": "Downloaded legacy GGML model",
+                        "recommended": False,
+                        "downloaded": True,
+                        "custom": False,
+                        "size_bytes": size_bytes,
+                    }
+                )
         return results
 
     def download_model(
@@ -1209,8 +1465,266 @@ class LocalWhisperEngine:
         return _segments_to_srt(segments)
 
 
+class LocalParakeetEngine:
+    """In-worker NVIDIA Parakeet TDT 0.6B v3 engine backed by sherpa-onnx."""
+
+    def __init__(self, models_dir: Path | None = None):
+        self.models_dir = models_dir or _models_dir()
+
+    def available_info(self) -> dict[str, Any]:
+        try:
+            import sherpa_onnx
+        except ImportError as exc:
+            raise PluginError(
+                DEPENDENCY_UNAVAILABLE,
+                "Built-in Parakeet engine (sherpa-onnx) is not installed in this plugin environment.",
+            ) from exc
+        return {
+            "engine": "NVIDIA Parakeet TDT v3 (sherpa-onnx)",
+            "version": str(getattr(sherpa_onnx, "__version__", "2.0.4")),
+            "cpu_count": os.cpu_count() or 1,
+        }
+
+    def model_dir(self, model_name: str = DEFAULT_LOCAL_PARAKEET_MODEL) -> Path:
+        if model_name not in PARAKEET_MODELS:
+            raise PluginError(
+                INVALID_CONFIG,
+                f"Unsupported Parakeet model: {model_name}",
+            )
+        return self.models_dir / "parakeet" / model_name
+
+    def vad_model_path(self) -> Path:
+        return self.models_dir / "vad" / SILERO_VAD_ONNX_FILENAME
+
+    def vad_downloaded(self) -> bool:
+        path = self.vad_model_path()
+        return path.is_file() and path.stat().st_size > 0
+
+    def model_downloaded(self, model_name: str = DEFAULT_LOCAL_PARAKEET_MODEL) -> tuple[bool, int]:
+        spec = PARAKEET_MODELS.get(model_name)
+        if not spec:
+            return (False, 0)
+        folder = self.model_dir(model_name)
+        total = 0
+        for filename, _url, _sha in spec["files"]:
+            fp = folder / filename
+            if not (fp.is_file() and fp.stat().st_size > 0):
+                return (False, 0)
+            total += fp.stat().st_size
+        return (True, total)
+
+    def ensure_vad_model(self, ctx: Any = None) -> Path:
+        path = self.vad_model_path()
+        if path.is_file() and path.stat().st_size > 0:
+            return path
+        _report_progress(ctx, 1, 2, "Downloading Silero VAD ONNX model")
+        _download_file_verified(
+            SILERO_VAD_ONNX_URL,
+            path,
+            expected_sha256=SILERO_VAD_ONNX_SHA256,
+            timeout=120,
+            ctx=ctx,
+        )
+        _report_progress(ctx, 2, 2, "Silero VAD ONNX model ready")
+        return path
+
+    def list_models(self) -> list[dict[str, Any]]:
+        results: list[dict[str, Any]] = []
+        for name, spec in PARAKEET_MODELS.items():
+            downloaded, size_bytes = self.model_downloaded(name)
+            suffix = " (Downloaded)" if downloaded else ""
+            results.append(
+                {
+                    "value": name,
+                    "label": f"{name} ({spec['approx_size']}) - {spec['note']}{suffix}",
+                    "approx_size": spec["approx_size"],
+                    "note": spec["note"],
+                    "recommended": bool(spec.get("recommended", False)),
+                    "downloaded": downloaded,
+                    "custom": False,
+                    "size_bytes": size_bytes if downloaded else None,
+                }
+            )
+        return results
+
+    def download_model(
+        self, model_name: str = DEFAULT_LOCAL_PARAKEET_MODEL, *, ctx: Any = None
+    ) -> dict[str, Any]:
+        cleaned = str(model_name or DEFAULT_LOCAL_PARAKEET_MODEL).strip()
+        if cleaned == SILERO_VAD_ONNX_MODEL_ID:
+            target = self.ensure_vad_model(ctx=ctx)
+            size_bytes = target.stat().st_size if target.is_file() else 0
+            return {
+                "model": SILERO_VAD_ONNX_MODEL_ID,
+                "path": str(target),
+                "size_bytes": size_bytes,
+                "downloaded": size_bytes > 0,
+            }
+        spec = PARAKEET_MODELS.get(cleaned)
+        if not spec:
+            raise PluginError(INVALID_CONFIG, f"Unsupported Parakeet model: {cleaned}")
+        folder = self.model_dir(cleaned)
+        folder.mkdir(parents=True, exist_ok=True)
+        files = spec["files"]
+        total_steps = len(files)
+        total_bytes = 0
+        for idx, (filename, url, expected_sha) in enumerate(files, start=1):
+            _check_cancelled(ctx)
+            dest = folder / filename
+            if dest.is_file() and dest.stat().st_size > 0:
+                total_bytes += dest.stat().st_size
+                continue
+            _report_progress(
+                ctx, idx, total_steps, f"Downloading Parakeet file {filename} ({idx}/{total_steps})"
+            )
+            total_bytes += _download_file_verified(
+                url,
+                dest,
+                expected_sha256=expected_sha,
+                timeout=1800,
+                ctx=ctx,
+            )
+        return {
+            "model": cleaned,
+            "path": str(folder),
+            "size_bytes": total_bytes,
+            "downloaded": total_bytes > 0,
+        }
+
+    def delete_model(self, model_name: str) -> dict[str, Any]:
+        cleaned = str(model_name or "").strip()
+        if cleaned == SILERO_VAD_ONNX_MODEL_ID:
+            target = self.vad_model_path()
+            existed = target.is_file()
+            if existed:
+                target.unlink()
+            return {"model": cleaned, "deleted": existed}
+        folder = self.model_dir(cleaned)
+        existed = folder.is_dir()
+        if existed:
+            shutil.rmtree(folder, ignore_errors=True)
+        return {"model": cleaned, "deleted": existed}
+
+    def _create_recognizer(
+        self, model_name: str, threads: int, *, ctx: Any = None
+    ):
+        downloaded, _ = self.model_downloaded(model_name)
+        if not downloaded:
+            self.download_model(model_name, ctx=ctx)
+        folder = self.model_dir(model_name)
+        try:
+            import sherpa_onnx
+        except ImportError as exc:
+            raise PluginError(
+                DEPENDENCY_UNAVAILABLE,
+                "sherpa-onnx is not installed in this plugin environment.",
+            ) from exc
+        return sherpa_onnx.OfflineRecognizer.from_transducer(
+            encoder=str(folder / "encoder.int8.onnx"),
+            decoder=str(folder / "decoder.int8.onnx"),
+            joiner=str(folder / "joiner.int8.onnx"),
+            tokens=str(folder / "tokens.txt"),
+            num_threads=threads,
+            provider="cpu",
+            debug=False,
+            decoding_method="greedy_search",
+            model_type="nemo_transducer",
+        )
+
+    def _segment_audio(
+        self, audio: Any, *, sample_rate: int, vad_filter: bool, ctx: Any = None
+    ) -> list[tuple[float, Any]]:
+        if not vad_filter:
+            chunk_samples = sample_rate * 20
+            return [
+                (offset / sample_rate, audio[offset : offset + chunk_samples])
+                for offset in range(0, len(audio), chunk_samples)
+                if offset < len(audio)
+            ]
+
+        vad_path = self.ensure_vad_model(ctx=ctx)
+        import sherpa_onnx
+
+        vad_config = sherpa_onnx.VadModelConfig()
+        vad_config.silero_vad.model = str(vad_path)
+        vad_config.silero_vad.threshold = 0.5
+        vad_config.silero_vad.min_silence_duration = 0.35
+        vad_config.silero_vad.min_speech_duration = 0.25
+        vad_config.silero_vad.max_speech_duration = 15.0
+        vad_config.silero_vad.window_size = 512
+        vad_config.sample_rate = sample_rate
+        vad = sherpa_onnx.VoiceActivityDetector(vad_config, buffer_size_in_seconds=60)
+
+        window_size = 512
+        segments: list[tuple[float, Any]] = []
+        offset = 0
+        total = len(audio)
+        while offset < total:
+            chunk = audio[offset : offset + window_size]
+            if len(chunk) < window_size:
+                break
+            vad.accept_waveform(chunk)
+            offset += window_size
+            while not vad.empty():
+                seg = vad.front()
+                segments.append((seg.start / sample_rate, seg.samples))
+                vad.pop()
+        vad.flush()
+        while not vad.empty():
+            seg = vad.front()
+            segments.append((seg.start / sample_rate, seg.samples))
+            vad.pop()
+        return segments
+
+    def transcribe(
+        self,
+        pcm_bytes: bytes,
+        *,
+        model_name: str = DEFAULT_LOCAL_PARAKEET_MODEL,
+        threads: int,
+        vad_filter: bool = True,
+        ctx: Any = None,
+    ) -> bytes:
+        import numpy as np
+
+        sample_rate = 16000
+        audio = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+        if audio.size == 0:
+            return b""
+        recognizer = self._create_recognizer(model_name, threads, ctx=ctx)
+        segments = self._segment_audio(
+            audio, sample_rate=sample_rate, vad_filter=vad_filter, ctx=ctx
+        )
+        if not segments:
+            return b""
+
+        all_cues: list[tuple[float, float, str]] = []
+        total_segs = len(segments)
+        for idx, (start_sec, seg_samples) in enumerate(segments, start=1):
+            _check_cancelled(ctx)
+            stream = recognizer.create_stream()
+            stream.accept_waveform(sample_rate, seg_samples)
+            recognizer.decode_stream(stream)
+            res = stream.result
+            seg_duration = len(seg_samples) / float(sample_rate)
+            cues = _parakeet_tokens_to_cues(
+                list(getattr(res, "tokens", []) or []),
+                list(getattr(res, "timestamps", []) or []),
+                list(getattr(res, "durations", []) or []),
+                offset_sec=start_sec,
+                fallback_text=str(getattr(res, "text", "") or ""),
+                fallback_duration=seg_duration,
+            )
+            all_cues.extend(cues)
+            if idx == total_segs or idx % 10 == 0:
+                _report_progress(
+                    ctx, idx, total_segs, f"Parakeet transcribed {idx}/{total_segs} speech segments"
+                )
+        return _cues_to_srt(all_cues)
+
+
 class WhisperPlugin(TranscriberPlugin):
-    """Bazarr+ Plugin Hub transcriber plugin for local & remote Whisper."""
+    """Bazarr+ Plugin Hub transcriber plugin for local Whisper/Parakeet & remote servers."""
 
     kind_apis = (KIND_API,)
     max_in_flight = 1
@@ -1222,23 +1736,34 @@ class WhisperPlugin(TranscriberPlugin):
         ffmpeg_prober=None,
         path_exists=None,
         local_engine=None,
+        parakeet_engine=None,
     ):
         self.audio_runner = audio_runner or extract_audio
         self.http_client_factory = http_client_factory or WhisperHttpClient
         self.ffmpeg_prober = ffmpeg_prober or probe_ffmpeg_version
         self.path_exists = path_exists or os.path.isfile
         self._local_engine = local_engine
+        self._parakeet_engine = parakeet_engine
 
     def _local(self) -> LocalWhisperEngine:
         return self._local_engine or LocalWhisperEngine()
+
+    def _parakeet(self) -> LocalParakeetEngine:
+        return self._parakeet_engine or LocalParakeetEngine()
 
     def describe(self) -> dict[str, Any]:
         return {
             "id": PLUGIN_ID,
             "name": "WhisperAI",
-            "api_modes": [API_MODE_LOCAL, API_MODE_WHISPER_ASR, API_MODE_OPENAI],
+            "api_modes": [
+                API_MODE_LOCAL,
+                API_MODE_LOCAL_PARAKEET,
+                API_MODE_WHISPER_ASR,
+                API_MODE_OPENAI,
+            ],
             "default_mode": API_MODE_LOCAL,
             "languages": sorted(ALPHA3_TO_ALPHA2),
+            "parakeet_languages": sorted(PARAKEET_V3_LANGUAGES),
             "supports_local_engine": True,
             "supports_model_discovery": True,
             "supports_model_download": True,
@@ -1260,13 +1785,27 @@ class WhisperPlugin(TranscriberPlugin):
         config: dict[str, Any],
         ctx: Any = None,
     ) -> dict[str, Any]:
+        cleaned = str(model or "").strip()
+        api_mode = (
+            str(config.get("api_mode") or "").strip().lower()
+            if isinstance(config, dict)
+            else ""
+        )
+        if (
+            cleaned in PARAKEET_MODELS
+            or cleaned == SILERO_VAD_ONNX_MODEL_ID
+            or (api_mode == API_MODE_LOCAL_PARAKEET and not cleaned.startswith("https://"))
+        ):
+            return self._parakeet().download_model(
+                cleaned or DEFAULT_LOCAL_PARAKEET_MODEL, ctx=ctx
+            )
         custom_name = (
             str(config.get("custom_model_name") or "").strip() or None
             if isinstance(config, dict)
             else None
         )
         return self._local().download_model(
-            str(model or "").strip(), custom_name=custom_name, ctx=ctx
+            cleaned, custom_name=custom_name, ctx=ctx
         )
 
     def delete_model(
@@ -1274,8 +1813,19 @@ class WhisperPlugin(TranscriberPlugin):
         model: str,
         config: dict[str, Any],
     ) -> dict[str, Any]:
-        del config
-        return self._local().delete_model(str(model or "").strip())
+        cleaned = str(model or "").strip()
+        api_mode = (
+            str(config.get("api_mode") or "").strip().lower()
+            if isinstance(config, dict)
+            else ""
+        )
+        if (
+            cleaned in PARAKEET_MODELS
+            or cleaned == SILERO_VAD_ONNX_MODEL_ID
+            or api_mode == API_MODE_LOCAL_PARAKEET
+        ):
+            return self._parakeet().delete_model(cleaned)
+        return self._local().delete_model(cleaned)
 
     def options(
         self,
@@ -1290,6 +1840,8 @@ class WhisperPlugin(TranscriberPlugin):
         api_mode = str((config or {}).get("api_mode") or API_MODE_LOCAL).strip().lower()
         if api_mode == API_MODE_LOCAL:
             return self._local().list_models()
+        if api_mode == API_MODE_LOCAL_PARAKEET:
+            return self._parakeet().list_models()
 
         discovered: list[dict[str, str]] = []
         endpoint = str((config or {}).get("endpoint") or "").strip().rstrip("/")
@@ -1348,7 +1900,7 @@ class WhisperPlugin(TranscriberPlugin):
         if cfg["api_mode"] == API_MODE_LOCAL:
             engine = self._local()
             info = engine.available_info()
-            model_name = cfg["model"] or "base"
+            model_name = cfg["model"] or DEFAULT_LOCAL_WHISPER_MODEL
             custom_path = cfg["custom_model_path"]
             model_file = engine.model_path(model_name, custom_model_path=custom_path)
             downloaded = model_file.is_file() and model_file.stat().st_size > 0
@@ -1390,6 +1942,47 @@ class WhisperPlugin(TranscriberPlugin):
                 "ffmpeg_version": ffmpeg_version,
                 "model_downloaded": downloaded,
                 "model_size_bytes": size_bytes,
+                "vad_downloaded": vad_ready,
+                "cpu_count": info["cpu_count"],
+                "message": msg,
+            }
+
+        if cfg["api_mode"] == API_MODE_LOCAL_PARAKEET:
+            engine = self._parakeet()
+            info = engine.available_info()
+            model_name = cfg["model"] or DEFAULT_LOCAL_PARAKEET_MODEL
+            downloaded, size_bytes = engine.model_downloaded(model_name)
+            vad_ready = engine.vad_downloaded()
+            latency_ms = int((time.monotonic() - started) * 1000)
+            threads = _effective_threads(cfg["threads"])
+            if not ffmpeg_version:
+                raise PluginError(
+                    DEPENDENCY_UNAVAILABLE,
+                    f"Built-in Parakeet engine is installed, but ffmpeg was not found at {cfg['ffmpeg_path']!r}.",
+                )
+            vad_note = ""
+            if cfg["vad_filter"]:
+                vad_note = (
+                    " Silero VAD ONNX ready."
+                    if vad_ready
+                    else " Silero VAD ONNX (~644 KB) will download automatically on first run."
+                )
+            msg = (
+                f"Built-in Parakeet TDT v3 ready with model '{model_name}' "
+                f"({max(1, size_bytes // (1024 * 1024))} MB on disk, {threads} CPU threads, 25 European languages).{vad_note}"
+                if downloaded and size_bytes
+                else f"Built-in Parakeet TDT v3 ready ({threads} CPU threads, 25 European languages). Model '{model_name}' (~670 MB) will download automatically on first use or when you click Download Model.{vad_note}"
+            )
+            return {
+                "ok": True,
+                "api_mode": API_MODE_LOCAL_PARAKEET,
+                "server": info["engine"],
+                "version": str(info["version"]),
+                "latency_ms": latency_ms,
+                "ffmpeg_available": True,
+                "ffmpeg_version": ffmpeg_version,
+                "model_downloaded": downloaded,
+                "model_size_bytes": size_bytes if downloaded else None,
                 "vad_downloaded": vad_ready,
                 "cpu_count": info["cpu_count"],
                 "message": msg,
@@ -1554,7 +2147,7 @@ class WhisperPlugin(TranscriberPlugin):
         path = str(request.get("video_path") or "").strip()
         if not path or not self.path_exists(path):
             raise PluginError(INVALID_CONFIG, f"Video file not found: {path}")
-        if cfg["api_mode"] == API_MODE_OPENAI:
+        if cfg["api_mode"] in (API_MODE_OPENAI, API_MODE_LOCAL_PARAKEET):
             return {"language": None, "supported": False}
 
         audio = self.audio_runner(
@@ -1569,7 +2162,7 @@ class WhisperPlugin(TranscriberPlugin):
         if cfg["api_mode"] == API_MODE_LOCAL:
             detected = self._local().detect_language(
                 audio,
-                model_name=cfg["model"] or "base",
+                model_name=cfg["model"] or DEFAULT_LOCAL_WHISPER_MODEL,
                 custom_model_path=cfg["custom_model_path"],
                 threads=_effective_threads(cfg["threads"]),
                 ctx=ctx,
@@ -1643,6 +2236,18 @@ class WhisperPlugin(TranscriberPlugin):
         _report_progress(ctx, 2, 4, "Extracting audio with ffmpeg")
 
         if cfg["api_mode"] == API_MODE_LOCAL:
+            selected_model = cfg["model"] or DEFAULT_LOCAL_WHISPER_MODEL
+            if (
+                plan["task"] == "translate"
+                and not cfg["custom_model_path"]
+                and selected_model.startswith("large-v3-turbo")
+            ):
+                raise PluginError(
+                    INVALID_CONFIG,
+                    "Whisper large-v3-turbo does not support direct audio-to-English translation. "
+                    "Select large-v3-q5_0 or medium-q5_0 for translation, or transcribe in the source "
+                    "language and translate with AI Subtitle Translator.",
+                )
             audio = self.audio_runner(
                 path,
                 cfg["ffmpeg_path"],
@@ -1655,11 +2260,11 @@ class WhisperPlugin(TranscriberPlugin):
                 ctx,
                 3,
                 4,
-                f"Transcribing locally with Whisper ({cfg['custom_model_path'] or cfg['model'] or 'base'})",
+                f"Transcribing locally with Whisper ({cfg['custom_model_path'] or selected_model})",
             )
             body = self._local().transcribe(
                 audio,
-                model_name=cfg["model"] or "base",
+                model_name=selected_model,
                 custom_model_path=cfg["custom_model_path"],
                 language_alpha2=alpha3_to_alpha2(plan["input_language"]),
                 translate=plan["task"] == "translate",
@@ -1667,6 +2272,43 @@ class WhisperPlugin(TranscriberPlugin):
                 initial_prompt=cfg["initial_prompt"],
                 temperature=cfg["temperature"],
                 word_timestamps=cfg["word_timestamps"],
+                vad_filter=cfg["vad_filter"],
+                ctx=ctx,
+            )
+        elif cfg["api_mode"] == API_MODE_LOCAL_PARAKEET:
+            if plan["task"] == "translate":
+                raise PluginError(
+                    INVALID_CONFIG,
+                    "Parakeet TDT v3 supports same-language transcription only. Switch to Whisper "
+                    "large-v3-q5_0 for direct audio-to-English translation, or transcribe in the "
+                    "source language and translate with AI Subtitle Translator.",
+                )
+            target_alpha2 = alpha3_to_alpha2(plan["output_language"])
+            if target_alpha2 and target_alpha2 not in PARAKEET_V3_LANGUAGES:
+                raise PluginError(
+                    INVALID_CONFIG,
+                    f"Language '{plan['output_language']}' is outside Parakeet TDT v3's 25 European "
+                    "languages. Switch Engine Mode to Built-in Local Whisper (99 languages) for this track.",
+                )
+            audio = self.audio_runner(
+                path,
+                cfg["ffmpeg_path"],
+                audio_stream_language=plan.get("audio_stream_language"),
+                timeout_seconds=cfg["transcription_timeout_seconds"],
+                output_format="pcm",
+            )
+            _check_cancelled(ctx)
+            selected_model = cfg["model"] or DEFAULT_LOCAL_PARAKEET_MODEL
+            _report_progress(
+                ctx,
+                3,
+                4,
+                f"Transcribing locally with Parakeet TDT v3 ({selected_model})",
+            )
+            body = self._parakeet().transcribe(
+                audio,
+                model_name=selected_model,
+                threads=_effective_threads(cfg["threads"]),
                 vad_filter=cfg["vad_filter"],
                 ctx=ctx,
             )

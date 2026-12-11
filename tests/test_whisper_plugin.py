@@ -80,14 +80,22 @@ class WhisperPluginBehaviorTests(unittest.TestCase):
         self.assertEqual(info["id"], "whisper")
         self.assertEqual(info["default_mode"], "local")
         self.assertIn("local", info["api_modes"])
+        self.assertIn("local_parakeet", info["api_modes"])
         self.assertIn("whisper_asr", info["api_modes"])
         self.assertIn("openai_compatible", info["api_modes"])
         self.assertIn("eng", info["languages"])
         self.assertIn("hun", info["languages"])
+        self.assertIn("hu", info["parakeet_languages"])
 
         local_cfg = plugin.validate({})
         self.assertEqual(local_cfg["api_mode"], "local")
-        self.assertEqual(local_cfg["model"], "base")
+        self.assertEqual(local_cfg["model"], "large-v3-turbo-q5_0")
+        self.assertTrue(local_cfg["vad_filter"])
+
+        parakeet_cfg = plugin.validate({"api_mode": "local_parakeet"})
+        self.assertEqual(parakeet_cfg["api_mode"], "local_parakeet")
+        self.assertEqual(parakeet_cfg["model"], "parakeet-tdt-0.6b-v3-int8")
+        self.assertTrue(parakeet_cfg["vad_filter"])
 
         cfg = plugin.validate(
             {
@@ -267,6 +275,161 @@ class WhisperPluginBehaviorTests(unittest.TestCase):
                 self.assertFalse(any(m["value"] == "custom/distil-large-v3" for m in engine.list_models()))
                 self.assertTrue(engine.delete_model(self.mod.SILERO_VAD_MODEL_ID)["deleted"])
                 self.assertFalse(engine.vad_downloaded())
+
+                # 6. large-v3-turbo rejects direct audio-to-English translate task clearly
+                turbo_plugin = self.mod.WhisperPlugin(
+                    audio_runner=lambda *_a, **_kw: b"\x00\x01" * 160,
+                    path_exists=lambda _p: True,
+                    local_engine=engine,
+                )
+                with self.assertRaises(self.mod.PluginError) as ctx_err:
+                    turbo_plugin.transcribe(
+                        {
+                            "video_path": "/media/foreign.mkv",
+                            "language": "eng",
+                            "audio_languages": ["jpn"],
+                            "config": {"api_mode": "local", "model": "large-v3-turbo-q5_0"},
+                            "secrets": {},
+                        },
+                        ctx=None,
+                    )
+                self.assertEqual(ctx_err.exception.code, self.mod.INVALID_CONFIG)
+
+    def test_local_parakeet_engine_and_srt_cues(self):
+        import tempfile
+        from types import SimpleNamespace
+        from unittest import mock
+
+        # Verify SentencePiece token-timestamp cue grouping and SRT formatting
+        cues = self.mod._parakeet_tokens_to_cues(
+            ["\u2581Hello", "\u2581world.", "\u2581How", "\u2581are", "\u2581you?"],
+            [0.10, 0.55, 1.80, 2.05, 2.30],
+            [0.35, 0.40, 0.20, 0.20, 0.30],
+            offset_sec=10.0,
+            fallback_text="Hello world. How are you?",
+            fallback_duration=3.0,
+        )
+        self.assertEqual(len(cues), 2)
+        self.assertEqual(cues[0][2], "Hello world.")
+        self.assertAlmostEqual(cues[0][0], 10.10, places=2)
+        self.assertEqual(cues[1][2], "How are you?")
+        self.assertAlmostEqual(cues[1][0], 11.80, places=2)
+        srt_bytes = self.mod._cues_to_srt(cues)
+        self.assertIn(b"00:00:10,100 --> 00:00:10,950", srt_bytes)
+        self.assertIn(b"Hello world.", srt_bytes)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            models_dir = Path(tmp) / "models"
+            models_dir.mkdir()
+            parakeet = self.mod.LocalParakeetEngine(models_dir=models_dir)
+
+            downloaded_shas = []
+
+            def fake_download(url, dest, *, expected_sha256=None, **_kwargs):
+                downloaded_shas.append((dest.name, expected_sha256))
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(b"ONNX" + b"\x00" * 1024)
+                return dest.stat().st_size
+
+            with mock.patch.object(self.mod, "_download_file_verified", side_effect=fake_download):
+                res = parakeet.download_model("parakeet-tdt-0.6b-v3-int8")
+                self.assertTrue(res["downloaded"])
+                self.assertEqual(len(downloaded_shas), 4)
+                self.assertTrue(all(sha for _, sha in downloaded_shas))
+
+                vad_res = parakeet.download_model("silero-vad-onnx")
+                self.assertTrue(vad_res["downloaded"])
+                self.assertTrue(parakeet.vad_downloaded())
+                self.assertEqual(downloaded_shas[-1][1], self.mod.SILERO_VAD_ONNX_SHA256)
+
+                listed = parakeet.list_models()
+                self.assertEqual(listed[0]["value"], "parakeet-tdt-0.6b-v3-int8")
+                self.assertTrue(listed[0]["downloaded"])
+
+                class _FakeStream:
+                    def __init__(self):
+                        self.result = SimpleNamespace(
+                            text="Szia vilag!",
+                            tokens=["\u2581Szia", "\u2581vilag!"],
+                            timestamps=[0.1, 0.5],
+                            durations=[0.3, 0.4],
+                        )
+
+                    def accept_waveform(self, _sr, _samples):
+                        pass
+
+                class _FakeRecognizer:
+                    def create_stream(self):
+                        return _FakeStream()
+
+                    def decode_stream(self, _stream):
+                        pass
+
+                with (
+                    mock.patch.object(
+                        parakeet,
+                        "available_info",
+                        return_value={"engine": "NVIDIA Parakeet TDT v3 (sherpa-onnx)", "version": "2.0.4", "cpu_count": 8},
+                    ),
+                    mock.patch.object(parakeet, "_create_recognizer", return_value=_FakeRecognizer()),
+                    mock.patch.object(parakeet, "_segment_audio", return_value=[(2.0, [0.0] * 16000)]),
+                ):
+                    plugin = self.mod.WhisperPlugin(
+                        audio_runner=lambda *_a, **_kw: b"\x00\x01" * 1600,
+                        ffmpeg_prober=lambda _p: "ffmpeg version 7.1",
+                        path_exists=lambda _p: True,
+                        parakeet_engine=parakeet,
+                    )
+                    probe = plugin.test({"api_mode": "local_parakeet"}, {})
+                    self.assertTrue(probe["ok"])
+                    self.assertTrue(probe["model_downloaded"])
+                    self.assertTrue(probe["vad_downloaded"])
+
+                    out = plugin.transcribe(
+                        {
+                            "video_path": "/media/film.mkv",
+                            "language": "hun",
+                            "audio_languages": ["hun"],
+                            "config": {"api_mode": "local_parakeet", "threads": 4},
+                            "secrets": {},
+                        },
+                        ctx=None,
+                    )
+                    self.assertFalse(out["empty"])
+                    decoded_srt = base64.b64decode(out["content_b64"])
+                    self.assertIn(b"Szia vilag!", decoded_srt)
+                    self.assertIn(b"00:00:02,100", decoded_srt)
+
+                    # Reject unsupported non-European language
+                    with self.assertRaises(self.mod.PluginError):
+                        plugin.transcribe(
+                            {
+                                "video_path": "/media/anime.mkv",
+                                "language": "jpn",
+                                "audio_languages": ["jpn"],
+                                "config": {"api_mode": "local_parakeet"},
+                                "secrets": {},
+                            },
+                            ctx=None,
+                        )
+
+                    # Reject translate task
+                    with self.assertRaises(self.mod.PluginError):
+                        plugin.transcribe(
+                            {
+                                "video_path": "/media/film.mkv",
+                                "language": "eng",
+                                "audio_languages": ["hun"],
+                                "config": {"api_mode": "local_parakeet"},
+                                "secrets": {},
+                            },
+                            ctx=None,
+                        )
+
+                self.assertTrue(parakeet.delete_model("parakeet-tdt-0.6b-v3-int8")["deleted"])
+                self.assertFalse(parakeet.model_downloaded("parakeet-tdt-0.6b-v3-int8")[0])
+                self.assertTrue(parakeet.delete_model("silero-vad-onnx")["deleted"])
+                self.assertFalse(parakeet.vad_downloaded())
 
     def test_options_discovers_live_models_and_prioritizes_whisper(self):
         fake = _FakeHttpClient(

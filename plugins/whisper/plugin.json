@@ -1,5 +1,5 @@
 {
-  "bundle_sha256": "6da8b15aa37c5caac853c1d536a8262e33b7e5eabfd6129604dd834263cd6734",
+  "bundle_sha256": "df373336ba40000f62c2005c1150a9dea88369b56701138cde3bab190d033897",
   "dependencies": {
     "requirements": [
       {
@@ -77,6 +77,28 @@
       },
       {
         "hashes": [
+          "sha256:2995513aec4686ff2f47b50550a08455120543bf7093abdf69c0dc2aa13da901",
+          "sha256:2db83d51ffa329c96d5d8bfafcb75b8a09ad6867dc106f33c43198b2a9460d0b",
+          "sha256:3a9d8d0beb9a38f93e785928a5a94564fc368cc20be41696e0bc556b730cda53",
+          "sha256:4b624339ed3d98a72b76625d4dfde0743b191812e581227bbafb3301e6afad2a",
+          "sha256:7b36dccf08068325026bd5424213c531620a2439b0e3486d8846e21a024d7210",
+          "sha256:8ec2a24f41c9a7d2f0d46ceb063d2d79e001bd395b1268f748b47f3bafa1589a",
+          "sha256:95bdde099e4dceb73d8579ee4a3840d0493522434345b80408f12cd1e2137079",
+          "sha256:e6d37cbc0c68f944e22dd920b26dcabf7a83c395ed05d99165c06ab8c1fc83e8"
+        ],
+        "name": "sherpa-onnx",
+        "version": "2.0.4"
+      },
+      {
+        "hashes": [
+          "sha256:085a997fd0d12f1b0dcc98c72dfeed8127be31d88399fb28122c524cb4585698",
+          "sha256:a3660eb06de68740740877fc9362ef871f2ea37f9bc4b9daf1b6309f5ede54a0"
+        ],
+        "name": "sherpa-onnx-core",
+        "version": "2.0.4"
+      },
+      {
+        "hashes": [
           "sha256:c293e525e6fef9c20e8728fd4612df02a0aa31bb5fe91ecd93e123b1b7bffa73"
         ],
         "name": "tqdm",
@@ -91,15 +113,17 @@
       }
     ]
   },
-  "description": "Runs Whisper locally inside Bazarr+ (whisper.cpp) with managed model downloads, or connects to an external Whisper ASR / Subgen or OpenAI-compatible Whisper server.",
+  "description": "Runs local speech-to-text inside Bazarr+ with Whisper (whisper.cpp, 99 languages) or NVIDIA Parakeet TDT v3 (sherpa-onnx, 25 European languages), or connects to external GPU Whisper ASR / OpenAI-compatible servers.",
   "endpoints": [
     "https://cas-bridge.xethub.hf.co:443",
-    "https://huggingface.co:443"
+    "https://github.com:443",
+    "https://huggingface.co:443",
+    "https://release-assets.githubusercontent.com:443"
   ],
   "entry_class": "WhisperPlugin",
   "entry_module": "whisper",
   "files": {
-    "whisper.py": "2e113ffbe27cbe19c2fa1d2afaf8ff26ab3114bc2196ac08a50ff93ac64b4f70"
+    "whisper.py": "5a27c5882a0a747006265efdb0eb3b5dfd71aef4a3353755dd6ee5410b6aa94d"
   },
   "id": "whisper",
   "kind": "transcriber",
@@ -136,27 +160,31 @@
       {
         "choices": [
           {
-            "label": "Built-in Local Whisper (Managed by Bazarr+)",
+            "label": "Built-in Local Whisper (whisper.cpp, 99 languages)",
             "value": "local"
           },
           {
-            "label": "External Whisper ASR Webservice / Subgen",
+            "label": "Built-in Parakeet TDT v3 (sherpa-onnx, Fastest CPU, 25 European languages)",
+            "value": "local_parakeet"
+          },
+          {
+            "label": "External Whisper ASR Webservice / Subgen (GPU / Remote)",
             "value": "whisper_asr"
           },
           {
-            "label": "External OpenAI-Compatible Audio API",
+            "label": "External OpenAI-Compatible Audio API (Speaches / vLLM / Groq / OpenAI)",
             "value": "openai_compatible"
           }
         ],
         "default": "local",
-        "description": "Run Whisper directly inside Bazarr+ or connect to an external Whisper server.",
+        "description": "Run Whisper or Parakeet TDT v3 directly inside Bazarr+, or connect to an external GPU server.",
         "key": "api_mode",
         "label": "Engine Mode",
         "type": "choice"
       },
       {
-        "default": "base",
-        "description": "Whisper model to use for transcription.",
+        "default": "large-v3-turbo-q5_0",
+        "description": "Speech-to-text model to use for transcription.",
         "key": "model",
         "label": "Model",
         "type": "options"
@@ -227,8 +255,8 @@
         "type": "choice"
       },
       {
-        "default": false,
-        "description": "Enable Silero Voice Activity Detection (locally via whisper.cpp or on external Whisper ASR servers) to skip silence and music.",
+        "default": true,
+        "description": "Enable Silero Voice Activity Detection (locally via whisper.cpp / sherpa-onnx or on external Whisper ASR servers) to skip silence and music.",
         "key": "vad_filter",
         "label": "VAD Filter",
         "type": "toggle"
@@ -299,5 +327,5 @@
     "repo": "LavX/bazarr-plugin-catalog",
     "type": "github"
   },
-  "version": "2.1.0"
+  "version": "2.2.0"
 }

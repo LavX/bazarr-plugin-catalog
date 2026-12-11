@@ -750,5 +750,29 @@ class RevocationTests(PluginFeedTestCase):
         self.assertEqual(json.loads(result.stdout)["revocations"], [{"id": "example", "version": "1.0.0"}])
 
 
+class Python315MatrixTests(PluginFeedTestCase):
+    def test_runtime_matrix_includes_python_315(self):
+        result = subprocess.run(
+            [sys.executable, "-B", "-m", "sdk", "runtime-matrix"],
+            cwd=ROOT, capture_output=True, text=True, check=True,
+        )
+        matrix = json.loads(result.stdout)
+        self.assertEqual(matrix["python_requires"], ">=3.12,<3.16")
+        self.assertEqual(matrix["python_versions"], ["3.12", "3.13", "3.14", "3.15"])
+        self.assertEqual(matrix["abi_tags"], ["cp312", "cp313", "cp314", "cp315", "abi3"])
+
+    def test_ai_translator_covers_cp315_and_pydantic_core_is_guarded(self):
+        body = cli.build_signed_feed(ROOT, "beta")
+        manifest = next(item["manifest"] for item in body["plugins"] if item["manifest"]["id"] == "ai_translator")
+        self.assertIn("cp315", manifest["python_tags"])
+        pydantic_core = next(r for r in manifest["dependencies"]["requirements"] if r["name"] == "pydantic-core")
+        self.assertEqual(pydantic_core["version"], "2.50.5")
+        self.assertGreaterEqual(len(pydantic_core["hashes"]), 8)
+        self.refused(
+            {"dependencies": {"requirements": [{"name": "pydantic-core", "version": "2.50.5", "hashes": ["sha256:" + "a" * 64]}]}},
+            "ships ABI-specific wheels",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

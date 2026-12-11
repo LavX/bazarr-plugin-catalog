@@ -78,14 +78,79 @@ class WhisperPluginBehaviorTests(unittest.TestCase):
         plugin = self.mod.WhisperPlugin()
         info = plugin.describe()
         self.assertEqual(info["id"], "whisper")
+        self.assertEqual(info["default_mode"], "local")
+        self.assertIn("local", info["api_modes"])
         self.assertIn("whisper_asr", info["api_modes"])
         self.assertIn("openai_compatible", info["api_modes"])
         self.assertIn("eng", info["languages"])
         self.assertIn("hun", info["languages"])
 
-        cfg = plugin.validate({"endpoint": "http://127.0.0.1:9000/", "vad_filter": True})
+        local_cfg = plugin.validate({})
+        self.assertEqual(local_cfg["api_mode"], "local")
+        self.assertEqual(local_cfg["model"], "base")
+
+        cfg = plugin.validate(
+            {
+                "api_mode": "whisper_asr",
+                "endpoint": "http://127.0.0.1:9000/",
+                "vad_filter": True,
+            }
+        )
         self.assertEqual(cfg["endpoint"], "http://127.0.0.1:9000")
         self.assertTrue(cfg["vad_filter"])
+
+    def test_local_engine_models_test_and_transcribe(self):
+        import tempfile
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            models_dir = Path(tmp) / "models"
+            models_dir.mkdir()
+            (models_dir / "ggml-base.bin").write_bytes(b"\x00" * (2 * 1024 * 1024))
+
+            class FakeLocal(self.mod.LocalWhisperEngine):
+                def available_info(self):
+                    return {"engine": "whisper.cpp (pywhispercpp)", "version": "1.5.1", "cpu_count": 8}
+
+                def transcribe(self, pcm_bytes, **kwargs):
+                    self.last_kwargs = kwargs
+                    segs = [SimpleNamespace(t0=100, t1=350, text="Hello from local whisper")]
+                    return self.mod._segments_to_srt(segs) if hasattr(self, "mod") else b"1\n00:00:01,000 --> 00:00:03,500\nHello from local whisper\n"
+
+            fake_local = FakeLocal(models_dir=models_dir)
+            plugin = self.mod.WhisperPlugin(
+                audio_runner=lambda *_a, **_kw: b"\x00\x01" * 160,
+                ffmpeg_prober=lambda _p: "ffmpeg version 7.1",
+                path_exists=lambda _p: True,
+                local_engine=fake_local,
+            )
+            models = plugin.options("model", {"api_mode": "local"}, {})
+            base_entry = next(m for m in models if m["value"] == "base")
+            self.assertTrue(base_entry["downloaded"])
+            self.assertEqual(base_entry["size_bytes"], 2 * 1024 * 1024)
+
+            probe = plugin.test({"api_mode": "local", "model": "base"}, {})
+            self.assertTrue(probe["ok"])
+            self.assertTrue(probe["model_downloaded"])
+
+            out = plugin.transcribe(
+                {
+                    "video_path": "/media/local.mkv",
+                    "language": "eng",
+                    "audio_languages": ["eng"],
+                    "config": {"api_mode": "local", "model": "base", "threads": 4},
+                    "secrets": {},
+                },
+                ctx=None,
+            )
+            self.assertFalse(out["empty"])
+            self.assertIn(b"Hello from local whisper", base64.b64decode(out["content_b64"]))
+            self.assertEqual(fake_local.last_kwargs["model_name"], "base")
+            self.assertEqual(fake_local.last_kwargs["threads"], 4)
+
+            deleted = plugin.delete_model("base", {})
+            self.assertTrue(deleted["deleted"])
+            self.assertFalse((models_dir / "ggml-base.bin").exists())
 
     def test_options_discovers_live_models_and_prioritizes_whisper(self):
         fake = _FakeHttpClient(

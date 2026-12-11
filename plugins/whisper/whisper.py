@@ -1,4 +1,10 @@
-"""WhisperAI transcriber plugin for the Bazarr+ Plugin Hub."""
+"""WhisperAI transcriber plugin for the Bazarr+ Plugin Hub.
+
+Runs Whisper locally out of the box via whisper.cpp (pywhispercpp) with
+automatic model management in Bazarr+'s persistent plugin data folder, while
+also supporting external Whisper ASR / Subgen and OpenAI-compatible Audio API
+servers when users prefer remote GPU hosting.
+"""
 
 from __future__ import annotations
 
@@ -12,6 +18,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from pathlib import Path
 from typing import Any
 
 from bazarr_plugin_sdk.errors import (
@@ -28,9 +35,10 @@ PLUGIN_ID = "whisper"
 PCM_MIME_TYPE = "application/octet-stream"
 DETECT_SAMPLE_SECONDS = 30
 
+API_MODE_LOCAL = "local"
 API_MODE_WHISPER_ASR = "whisper_asr"
 API_MODE_OPENAI = "openai_compatible"
-VALID_API_MODES = frozenset({API_MODE_WHISPER_ASR, API_MODE_OPENAI})
+VALID_API_MODES = frozenset({API_MODE_LOCAL, API_MODE_WHISPER_ASR, API_MODE_OPENAI})
 
 AUDIO_FORMAT_SPECS: dict[str, tuple[str, str, list[str]]] = {
     "flac": ("audio.flac", "audio/flac", ["-f", "flac", "-acodec", "flac"]),
@@ -39,7 +47,50 @@ AUDIO_FORMAT_SPECS: dict[str, tuple[str, str, list[str]]] = {
     "ogg": ("audio.ogg", "audio/ogg", ["-f", "ogg", "-acodec", "libopus", "-b:a", "48k"]),
 }
 
-CURATED_MODELS: tuple[dict[str, str], ...] = (
+# Curated GGML whisper.cpp models ordered from fastest to highest accuracy.
+LOCAL_GGML_MODELS: tuple[dict[str, Any], ...] = (
+    {"value": "tiny", "approx_size": "~75 MB", "note": "Fastest, lowest accuracy"},
+    {"value": "tiny-q5_1", "approx_size": "~31 MB", "note": "Quantized tiny"},
+    {"value": "tiny.en", "approx_size": "~75 MB", "note": "English-only tiny"},
+    {"value": "base", "approx_size": "~148 MB", "note": "Balanced default for CPU", "recommended": True},
+    {"value": "base-q5_1", "approx_size": "~57 MB", "note": "Quantized base"},
+    {"value": "base.en", "approx_size": "~148 MB", "note": "English-only base"},
+    {"value": "small", "approx_size": "~488 MB", "note": "Good multilingual accuracy"},
+    {"value": "small-q5_1", "approx_size": "~190 MB", "note": "Quantized small"},
+    {"value": "small.en", "approx_size": "~488 MB", "note": "English-only small"},
+    {"value": "medium", "approx_size": "~1.5 GB", "note": "High accuracy"},
+    {"value": "medium-q5_0", "approx_size": "~539 MB", "note": "Quantized medium"},
+    {"value": "medium.en", "approx_size": "~1.5 GB", "note": "English-only medium"},
+    {"value": "large-v3-turbo-q5_0", "approx_size": "~574 MB", "note": "Best quality/speed balance", "recommended": True},
+    {"value": "large-v3-turbo-q8_0", "approx_size": "~874 MB", "note": "High quality quantized turbo"},
+    {"value": "large-v3-turbo", "approx_size": "~1.6 GB", "note": "Full precision turbo"},
+    {"value": "large-v3-q5_0", "approx_size": "~1.1 GB", "note": "Quantized large-v3"},
+    {"value": "large-v3", "approx_size": "~3.1 GB", "note": "Maximum accuracy"},
+)
+
+LOCAL_MODEL_NAMES: frozenset[str] = frozenset(
+    {item["value"] for item in LOCAL_GGML_MODELS}
+    | {
+        "tiny-q8_0",
+        "tiny.en-q5_1",
+        "tiny.en-q8_0",
+        "base-q8_0",
+        "base.en-q5_1",
+        "base.en-q8_0",
+        "small-q8_0",
+        "small.en-q5_1",
+        "small.en-q8_0",
+        "medium-q8_0",
+        "medium.en-q5_0",
+        "medium.en-q8_0",
+        "large-v1",
+        "large-v2",
+        "large-v2-q5_0",
+        "large-v2-q8_0",
+    }
+)
+
+CURATED_REMOTE_MODELS: tuple[dict[str, str], ...] = (
     {"value": "whisper-1", "label": "whisper-1 (OpenAI default)"},
     {"value": "whisper-large-v3-turbo", "label": "whisper-large-v3-turbo"},
     {"value": "whisper-large-v3", "label": "whisper-large-v3"},
@@ -326,7 +377,11 @@ def _as_optional_float(value: Any, minimum: float, maximum: float) -> float | No
     try:
         parsed = float(value)
     except (TypeError, ValueError) as exc:
-        raise PluginError(INVALID_CONFIG, "temperature must be a number", field_errors={"temperature": "Must be a number between 0 and 1."}) from exc
+        raise PluginError(
+            INVALID_CONFIG,
+            "temperature must be a number",
+            field_errors={"temperature": "Must be a number between 0 and 1."},
+        ) from exc
     if parsed < minimum or parsed > maximum:
         raise PluginError(
             INVALID_CONFIG,
@@ -336,40 +391,65 @@ def _as_optional_float(value: Any, minimum: float, maximum: float) -> float | No
     return parsed
 
 
+def _friendly_connection_error(endpoint: str, exc: Exception) -> str:
+    reason = getattr(exc, "reason", exc)
+    text = str(reason)
+    if "Connection refused" in text or getattr(reason, "errno", None) == 111:
+        return (
+            f"Connection refused at {endpoint}. Verify your external Whisper server "
+            "is running and reachable, or switch to Built-in Local Whisper."
+        )
+    if "timed out" in text.lower() or isinstance(exc, TimeoutError):
+        return f"Connection to {endpoint} timed out."
+    if "Name or service not known" in text or "nodename nor servname" in text:
+        return f"Could not resolve hostname in {endpoint}."
+    return f"Could not reach {endpoint}: {text}"
+
+
 def normalize_config(raw: dict[str, Any] | None) -> dict[str, Any]:
     config = dict(raw or {})
-    api_mode = str(config.get("api_mode") or API_MODE_WHISPER_ASR).strip().lower()
+    api_mode = str(config.get("api_mode") or API_MODE_LOCAL).strip().lower()
     if api_mode not in VALID_API_MODES:
         raise PluginError(
             INVALID_CONFIG,
-            f"Unsupported Whisper API mode: {api_mode}",
-            field_errors={"api_mode": "Must be whisper_asr or openai_compatible."},
+            f"Unsupported Whisper mode: {api_mode}",
+            field_errors={"api_mode": "Must be local, whisper_asr, or openai_compatible."},
         )
     endpoint = str(config.get("endpoint") or "").strip().rstrip("/")
-    if not endpoint:
-        raise PluginError(
-            INVALID_CONFIG,
-            "Whisper endpoint URL is required.",
-            field_errors={"endpoint": "Enter the Whisper server URL."},
-        )
-    parsed = urllib.parse.urlsplit(endpoint)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        raise PluginError(
-            INVALID_CONFIG,
-            "Whisper endpoint must be a valid http:// or https:// URL.",
-            field_errors={"endpoint": "Must start with http:// or https://."},
-        )
+    if api_mode != API_MODE_LOCAL:
+        if not endpoint:
+            raise PluginError(
+                INVALID_CONFIG,
+                "Whisper endpoint URL is required for external server modes.",
+                field_errors={"endpoint": "Enter the external Whisper server URL."},
+            )
+        parsed = urllib.parse.urlsplit(endpoint)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise PluginError(
+                INVALID_CONFIG,
+                "Whisper endpoint must be a valid http:// or https:// URL.",
+                field_errors={"endpoint": "Must start with http:// or https://."},
+            )
     ffmpeg_path = str(config.get("ffmpeg_path") or "ffmpeg").strip() or "ffmpeg"
     audio_format = str(config.get("audio_format") or "flac").strip().lower()
     if audio_format not in AUDIO_FORMAT_SPECS:
         audio_format = "flac"
-    model = str(config.get("model") or "").strip()
+    default_model = "base" if api_mode == API_MODE_LOCAL else ""
+    model = str(config.get("model") or default_model).strip()
+    if api_mode == API_MODE_LOCAL and model not in LOCAL_MODEL_NAMES:
+        raise PluginError(
+            INVALID_CONFIG,
+            f"Unsupported local Whisper model: {model}",
+            field_errors={"model": "Select one of the supported whisper.cpp GGML models."},
+        )
     initial_prompt = str(config.get("initial_prompt") or "").strip()
     temperature = _as_optional_float(config.get("temperature"), 0.0, 1.0)
     return {
         "api_mode": api_mode,
         "endpoint": endpoint,
         "model": model,
+        "threads": _as_int(config.get("threads"), 0, 0, 64),
+        "beam_size": _as_int(config.get("beam_size"), 5, 1, 10),
         "audio_format": audio_format,
         "vad_filter": _as_bool(config.get("vad_filter"), False),
         "word_timestamps": _as_bool(config.get("word_timestamps"), False),
@@ -384,6 +464,54 @@ def normalize_config(raw: dict[str, Any] | None) -> dict[str, Any]:
         ),
         "pass_video_name": _as_bool(config.get("pass_video_name"), False),
     }
+
+
+def _models_dir() -> Path:
+    base = os.environ.get("BAZARR_PLUGIN_DATA_DIR") or os.environ.get("HOME") or "/tmp"
+    path = Path(base) / "models"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _local_model_path(models_dir: Path, model_name: str) -> Path:
+    if model_name not in LOCAL_MODEL_NAMES:
+        raise PluginError(
+            INVALID_CONFIG,
+            f"Unsupported local Whisper model: {model_name}",
+            field_errors={"model": "Select a valid GGML Whisper model."},
+        )
+    return models_dir / f"ggml-{model_name}.bin"
+
+
+def _effective_threads(configured: int) -> int:
+    if configured and configured > 0:
+        return configured
+    return max(1, min(os.cpu_count() or 4, 8))
+
+
+def _format_srt_timestamp(centiseconds: int) -> str:
+    msec = max(0, int(centiseconds) * 10)
+    hr = msec // 3_600_000
+    msec -= hr * 3_600_000
+    minute = msec // 60_000
+    msec -= minute * 60_000
+    sec = msec // 1000
+    msec -= sec * 1000
+    return f"{hr:02d}:{minute:02d}:{sec:02d},{msec:03d}"
+
+
+def _segments_to_srt(segments: list[Any]) -> bytes:
+    lines: list[str] = []
+    index = 1
+    for seg in segments:
+        text = str(getattr(seg, "text", "") or "").strip()
+        if not text:
+            continue
+        start = _format_srt_timestamp(getattr(seg, "t0", 0))
+        end = _format_srt_timestamp(getattr(seg, "t1", 0))
+        lines.append(f"{index}\n{start} --> {end}\n{text}\n")
+        index += 1
+    return "\n".join(lines).encode("utf-8")
 
 
 def _openai_v1_base(endpoint: str) -> str:
@@ -426,7 +554,7 @@ class WhisperHttpClient:
         self.api_key = (api_key or "").strip()
 
     def _headers(self, extra: dict[str, str] | None = None) -> dict[str, str]:
-        headers = {"User-Agent": "BazarrPluginHub/WhisperAI/1.0"}
+        headers = {"User-Agent": "BazarrPluginHub/WhisperAI/2.0"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         if extra:
@@ -434,9 +562,7 @@ class WhisperHttpClient:
         return headers
 
     def get(self, url: str, timeout: int) -> tuple[int, bytes, str]:
-        request = urllib.request.Request(
-            url, headers=self._headers(), method="GET"
-        )
+        request = urllib.request.Request(url, headers=self._headers(), method="GET")
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
                 return (
@@ -446,7 +572,11 @@ class WhisperHttpClient:
                 )
         except urllib.error.HTTPError as exc:
             body = exc.read() if hasattr(exc, "read") else b""
-            return (int(exc.code), body, exc.headers.get("Content-Type", "") if exc.headers else "")
+            return (
+                int(exc.code),
+                body,
+                exc.headers.get("Content-Type", "") if exc.headers else "",
+            )
 
     def post_multipart(
         self,
@@ -493,7 +623,7 @@ class WhisperHttpClient:
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise PluginError(
                 DEPENDENCY_UNAVAILABLE,
-                f"Could not reach Whisper server: {exc}",
+                _friendly_connection_error(self.base_url, exc),
             ) from exc
 
 
@@ -527,7 +657,9 @@ def _audio_stream_index(
     )
     if result.returncode != 0:
         message = result.stderr.decode("utf-8", errors="replace").strip()
-        raise PluginError(INTERNAL, message or "ffprobe failed to inspect audio streams.")
+        raise PluginError(
+            INTERNAL, message or "ffprobe failed to inspect audio streams."
+        )
     try:
         payload = json.loads(result.stdout.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -538,7 +670,8 @@ def _audio_stream_index(
         if normalize_language((tags or {}).get("language")) == requested:
             return int(stream["index"])
     raise PluginError(
-        INTERNAL, f"No {LANGUAGE_NAMES.get(requested or '', requested or 'matching')} audio stream found."
+        INTERNAL,
+        f"No {LANGUAGE_NAMES.get(requested or '', requested or 'matching')} audio stream found.",
     )
 
 
@@ -559,7 +692,9 @@ def extract_audio(
         command.extend(["-map", f"0:{stream_index}"])
     command.append("-vn")
     if output_format == "pcm":
-        command.extend(["-f", "s16le", "-acodec", "pcm_s16le", "-ac", "1", "-ar", "16000"])
+        command.extend(
+            ["-f", "s16le", "-acodec", "pcm_s16le", "-ac", "1", "-ar", "16000"]
+        )
     else:
         _, _, codec_args = AUDIO_FORMAT_SPECS.get(
             output_format, AUDIO_FORMAT_SPECS["flac"]
@@ -608,7 +743,9 @@ def probe_ffmpeg_version(ffmpeg_path: str, timeout: int = 10) -> str | None:
 
 
 def plan_transcription(
-    audio_languages: list[str], target_language: str, detected_language: str | None = None
+    audio_languages: list[str],
+    target_language: str,
+    detected_language: str | None = None,
 ) -> dict[str, Any] | None:
     requested = normalize_language(target_language)
     if requested not in ALPHA3_TO_ALPHA2:
@@ -676,16 +813,167 @@ def _extract_models_from_openai_payload(payload: Any) -> list[dict[str, str]]:
             model_id = entry["id"].strip()
             if model_id and model_id not in discovered:
                 discovered.append(model_id)
-    # Prioritize whisper/asr models first while keeping all server models available.
     whisper_first = sorted(
         discovered,
-        key=lambda m: (0 if ("whisper" in m.lower() or "asr" in m.lower()) else 1, m.lower()),
+        key=lambda m: (
+            0 if ("whisper" in m.lower() or "asr" in m.lower()) else 1,
+            m.lower(),
+        ),
     )
     return [{"value": m, "label": m} for m in whisper_first]
 
 
+class LocalWhisperEngine:
+    """In-worker whisper.cpp engine backed by pywhispercpp."""
+
+    def __init__(self, models_dir: Path | None = None):
+        self.models_dir = models_dir or _models_dir()
+
+    def available_info(self) -> dict[str, Any]:
+        try:
+            import pywhispercpp  # noqa: F401
+            from pywhispercpp import model as pw_model
+        except ImportError as exc:
+            raise PluginError(
+                DEPENDENCY_UNAVAILABLE,
+                "Built-in whisper.cpp engine (pywhispercpp) is not installed in this plugin environment.",
+            ) from exc
+        return {
+            "engine": "whisper.cpp (pywhispercpp)",
+            "version": getattr(pw_model, "__version__", "1.5.1"),
+            "cpu_count": os.cpu_count() or 1,
+        }
+
+    def model_path(self, model_name: str) -> Path:
+        return _local_model_path(self.models_dir, model_name)
+
+    def list_models(self) -> list[dict[str, Any]]:
+        results: list[dict[str, Any]] = []
+        for entry in LOCAL_GGML_MODELS:
+            name = entry["value"]
+            path = self.model_path(name)
+            downloaded = path.is_file() and path.stat().st_size > 0
+            size_bytes = path.stat().st_size if downloaded else None
+            suffix = " (Downloaded)" if downloaded else ""
+            label = f"{name} ({entry['approx_size']}) - {entry['note']}{suffix}"
+            results.append(
+                {
+                    "value": name,
+                    "label": label,
+                    "approx_size": entry["approx_size"],
+                    "note": entry["note"],
+                    "recommended": bool(entry.get("recommended", False)),
+                    "downloaded": downloaded,
+                    "size_bytes": size_bytes,
+                }
+            )
+        return results
+
+    def download_model(self, model_name: str, ctx: Any = None) -> dict[str, Any]:
+        target = self.model_path(model_name)
+        _check_cancelled(ctx)
+        if not (target.is_file() and target.stat().st_size > 0):
+            try:
+                from pywhispercpp.utils import download_model as pw_download
+            except ImportError as exc:
+                raise PluginError(
+                    DEPENDENCY_UNAVAILABLE,
+                    "pywhispercpp is not installed in this plugin environment.",
+                ) from exc
+            self.models_dir.mkdir(parents=True, exist_ok=True)
+            _report_progress(ctx, 1, 2, f"Downloading Whisper model {model_name}")
+            try:
+                pw_download(model_name, download_dir=str(self.models_dir))
+            except Exception as exc:
+                raise PluginError(
+                    DEPENDENCY_UNAVAILABLE,
+                    f"Failed to download Whisper model {model_name}: {exc}",
+                ) from exc
+        size_bytes = target.stat().st_size if target.is_file() else 0
+        _report_progress(ctx, 2, 2, f"Model {model_name} ready")
+        return {
+            "model": model_name,
+            "path": str(target),
+            "size_bytes": size_bytes,
+            "downloaded": size_bytes > 0,
+        }
+
+    def delete_model(self, model_name: str) -> dict[str, Any]:
+        target = self.model_path(model_name)
+        existed = target.is_file()
+        if existed:
+            target.unlink()
+        return {"model": model_name, "deleted": existed}
+
+    def _load_model(self, model_name: str, threads: int, ctx: Any = None):
+        target = self.model_path(model_name)
+        if not (target.is_file() and target.stat().st_size > 0):
+            self.download_model(model_name, ctx=ctx)
+        try:
+            from pywhispercpp.model import Model
+        except ImportError as exc:
+            raise PluginError(
+                DEPENDENCY_UNAVAILABLE,
+                "pywhispercpp is not installed in this plugin environment.",
+            ) from exc
+        return Model(
+            model_name,
+            models_dir=str(self.models_dir),
+            redirect_whispercpp_logs_to=None,
+            n_threads=threads,
+        )
+
+    def detect_language(
+        self, pcm_bytes: bytes, *, model_name: str, threads: int, ctx: Any = None
+    ) -> str | None:
+        import numpy as np
+
+        audio = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+        if audio.size == 0:
+            return None
+        model = self._load_model(model_name, threads, ctx=ctx)
+        (detected, _prob), _ = model.auto_detect_language(audio, n_threads=threads)
+        return normalize_language(detected)
+
+    def transcribe(
+        self,
+        pcm_bytes: bytes,
+        *,
+        model_name: str,
+        language_alpha2: str | None,
+        translate: bool,
+        threads: int,
+        initial_prompt: str,
+        temperature: float | None,
+        word_timestamps: bool,
+        ctx: Any = None,
+    ) -> bytes:
+        import numpy as np
+
+        audio = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+        if audio.size == 0:
+            return b""
+        model = self._load_model(model_name, threads, ctx=ctx)
+        kwargs: dict[str, Any] = {
+            "n_threads": threads,
+            "translate": bool(translate),
+            "abort_callback": lambda: bool(ctx is not None and getattr(ctx, "is_cancelled", False)),
+        }
+        if language_alpha2:
+            kwargs["language"] = language_alpha2
+        if initial_prompt:
+            kwargs["initial_prompt"] = initial_prompt
+        if temperature is not None:
+            kwargs["temperature"] = float(temperature)
+        if word_timestamps:
+            kwargs["token_timestamps"] = True
+        segments = model.transcribe(audio, **kwargs)
+        _check_cancelled(ctx)
+        return _segments_to_srt(segments)
+
+
 class WhisperPlugin(TranscriberPlugin):
-    """Bazarr+ Plugin Hub transcriber plugin for Whisper web services."""
+    """Bazarr+ Plugin Hub transcriber plugin for local & remote Whisper."""
 
     kind_apis = (KIND_API,)
     max_in_flight = 1
@@ -696,28 +984,55 @@ class WhisperPlugin(TranscriberPlugin):
         http_client_factory=None,
         ffmpeg_prober=None,
         path_exists=None,
+        local_engine=None,
     ):
         self.audio_runner = audio_runner or extract_audio
         self.http_client_factory = http_client_factory or WhisperHttpClient
         self.ffmpeg_prober = ffmpeg_prober or probe_ffmpeg_version
         self.path_exists = path_exists or os.path.isfile
+        self._local_engine = local_engine
+
+    def _local(self) -> LocalWhisperEngine:
+        return self._local_engine or LocalWhisperEngine()
 
     def describe(self) -> dict[str, Any]:
         return {
             "id": PLUGIN_ID,
             "name": "WhisperAI",
-            "api_modes": [API_MODE_WHISPER_ASR, API_MODE_OPENAI],
+            "api_modes": [API_MODE_LOCAL, API_MODE_WHISPER_ASR, API_MODE_OPENAI],
+            "default_mode": API_MODE_LOCAL,
             "languages": sorted(ALPHA3_TO_ALPHA2),
+            "supports_local_engine": True,
             "supports_model_discovery": True,
+            "supports_model_download": True,
             "supports_language_detection": True,
         }
 
     def validate(self, config: dict[str, Any]) -> dict[str, Any]:
         return normalize_config(config)
 
-    def _client(self, config: dict[str, Any], secrets: dict[str, Any] | None) -> WhisperHttpClient:
+    def _client(
+        self, config: dict[str, Any], secrets: dict[str, Any] | None
+    ) -> WhisperHttpClient:
         api_key = str((secrets or {}).get("api_key") or "").strip() or None
         return self.http_client_factory(config["endpoint"], api_key=api_key)
+
+    def download_model(
+        self,
+        model: str,
+        config: dict[str, Any],
+        ctx: Any = None,
+    ) -> dict[str, Any]:
+        del config
+        return self._local().download_model(str(model or "").strip(), ctx=ctx)
+
+    def delete_model(
+        self,
+        model: str,
+        config: dict[str, Any],
+    ) -> dict[str, Any]:
+        del config
+        return self._local().delete_model(str(model or "").strip())
 
     def options(
         self,
@@ -729,6 +1044,10 @@ class WhisperPlugin(TranscriberPlugin):
         del ctx
         if field != "model":
             return []
+        api_mode = str((config or {}).get("api_mode") or API_MODE_LOCAL).strip().lower()
+        if api_mode == API_MODE_LOCAL:
+            return self._local().list_models()
+
         discovered: list[dict[str, str]] = []
         endpoint = str((config or {}).get("endpoint") or "").strip().rstrip("/")
         timeout = _as_int((config or {}).get("response_timeout_seconds"), 15, 1, 120)
@@ -745,22 +1064,28 @@ class WhisperPlugin(TranscriberPlugin):
                 discovered = []
             if not discovered:
                 try:
-                    status, body, _ = client.get(f"{endpoint}/openapi.json", timeout=timeout)
+                    status, body, _ = client.get(
+                        f"{endpoint}/openapi.json", timeout=timeout
+                    )
                     if status == 200 and body:
                         spec = json.loads(body.decode("utf-8", errors="replace"))
-                        asr_post = ((spec.get("paths") or {}).get("/asr") or {}).get("post") or {}
+                        asr_post = ((spec.get("paths") or {}).get("/asr") or {}).get(
+                            "post"
+                        ) or {}
                         for param in asr_post.get("parameters") or []:
                             if isinstance(param, dict) and param.get("name") == "model":
                                 enum_vals = (param.get("schema") or {}).get("enum") or []
                                 for item in enum_vals:
                                     if isinstance(item, str) and item.strip():
-                                        discovered.append({"value": item.strip(), "label": item.strip()})
+                                        discovered.append(
+                                            {"value": item.strip(), "label": item.strip()}
+                                        )
                 except Exception:
                     pass
 
         seen = {item["value"] for item in discovered}
         combined = list(discovered)
-        for preset in CURATED_MODELS:
+        for preset in CURATED_REMOTE_MODELS:
             if preset["value"] not in seen:
                 combined.append(dict(preset))
                 seen.add(preset["value"])
@@ -774,10 +1099,45 @@ class WhisperPlugin(TranscriberPlugin):
     ) -> dict[str, Any]:
         del ctx
         cfg = normalize_config(config)
-        client = self._client(cfg, secrets)
-        timeout = cfg["response_timeout_seconds"]
         ffmpeg_version = self.ffmpeg_prober(cfg["ffmpeg_path"])
         started = time.monotonic()
+
+        if cfg["api_mode"] == API_MODE_LOCAL:
+            engine = self._local()
+            info = engine.available_info()
+            model_name = cfg["model"] or "base"
+            model_file = engine.model_path(model_name)
+            downloaded = model_file.is_file() and model_file.stat().st_size > 0
+            size_bytes = model_file.stat().st_size if downloaded else None
+            latency_ms = int((time.monotonic() - started) * 1000)
+            threads = _effective_threads(cfg["threads"])
+            if not ffmpeg_version:
+                raise PluginError(
+                    DEPENDENCY_UNAVAILABLE,
+                    f"Built-in Whisper engine is installed, but ffmpeg was not found at {cfg['ffmpeg_path']!r}.",
+                )
+            msg = (
+                f"Built-in Whisper ready with model '{model_name}' "
+                f"({size_bytes // (1024 * 1024)} MB on disk, {threads} CPU threads)."
+                if downloaded and size_bytes
+                else f"Built-in Whisper ready ({threads} CPU threads). Model '{model_name}' will download automatically on first use or when you click Download Model."
+            )
+            return {
+                "ok": True,
+                "api_mode": API_MODE_LOCAL,
+                "server": info["engine"],
+                "version": str(info["version"]),
+                "latency_ms": latency_ms,
+                "ffmpeg_available": True,
+                "ffmpeg_version": ffmpeg_version,
+                "model_downloaded": downloaded,
+                "model_size_bytes": size_bytes,
+                "cpu_count": info["cpu_count"],
+                "message": msg,
+            }
+
+        client = self._client(cfg, secrets)
+        timeout = cfg["response_timeout_seconds"]
 
         if cfg["api_mode"] == API_MODE_OPENAI:
             v1 = _openai_v1_base(cfg["endpoint"])
@@ -785,12 +1145,14 @@ class WhisperPlugin(TranscriberPlugin):
                 status, body, _ = client.get(f"{v1}/models", timeout=timeout)
             except (urllib.error.URLError, TimeoutError, OSError) as exc:
                 raise PluginError(
-                    DEPENDENCY_UNAVAILABLE, f"Could not connect to {cfg['endpoint']}: {exc}"
+                    DEPENDENCY_UNAVAILABLE,
+                    _friendly_connection_error(cfg["endpoint"], exc),
                 ) from exc
             latency_ms = int((time.monotonic() - started) * 1000)
             if status in (401, 403):
                 raise PluginError(
-                    AUTH_REQUIRED, f"Authentication failed (HTTP {status}). Check your API key."
+                    AUTH_REQUIRED,
+                    f"Authentication failed (HTTP {status}). Check your API key.",
                 )
             if status != 200:
                 raise PluginError(
@@ -806,7 +1168,6 @@ class WhisperPlugin(TranscriberPlugin):
                 models = []
             model_names = [m["value"] for m in models]
             selected = cfg["model"]
-            model_matched = bool(selected and selected in model_names)
             return {
                 "ok": True,
                 "api_mode": API_MODE_OPENAI,
@@ -816,7 +1177,7 @@ class WhisperPlugin(TranscriberPlugin):
                 "ffmpeg_available": bool(ffmpeg_version),
                 "ffmpeg_version": ffmpeg_version,
                 "models_count": len(models),
-                "model_matched": model_matched,
+                "model_matched": bool(selected and selected in model_names),
                 "message": (
                     f"Connected to OpenAI-compatible server ({len(models)} models available)."
                     if models
@@ -824,7 +1185,7 @@ class WhisperPlugin(TranscriberPlugin):
                 ),
             }
 
-        # Whisper ASR Webservice / Subgen probe sequence
+        # External Whisper ASR Webservice / Subgen probe sequence
         capabilities: list[str] = []
         version = ""
         server = "Whisper ASR Webservice"
@@ -841,11 +1202,14 @@ class WhisperPlugin(TranscriberPlugin):
                     version = text[:120]
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise PluginError(
-                DEPENDENCY_UNAVAILABLE, f"Could not connect to {cfg['endpoint']}: {exc}"
+                DEPENDENCY_UNAVAILABLE,
+                _friendly_connection_error(cfg["endpoint"], exc),
             ) from exc
 
         try:
-            status, body, _ = client.get(f"{cfg['endpoint']}/openapi.json", timeout=timeout)
+            status, body, _ = client.get(
+                f"{cfg['endpoint']}/openapi.json", timeout=timeout
+            )
             if status == 200 and body:
                 connected = True
                 spec = json.loads(body.decode("utf-8", errors="replace"))
@@ -855,13 +1219,21 @@ class WhisperPlugin(TranscriberPlugin):
                         server = str(info["title"])
                     if info.get("version") and not version:
                         version = str(info["version"])
-                asr_post = ((spec.get("paths") or {}).get("/asr") or {}).get("post") or {}
+                asr_post = ((spec.get("paths") or {}).get("/asr") or {}).get(
+                    "post"
+                ) or {}
                 param_names = {
                     p.get("name")
                     for p in (asr_post.get("parameters") or [])
                     if isinstance(p, dict) and isinstance(p.get("name"), str)
                 }
-                for cap in ("vad_filter", "word_timestamps", "initial_prompt", "model", "video_file"):
+                for cap in (
+                    "vad_filter",
+                    "word_timestamps",
+                    "initial_prompt",
+                    "model",
+                    "video_file",
+                ):
                     if cap in param_names:
                         capabilities.append(cap)
         except Exception:
@@ -876,7 +1248,8 @@ class WhisperPlugin(TranscriberPlugin):
                     last_status = status
             except (urllib.error.URLError, TimeoutError, OSError) as exc:
                 raise PluginError(
-                    DEPENDENCY_UNAVAILABLE, f"Could not connect to {cfg['endpoint']}: {exc}"
+                    DEPENDENCY_UNAVAILABLE,
+                    _friendly_connection_error(cfg["endpoint"], exc),
                 ) from exc
 
         latency_ms = int((time.monotonic() - started) * 1000)
@@ -907,7 +1280,8 @@ class WhisperPlugin(TranscriberPlugin):
             "ffmpeg_available": bool(ffmpeg_version),
             "ffmpeg_version": ffmpeg_version,
             "capabilities": capabilities,
-            "message": f"Connected to {server}" + (f" ({version})" if version else "."),
+            "message": f"Connected to {server}"
+            + (f" ({version})" if version else "."),
         }
 
     def detect_language(
@@ -923,6 +1297,7 @@ class WhisperPlugin(TranscriberPlugin):
             raise PluginError(INVALID_CONFIG, f"Video file not found: {path}")
         if cfg["api_mode"] == API_MODE_OPENAI:
             return {"language": None, "supported": False}
+
         audio = self.audio_runner(
             path,
             cfg["ffmpeg_path"],
@@ -932,6 +1307,15 @@ class WhisperPlugin(TranscriberPlugin):
             output_format="pcm",
         )
         _check_cancelled(ctx)
+        if cfg["api_mode"] == API_MODE_LOCAL:
+            detected = self._local().detect_language(
+                audio,
+                model_name=cfg["model"] or "base",
+                threads=_effective_threads(cfg["threads"]),
+                ctx=ctx,
+            )
+            return {"language": detected, "supported": True}
+
         query = {"encode": "false"}
         if cfg["pass_video_name"]:
             query["video_file"] = path
@@ -968,7 +1352,10 @@ class WhisperPlugin(TranscriberPlugin):
         audio_languages = list(request.get("audio_languages") or [])
 
         detected = None
-        if not audio_languages and cfg["api_mode"] == API_MODE_WHISPER_ASR:
+        if not audio_languages and cfg["api_mode"] in (
+            API_MODE_LOCAL,
+            API_MODE_WHISPER_ASR,
+        ):
             _report_progress(ctx, 1, 4, "Detecting spoken audio language")
             try:
                 det_result = self.detect_language(
@@ -988,7 +1375,6 @@ class WhisperPlugin(TranscriberPlugin):
                 INVALID_CONFIG, f"Unsupported Whisper language: {target_language}"
             )
 
-        # Allow explicit task override (transcribe vs translate) when provided.
         requested_task = str(request.get("task") or "").strip().lower()
         if requested_task in {"transcribe", "translate"}:
             plan["task"] = requested_task
@@ -996,7 +1382,30 @@ class WhisperPlugin(TranscriberPlugin):
         _check_cancelled(ctx)
         _report_progress(ctx, 2, 4, "Extracting audio with ffmpeg")
 
-        if cfg["api_mode"] == API_MODE_OPENAI:
+        if cfg["api_mode"] == API_MODE_LOCAL:
+            audio = self.audio_runner(
+                path,
+                cfg["ffmpeg_path"],
+                audio_stream_language=plan.get("audio_stream_language"),
+                timeout_seconds=cfg["transcription_timeout_seconds"],
+                output_format="pcm",
+            )
+            _check_cancelled(ctx)
+            _report_progress(
+                ctx, 3, 4, f"Transcribing locally with Whisper ({cfg['model'] or 'base'})"
+            )
+            body = self._local().transcribe(
+                audio,
+                model_name=cfg["model"] or "base",
+                language_alpha2=alpha3_to_alpha2(plan["input_language"]),
+                translate=plan["task"] == "translate",
+                threads=_effective_threads(cfg["threads"]),
+                initial_prompt=cfg["initial_prompt"],
+                temperature=cfg["temperature"],
+                word_timestamps=cfg["word_timestamps"],
+                ctx=ctx,
+            )
+        elif cfg["api_mode"] == API_MODE_OPENAI:
             audio_format = cfg["audio_format"]
             filename, mime_type, _ = AUDIO_FORMAT_SPECS[audio_format]
             audio = self.audio_runner(

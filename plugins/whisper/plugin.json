@@ -1,14 +1,105 @@
 {
-  "bundle_sha256": "8f2f9b5008e8dfb32e5ecd675780f9fc9486472d7fafad42ffe3375918b1a679",
+  "bundle_sha256": "637ada1a35d32adc9f5925079c5c5f59af6cfa065607d744893661ba0cb847d4",
   "dependencies": {
-    "requirements": []
+    "requirements": [
+      {
+        "hashes": [
+          "sha256:7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f"
+        ],
+        "name": "certifi",
+        "version": "2026.11.20"
+      },
+      {
+        "hashes": [
+          "sha256:26c6ad87bb79628954b52f8f7b9e18ab5cd9667546712ded9689fb7677e630d6",
+          "sha256:390ef7c7e018c0abb8c0ec2d28ee137567ff50c3706facf6d115cac832ac993b",
+          "sha256:61e32fdbf56f4cd25a1efa451c8b5fe886fc5e00143ccaacafdf21f301fad059",
+          "sha256:656b9744bac4493561d28b56d7d646afd7a8471254ef7004d849aa8368020037",
+          "sha256:70f65dd0c2ed79ea2d9776096e9c7d25e398c2c03eb31877753598d201d91784",
+          "sha256:96e268b0cbda016ac519513294fcd17032264085b600abaac58b93049477e132",
+          "sha256:d4e7ecaa25f0dae672ac783c2e5aa9054a62e011749d64ff47b887af360a3e82",
+          "sha256:e5e4785d8a0adeadfbdf75f4efc357911842674651cbafd7e97f69b11ec3cbc6",
+          "sha256:ee9de080e8d6221bbe4ba2667367b1cee0f47a53f60ffc5e431b698cd2f2b214",
+          "sha256:ef8b925f2b331a1f17d6fb32625e09fd571cf41844f578379f934dab0067cf0d",
+          "sha256:fd0341b9dea133d187d7c5a2cd7e21ae6449a7b68ea8c2454f9cf77def11ec1b"
+        ],
+        "name": "charset-normalizer",
+        "version": "3.5.3"
+      },
+      {
+        "hashes": [
+          "sha256:31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4"
+        ],
+        "name": "idna",
+        "version": "3.22"
+      },
+      {
+        "hashes": [
+          "sha256:704d819265e5d1064d932968e9ee85fff2103ccc78c05b878c06943ba27b8507",
+          "sha256:824025655df929268bfe6b47ed91a00d14209a6f760847cf150be446829e1ce4",
+          "sha256:9c3e1ac3cd5d3329f4d38709ff4c21f0621bbe8779c094d6de8ec8347246fcdc",
+          "sha256:a0750f2156d53446caca85663d0b65d67214e1664b9050454a731ea1418d176a",
+          "sha256:a207eb88a18e30add597c366c1db7e79f48fc94084b8e7dbd0eefb95a645db12",
+          "sha256:ae2b8285d0b4eed24739c3ca9ec0fa424a0247489c01e1d5fe2815a599e11d33",
+          "sha256:c48960d420e90cf305cb1fde0d4e6082cc90512cda87a9acf0b6e04e91cf4abe",
+          "sha256:cc6eb7502facce90349b4097a26821af224aaa0ab36e78304711cdb544352882"
+        ],
+        "name": "numpy",
+        "version": "2.5.5"
+      },
+      {
+        "hashes": [
+          "sha256:07e98f10d92bf06a67da3ed7c0ddaf972b44d2325294e42e63bf7ac56eb98207"
+        ],
+        "name": "platformdirs",
+        "version": "4.14.10"
+      },
+      {
+        "hashes": [
+          "sha256:28e0499f88354abbc2c5e60e4e645fe417c43349435f23166b4c115f6f295de1",
+          "sha256:2f28d7543173082c9d953314ce752588d87a1a2f59a7da440422530480cb4b6a",
+          "sha256:3078c551ae2ee638292333eaa982481c1118306971e4bbe376a24fedf759acf1",
+          "sha256:39813f1cd3b310c32bc98930f0547c8b2d63d17c8dabd21ec19c4ab23d2c7059",
+          "sha256:3ea09913a894f7aef62674de7ec0083f50f6977f92817867e969a12ae546f28a",
+          "sha256:75ec2888b5bc2a2adde1d452085e136ee0f77ca7e8f5020fd9bd1455f236c07f",
+          "sha256:973eafb3c27f4bc67f5e13f92491f91cee4ae0dd2d50c1b19c610f34c9ded9d8",
+          "sha256:fb9d0ba10ddb7414ec0ce6f8c56d8cb3c0b156e6e68e771418a363af6891b321"
+        ],
+        "name": "pywhispercpp",
+        "version": "1.5.1"
+      },
+      {
+        "hashes": [
+          "sha256:2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0"
+        ],
+        "name": "requests",
+        "version": "2.34.2"
+      },
+      {
+        "hashes": [
+          "sha256:c293e525e6fef9c20e8728fd4612df02a0aa31bb5fe91ecd93e123b1b7bffa73"
+        ],
+        "name": "tqdm",
+        "version": "4.70.1"
+      },
+      {
+        "hashes": [
+          "sha256:0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3"
+        ],
+        "name": "urllib3",
+        "version": "2.8.0"
+      }
+    ]
   },
-  "description": "Generates subtitles from video audio using Whisper ASR Webservice, Subgen, or any OpenAI-compatible Whisper API (Speaches, faster-whisper-server, Groq, OpenAI).",
-  "endpoints": [],
+  "description": "Runs Whisper locally inside Bazarr+ (whisper.cpp) with managed model downloads, or connects to an external Whisper ASR / Subgen or OpenAI-compatible Whisper server.",
+  "endpoints": [
+    "https://cas-bridge.xethub.hf.co:443",
+    "https://huggingface.co:443"
+  ],
   "entry_class": "WhisperPlugin",
   "entry_module": "whisper",
   "files": {
-    "whisper.py": "6a439f41045adbfe31ce500634220cc5e8e52d529b157f8d1b8b28640c9bfe63"
+    "whisper.py": "09e903e5f2fdd3abad3bcc77e2e7e280b0f4925ba8ac8ade9e46ca4ed49db037"
   },
   "id": "whisper",
   "kind": "transcriber",
@@ -17,17 +108,22 @@
   "name": "WhisperAI",
   "permissions": [
     "binaries",
+    "data_dir",
     "media_read",
     "network"
   ],
   "platforms": [
-    "any"
+    "linux-aarch64",
+    "linux-x86_64"
   ],
   "provides": [
     "whisper.transcriber.v1"
   ],
   "python_tags": [
-    "py3"
+    "cp312",
+    "cp313",
+    "cp314",
+    "cp315"
   ],
   "requires": [],
   "runtime": {
@@ -40,42 +136,63 @@
       {
         "choices": [
           {
-            "label": "Whisper ASR Webservice / Subgen",
+            "label": "Built-in Local Whisper (Managed by Bazarr+)",
+            "value": "local"
+          },
+          {
+            "label": "External Whisper ASR Webservice / Subgen",
             "value": "whisper_asr"
           },
           {
-            "label": "OpenAI-Compatible Audio API (Speaches, faster-whisper-server, Groq, OpenAI)",
+            "label": "External OpenAI-Compatible Audio API",
             "value": "openai_compatible"
           }
         ],
-        "default": "whisper_asr",
-        "description": "Select the HTTP protocol spoken by your Whisper server.",
+        "default": "local",
+        "description": "Run Whisper directly inside Bazarr+ or connect to an external Whisper server.",
         "key": "api_mode",
-        "label": "API Mode",
+        "label": "Engine Mode",
         "type": "choice"
       },
       {
-        "default": "http://127.0.0.1:9000",
-        "description": "Base URL of your Whisper server (for example http://127.0.0.1:9000 or http://speaches:8000/v1).",
+        "default": "base",
+        "description": "Whisper model to use for transcription.",
+        "key": "model",
+        "label": "Model",
+        "type": "options"
+      },
+      {
+        "default": 0,
+        "description": "CPU threads for local Whisper (0 = automatic).",
+        "key": "threads",
+        "label": "CPU Threads",
+        "max": 64,
+        "min": 0,
+        "type": "integer"
+      },
+      {
+        "default": 5,
+        "description": "Beam search size for local Whisper decoding.",
+        "key": "beam_size",
+        "label": "Beam Size",
+        "max": 10,
+        "min": 1,
+        "type": "integer"
+      },
+      {
+        "default": "",
+        "description": "Base URL of an external Whisper server (only used in external modes).",
         "destination": true,
         "key": "endpoint",
         "label": "Endpoint URL",
-        "required": true,
         "type": "text"
       },
       {
-        "description": "Optional Bearer token for authenticated Whisper or OpenAI-compatible endpoints.",
+        "description": "Optional Bearer token for authenticated external Whisper endpoints.",
         "key": "api_key",
         "label": "API Key",
         "secret": true,
         "type": "secret"
-      },
-      {
-        "default": "",
-        "description": "Whisper model name. Leave blank to use the Whisper ASR server default, or pick a model for OpenAI-compatible servers.",
-        "key": "model",
-        "label": "Model",
-        "type": "options"
       },
       {
         "choices": [
@@ -97,28 +214,28 @@
           }
         ],
         "default": "flac",
-        "description": "Audio encoding sent to OpenAI-compatible audio endpoints.",
+        "description": "Audio encoding sent to external OpenAI-compatible audio endpoints.",
         "key": "audio_format",
         "label": "Audio Format",
         "type": "choice"
       },
       {
         "default": false,
-        "description": "Enable Voice Activity Detection to skip silence and reduce hallucinations during music or quiet scenes.",
+        "description": "Enable Voice Activity Detection on external Whisper ASR servers.",
         "key": "vad_filter",
         "label": "VAD Filter",
         "type": "toggle"
       },
       {
         "default": false,
-        "description": "Request word-level timestamps from Whisper ASR servers that support them.",
+        "description": "Request word-level / token-level timestamps.",
         "key": "word_timestamps",
         "label": "Word Timestamps",
         "type": "toggle"
       },
       {
         "default": 0,
-        "description": "Sampling temperature between 0.0 (most deterministic) and 1.0 (OpenAI-compatible mode).",
+        "description": "Sampling temperature between 0.0 (most deterministic) and 1.0.",
         "key": "temperature",
         "label": "Temperature",
         "max": 1,
@@ -160,7 +277,7 @@
       },
       {
         "default": false,
-        "description": "Pass the source video path as video_file to Whisper ASR / Subgen servers for logging.",
+        "description": "Pass the source video path as video_file to external Whisper ASR / Subgen servers.",
         "key": "pass_video_name",
         "label": "Pass Video Filename",
         "type": "toggle"
@@ -175,5 +292,5 @@
     "repo": "LavX/bazarr-plugin-catalog",
     "type": "github"
   },
-  "version": "1.0.0"
+  "version": "2.0.0"
 }

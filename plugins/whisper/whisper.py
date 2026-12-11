@@ -2779,6 +2779,10 @@ class WhisperPlugin(TranscriberPlugin):
         requested_task = str(request.get("task") or "").strip().lower()
         if requested_task in {"transcribe", "translate"}:
             plan["task"] = requested_task
+            if requested_task == "translate":
+                plan["output_language"] = "eng"
+            else:
+                plan["output_language"] = plan["input_language"]
 
         _check_cancelled(ctx)
         _report_progress(ctx, 2, 4, "Extracting audio with ffmpeg")

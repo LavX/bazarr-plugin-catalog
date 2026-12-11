@@ -6,6 +6,7 @@ import base64
 import importlib.util
 import json
 import sys
+import types
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
@@ -14,7 +15,35 @@ from sdk import cli
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_DIR = ROOT / "plugins" / "whisper"
-BAZARR_SDK_DIR = Path("/home/lavx/bazarr/.worktrees/v281-m6-python315/bazarr/provider_hub/sdk_dist")
+
+
+def _sdk_errors_available() -> bool:
+    return importlib.util.find_spec("bazarr_plugin_sdk.errors") is not None
+
+
+def _ensure_transcriber_sdk() -> None:
+    """Install a minimal transcriber.v1 shim when an older bazarr-plugin-sdk is installed."""
+    if importlib.util.find_spec("bazarr_plugin_sdk.transcriber.v1") is not None:
+        return
+    if "bazarr_plugin_sdk.transcriber.v1" in sys.modules:
+        return
+    transcriber_pkg = types.ModuleType("bazarr_plugin_sdk.transcriber")
+    transcriber_pkg.__path__ = []
+    v1_mod = types.ModuleType("bazarr_plugin_sdk.transcriber.v1")
+    v1_mod.KIND_API = "bazarr.transcriber.v1"
+
+    class TranscriberPlugin:
+        kind_api = "bazarr.transcriber.v1"
+
+        def describe(self):
+            raise NotImplementedError
+
+        def validate(self, config):
+            return dict(config)
+
+    v1_mod.TranscriberPlugin = TranscriberPlugin
+    sys.modules["bazarr_plugin_sdk.transcriber"] = transcriber_pkg
+    sys.modules["bazarr_plugin_sdk.transcriber.v1"] = v1_mod
 
 
 @contextmanager
@@ -33,8 +62,7 @@ def _patch_sys_modules(overrides: dict[str, object]):
 
 
 def _load_whisper_module():
-    if BAZARR_SDK_DIR.is_dir() and str(BAZARR_SDK_DIR) not in sys.path:
-        sys.path.insert(0, str(BAZARR_SDK_DIR))
+    _ensure_transcriber_sdk()
     spec = importlib.util.spec_from_file_location("whisper_plugin_test", PLUGIN_DIR / "whisper.py")
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
@@ -121,7 +149,7 @@ class WhisperManifestTests(unittest.TestCase):
             self.assertIn(pkg, cli.KNOWN_MULTIWHEEL_PACKAGES)
 
 
-@unittest.skipUnless(BAZARR_SDK_DIR.is_dir(), "bazarr_plugin_sdk checkout not present")
+@unittest.skipUnless(_sdk_errors_available(), "bazarr_plugin_sdk not installed")
 class WhisperPluginBehaviorTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -1222,6 +1250,61 @@ class WhisperPluginBehaviorTests(unittest.TestCase):
         ).test({"api_mode": "openai_compatible", "endpoint": "http://speaches:8000"}, {})
         self.assertFalse(res_oai_no_ffmpeg["ok"])
         self.assertFalse(res_oai_no_ffmpeg["ffmpeg_available"])
+
+    def test_explicit_task_override_recomputes_output_language(self):
+        import tempfile
+
+        fake = _FakeHttpClient(
+            {
+                "/asr": (
+                    b"1\n00:00:00,000 --> 00:00:01,000\nBonjour\n",
+                    "text/plain",
+                )
+            }
+        )
+        plugin = self.mod.WhisperPlugin(
+            http_client_factory=fake.factory,
+            audio_runner=lambda *a, **kw: b"audio-bytes",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            video = Path(tmp) / "film.mkv"
+            video.write_bytes(b"fake-video")
+            # Request English subtitles from French audio, but explicitly override task=transcribe:
+            # output_language must reflect the transcribed French audio, not 'eng'.
+            res_transcribe = plugin.transcribe(
+                {
+                    "video_path": str(video),
+                    "language": "eng",
+                    "audio_languages": ["fra"],
+                    "task": "transcribe",
+                    "config": {
+                        "api_mode": "whisper_asr",
+                        "endpoint": "http://whisper:9000",
+                    },
+                    "secrets": {},
+                },
+                ctx=None,
+            )
+            self.assertEqual(res_transcribe["task"], "transcribe")
+            self.assertEqual(res_transcribe["output_language"], "fra")
+
+            # Reverse: request French from French audio, override task=translate -> output is 'eng'.
+            res_translate = plugin.transcribe(
+                {
+                    "video_path": str(video),
+                    "language": "fra",
+                    "audio_languages": ["fra"],
+                    "task": "translate",
+                    "config": {
+                        "api_mode": "whisper_asr",
+                        "endpoint": "http://whisper:9000",
+                    },
+                    "secrets": {},
+                },
+                ctx=None,
+            )
+            self.assertEqual(res_translate["task"], "translate")
+            self.assertEqual(res_translate["output_language"], "eng")
 
 
 if __name__ == "__main__":

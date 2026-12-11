@@ -11,10 +11,13 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import ipaddress
 import json
 import os
 import shutil
+import socket
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -128,6 +131,24 @@ PARAKEET_MODELS: dict[str, dict[str, Any]] = {
 
 CUSTOM_MODEL_PREFIX = "custom/"
 CUSTOM_MODEL_MAX_BYTES = 8 * 1024 * 1024 * 1024  # 8 GiB safety cap
+MAX_DOWNLOAD_REDIRECTS = 5
+WHISPER_CPP_MODEL_BASE_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main"
+VALID_GGML_EXTENSIONS: frozenset[str] = frozenset({".bin", ".gguf"})
+# Magic 4-byte headers used by whisper.cpp / ggml models (little-endian and big-endian GGML/GGMF/GGJT, plus GGUF).
+VALID_GGML_MAGICS: frozenset[bytes] = frozenset(
+    {
+        b"lmgg",
+        b"fmgg",
+        b"tjgg",
+        b"ggml",
+        b"ggmf",
+        b"ggjt",
+        b"GGUF",
+    }
+)
+_CUSTOM_MODEL_PATH_ERROR = (
+    "Custom model path must reference a valid readable GGML/GGUF (.bin or .gguf) model file."
+)
 
 AUDIO_FORMAT_SPECS: dict[str, tuple[str, str, list[str]]] = {
     "flac": ("audio.flac", "audio/flac", ["-f", "flac", "-acodec", "flac"]),
@@ -143,28 +164,37 @@ LOCAL_GGML_MODELS: tuple[dict[str, Any], ...] = (
         "approx_size": "~574 MB",
         "note": "Recommended default: fast, near large-v3 accuracy (99 languages, transcribe only)",
         "recommended": True,
+        "sha256": "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
     },
     {
         "value": "large-v3-turbo-q8_0",
         "approx_size": "~874 MB",
         "note": "Near-lossless quantized Turbo (99 languages, transcribe only)",
+        "sha256": "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1",
     },
     {
         "value": "large-v3-q5_0",
         "approx_size": "~1.1 GB",
         "note": "Maximum Whisper accuracy + supports audio-to-English translation",
+        "sha256": "d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1",
     },
     {
         "value": "medium-q5_0",
         "approx_size": "~539 MB",
         "note": "Compact option with audio-to-English translation",
+        "sha256": "19fea4b380c3a618ec4723c3eef2eb785ffba0d0538cf43f8f235e7b3b34220f",
     },
     {
         "value": "small-q5_1",
         "approx_size": "~190 MB",
         "note": "Low-RAM / weak CPU fallback",
+        "sha256": "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
     },
 )
+
+LOCAL_GGML_MODEL_SHA256: dict[str, str] = {
+    item["value"]: item["sha256"] for item in LOCAL_GGML_MODELS if item.get("sha256")
+}
 
 LOCAL_MODEL_NAMES: frozenset[str] = frozenset(
     {item["value"] for item in LOCAL_GGML_MODELS}
@@ -418,7 +448,9 @@ WHISPER_ALPHA3: dict[str, str] = {
     "ln": "lin",
     "ha": "hau",
     "ba": "bak",
+    "jv": "jav",
     "jw": "jav",
+    "nb": "nob",
     "su": "sun",
 }
 
@@ -427,6 +459,7 @@ ALPHA3_TO_ALPHA2 = {alpha3: alpha2 for alpha2, alpha3 in WHISPER_ALPHA3.items()}
 LANGUAGE_NAMES = {
     WHISPER_ALPHA3[alpha2]: name.title() for alpha2, name in WHISPER_LANGUAGES.items()
 }
+LANGUAGE_NAMES.setdefault("nob", "Norwegian Bokmal")
 ALIASES = {
     "fre": "fra",
     "ger": "deu",
@@ -568,16 +601,17 @@ def normalize_config(raw: dict[str, Any] | None) -> dict[str, Any]:
         model = DEFAULT_LOCAL_PARAKEET_MODEL
     initial_prompt = str(config.get("initial_prompt") or "").strip()
     temperature = _as_optional_float(config.get("temperature"), 0.0, 1.0)
-    default_vad = is_local_mode
+    gpu_service_id = str(config.get("gpu_service_id") or "").strip()
     return {
         "api_mode": api_mode,
+        "gpu_service_id": gpu_service_id,
         "endpoint": endpoint,
         "model": model,
         "custom_model_path": custom_model_path,
         "threads": _as_int(config.get("threads"), 0, 0, 64),
         "beam_size": _as_int(config.get("beam_size"), 5, 1, 10),
         "audio_format": audio_format,
-        "vad_filter": _as_bool(config.get("vad_filter"), default_vad),
+        "vad_filter": _as_bool(config.get("vad_filter"), True),
         "word_timestamps": _as_bool(config.get("word_timestamps"), False),
         "temperature": temperature,
         "initial_prompt": initial_prompt,
@@ -602,10 +636,19 @@ def _models_dir() -> Path:
 def _safe_custom_stem(name: str) -> str:
     cleaned = "".join(
         ch if (ch.isalnum() or ch in "._-") else "-" for ch in str(name or "").strip()
-    ).strip(".-")
-    if cleaned.lower().endswith(".bin"):
-        cleaned = cleaned[:-4].strip(".-")
-    if not cleaned or len(cleaned) > 120 or "/" in cleaned or "\\" in cleaned:
+    )
+    for ext in (".bin", ".gguf"):
+        if cleaned.lower().endswith(ext):
+            cleaned = cleaned[: -len(ext)]
+            break
+    while ".." in cleaned:
+        cleaned = cleaned.replace("..", ".")
+    cleaned = cleaned.strip(".-")
+    if (
+        not cleaned
+        or len(cleaned) > 120
+        or not _is_valid_custom_model_id(f"{CUSTOM_MODEL_PREFIX}{cleaned}")
+    ):
         raise PluginError(
             INVALID_CONFIG,
             "Custom model name must contain letters, digits, dots, underscores, or hyphens.",
@@ -622,6 +665,93 @@ def _is_valid_custom_model_id(model_id: str) -> bool:
     return all(ch.isalnum() or ch in "._-" for ch in stem)
 
 
+def _has_symlink_under(path: Path, base_dir: Path) -> bool:
+    if path.is_symlink():
+        return True
+    base_resolved = base_dir.resolve(strict=False)
+    cur = path.parent
+    while True:
+        if cur == base_dir or cur == base_resolved:
+            break
+        if cur.is_symlink():
+            return True
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    return False
+
+
+def _ensure_managed_path_safe(path: Path, base_dir: Path, label: str = "model") -> Path:
+    if _has_symlink_under(path, base_dir):
+        raise PluginError(
+            INVALID_CONFIG,
+            f"Symlink paths are not allowed for {label} files.",
+        )
+    base_resolved = base_dir.resolve(strict=False)
+    resolved = path.resolve(strict=False)
+    if not resolved.is_relative_to(base_resolved):
+        raise PluginError(
+            INVALID_CONFIG,
+            f"Managed {label} path must stay inside the models directory.",
+        )
+    return path
+
+
+def _is_safe_managed_file(path: Path, base_dir: Path) -> bool:
+    if _has_symlink_under(path, base_dir):
+        return False
+    base_resolved = base_dir.resolve(strict=False)
+    if not path.resolve(strict=False).is_relative_to(base_resolved):
+        return False
+    try:
+        return path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def _has_valid_ggml_magic(path: Path) -> bool:
+    try:
+        with open(path, "rb") as handle:
+            header = handle.read(4)
+    except OSError:
+        return False
+    return len(header) == 4 and header in VALID_GGML_MAGICS
+
+
+def _validate_custom_model_file(path_str: str) -> Path:
+    target = Path(path_str)
+    if target.suffix.lower() not in VALID_GGML_EXTENSIONS or target.is_symlink():
+        raise PluginError(
+            INVALID_CONFIG,
+            _CUSTOM_MODEL_PATH_ERROR,
+            field_errors={"custom_model_path": _CUSTOM_MODEL_PATH_ERROR},
+        )
+    try:
+        if not target.is_file():
+            raise PluginError(
+                INVALID_CONFIG,
+                _CUSTOM_MODEL_PATH_ERROR,
+                field_errors={"custom_model_path": _CUSTOM_MODEL_PATH_ERROR},
+            )
+        size = target.stat().st_size
+    except PluginError:
+        raise
+    except OSError as exc:
+        raise PluginError(
+            INVALID_CONFIG,
+            _CUSTOM_MODEL_PATH_ERROR,
+            field_errors={"custom_model_path": _CUSTOM_MODEL_PATH_ERROR},
+        ) from exc
+    if size <= 0 or size > CUSTOM_MODEL_MAX_BYTES or not _has_valid_ggml_magic(target):
+        raise PluginError(
+            INVALID_CONFIG,
+            _CUSTOM_MODEL_PATH_ERROR,
+            field_errors={"custom_model_path": _CUSTOM_MODEL_PATH_ERROR},
+        )
+    return target
+
+
 def _local_model_path(models_dir: Path, model_name: str) -> Path:
     if model_name.startswith(CUSTOM_MODEL_PREFIX):
         if not _is_valid_custom_model_id(model_name):
@@ -631,14 +761,121 @@ def _local_model_path(models_dir: Path, model_name: str) -> Path:
                 field_errors={"model": "Invalid custom model identifier."},
             )
         stem = model_name[len(CUSTOM_MODEL_PREFIX) :]
-        return models_dir / "custom" / f"{stem}.bin"
+        return _ensure_managed_path_safe(
+            models_dir / "custom" / f"{stem}.bin", models_dir, "custom model"
+        )
     if model_name not in LOCAL_MODEL_NAMES:
         raise PluginError(
             INVALID_CONFIG,
             f"Unsupported local Whisper model: {model_name}",
             field_errors={"model": "Select a valid GGML Whisper model."},
         )
-    return models_dir / f"ggml-{model_name}.bin"
+    return _ensure_managed_path_safe(
+        models_dir / f"ggml-{model_name}.bin", models_dir, "Whisper model"
+    )
+
+
+def _is_disallowed_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return bool(
+        not ip.is_global
+        or ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+
+
+def _validate_download_url(url: str) -> urllib.parse.SplitResult:
+    parsed = urllib.parse.urlsplit(url)
+    if (
+        parsed.scheme != "https"
+        or not parsed.netloc
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        raise PluginError(
+            INVALID_CONFIG,
+            "Model download URL must be a valid https:// URL.",
+        )
+    host = parsed.hostname
+    try:
+        port = parsed.port or 443
+    except ValueError as exc:
+        raise PluginError(
+            INVALID_CONFIG,
+            "Model download URL has an invalid port.",
+        ) from exc
+    try:
+        literal_ip = ipaddress.ip_address(host)
+    except ValueError:
+        literal_ip = None
+    if literal_ip is not None:
+        if _is_disallowed_ip(literal_ip):
+            raise PluginError(
+                INVALID_CONFIG,
+                f"Model download URL resolves to a disallowed address: {host}",
+            )
+        return parsed
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise PluginError(
+            DEPENDENCY_UNAVAILABLE,
+            f"Could not resolve hostname in {url}: {exc}",
+        ) from exc
+    if not infos:
+        raise PluginError(
+            DEPENDENCY_UNAVAILABLE,
+            f"Could not resolve hostname in {url}.",
+        )
+    for info in infos:
+        sockaddr = info[4]
+        raw_ip = sockaddr[0]
+        try:
+            ip = ipaddress.ip_address(raw_ip)
+        except ValueError as exc:
+            raise PluginError(
+                INVALID_CONFIG,
+                f"Model download URL resolved to an invalid IP address: {host}",
+            ) from exc
+        if _is_disallowed_ip(ip):
+            raise PluginError(
+                INVALID_CONFIG,
+                f"Model download URL resolves to a disallowed address: {host}",
+            )
+    return parsed
+
+
+class _SafeHttpsRedirectHandler(urllib.request.HTTPRedirectHandler):
+    max_redirects = MAX_DOWNLOAD_REDIRECTS
+
+    def http_error_302(self, req, fp, code, msg, headers):
+        location = headers.get("location") or headers.get("uri")
+        if location:
+            target_url = urllib.parse.urljoin(req.full_url, location)
+            _validate_download_url(target_url)
+        return super().http_error_302(req, fp, code, msg, headers)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        hops = int(getattr(req, "_bazarr_redirect_hops", 0))
+        if hops >= self.max_redirects:
+            raise PluginError(
+                DEPENDENCY_UNAVAILABLE,
+                f"Too many redirects (more than {self.max_redirects}) while downloading model.",
+            )
+        target_url = urllib.parse.urljoin(req.full_url, newurl)
+        _validate_download_url(target_url)
+        new_req = super().redirect_request(req, fp, code, msg, headers, target_url)
+        if new_req is not None:
+            new_req._bazarr_redirect_hops = hops + 1  # type: ignore[attr-defined]
+        return new_req
 
 
 def _download_file_verified(
@@ -648,31 +885,64 @@ def _download_file_verified(
     expected_sha256: str | None = None,
     timeout: int = 300,
     ctx: Any = None,
+    validate_ggml_magic: bool = False,
 ) -> int:
-    parsed = urllib.parse.urlsplit(url)
-    if parsed.scheme != "https" or not parsed.netloc:
+    _validate_download_url(url)
+    if destination.is_symlink():
         raise PluginError(
             INVALID_CONFIG,
-            "Model download URL must be a valid https:// URL.",
+            f"Refusing to write model to symlink path: {destination.name}",
         )
     destination.parent.mkdir(parents=True, exist_ok=True)
     part_path = destination.with_suffix(destination.suffix + f".{uuid.uuid4().hex[:8]}.part")
     hasher = hashlib.sha256()
+    header = bytearray()
     written = 0
     request = urllib.request.Request(
         url,
-        headers={"User-Agent": "BazarrPluginHub/WhisperAI/2.1"},
+        headers={"User-Agent": "BazarrPluginHub/WhisperAI/2.2"},
         method="GET",
     )
+    opener = urllib.request.build_opener(_SafeHttpsRedirectHandler())
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response, open(  # noqa: S310
+        with opener.open(request, timeout=timeout) as response, open(
             part_path, "wb"
         ) as handle:
+            status = getattr(response, "status", None)
+            if status is None and hasattr(response, "getcode"):
+                status = response.getcode()
+            if status is not None and int(status) != 200:
+                raise PluginError(
+                    DEPENDENCY_UNAVAILABLE,
+                    f"Model download returned unexpected HTTP status {status}.",
+                )
+            raw_len = response.headers.get("Content-Length") if getattr(response, "headers", None) else None
+            if raw_len is not None:
+                try:
+                    declared_bytes = int(str(raw_len).strip())
+                except ValueError:
+                    declared_bytes = None
+                if declared_bytes is not None and declared_bytes > CUSTOM_MODEL_MAX_BYTES:
+                    raise PluginError(
+                        INVALID_CONFIG,
+                        "Downloaded model exceeds the 8 GiB safety limit.",
+                    )
+            magic_checked = False
             while True:
                 _check_cancelled(ctx)
                 chunk = response.read(1024 * 1024)
                 if not chunk:
                     break
+                if validate_ggml_magic and not magic_checked:
+                    need = 4 - len(header)
+                    header.extend(chunk[:need])
+                    if len(header) >= 4:
+                        magic_checked = True
+                        if bytes(header[:4]) not in VALID_GGML_MAGICS:
+                            raise PluginError(
+                                DEPENDENCY_UNAVAILABLE,
+                                f"Downloaded file {destination.name} is not a valid GGML/GGUF model.",
+                            )
                 written += len(chunk)
                 if written > CUSTOM_MODEL_MAX_BYTES:
                     raise PluginError(
@@ -684,6 +954,11 @@ def _download_file_verified(
                     hasher.update(chunk)
         if written == 0:
             raise PluginError(DEPENDENCY_UNAVAILABLE, "Downloaded model file was empty.")
+        if validate_ggml_magic and (len(header) < 4 or bytes(header[:4]) not in VALID_GGML_MAGICS):
+            raise PluginError(
+                DEPENDENCY_UNAVAILABLE,
+                f"Downloaded file {destination.name} is not a valid GGML/GGUF model.",
+            )
         if expected_sha256 and hasher.hexdigest().lower() != expected_sha256.lower():
             raise PluginError(
                 DEPENDENCY_UNAVAILABLE,
@@ -735,6 +1010,8 @@ def _wrap_subtitle_text(text: str, max_line: int = 42) -> str:
     if len(clean) <= max_line:
         return clean
     words = clean.split(" ")
+    if len(words) < 2:
+        return clean
     mid = len(clean) // 2
     best_idx = 1
     best_dist = len(clean)
@@ -777,15 +1054,13 @@ def _parakeet_tokens_to_cues(
         if not tok:
             continue
         t_start = max(0.0, offset_sec + float(timestamps[idx]))
-        dur = (
-            float(durations[idx])
-            if durations and idx < len(durations) and float(durations[idx]) > 0
-            else (
-                max(0.08, float(timestamps[idx + 1]) - float(timestamps[idx]))
-                if idx + 1 < len(timestamps)
-                else 0.25
-            )
-        )
+        if durations and idx < len(durations) and float(durations[idx]) > 0:
+            dur = float(durations[idx])
+        elif idx + 1 < len(timestamps):
+            gap = max(0.0, float(timestamps[idx + 1]) - float(timestamps[idx]))
+            dur = min(gap, 0.35) if gap > 0 else 0.08
+        else:
+            dur = 0.25
         t_end = max(t_start + 0.05, t_start + dur)
         starts_word = tok.startswith("\u2581") or tok.startswith(" ")
         piece = tok.lstrip("\u2581 ")
@@ -820,7 +1095,10 @@ def _parakeet_tokens_to_cues(
             or (w_end - cur_start > 6.5)
         )
         if should_split:
-            cues.append((cur_start, max(cur_end, cur_start + 0.35), " ".join(cur_words)))
+            cue_end = max(cur_end, cur_start + 0.35)
+            if w_start >= cur_start:
+                cue_end = min(cue_end, w_start)
+            cues.append((cur_start, max(cur_start, cue_end), " ".join(cur_words)))
             cur_start, cur_end, cur_words, cur_len = w_start, w_end, [word], len(word)
         else:
             cur_words.append(word)
@@ -833,16 +1111,22 @@ def _parakeet_tokens_to_cues(
 
 
 def _cues_to_srt(cues: list[tuple[float, float, str]]) -> bytes:
-    lines: list[str] = []
-    index = 1
+    prepared: list[tuple[float, float, str]] = []
     for start_sec, end_sec, text in cues:
         wrapped = _wrap_subtitle_text(text)
         if not wrapped:
             continue
+        prepared.append((max(0.0, float(start_sec)), max(0.0, float(end_sec)), wrapped))
+    lines: list[str] = []
+    for index, (start_sec, end_sec, wrapped) in enumerate(prepared, start=1):
+        clamped_end = max(end_sec, start_sec + 0.3)
+        if index < len(prepared):
+            next_start = prepared[index][0]
+            if next_start >= start_sec:
+                clamped_end = min(clamped_end, next_start)
         start = _format_srt_seconds(start_sec)
-        end = _format_srt_seconds(max(end_sec, start_sec + 0.3))
+        end = _format_srt_seconds(max(start_sec, clamped_end))
         lines.append(f"{index}\n{start} --> {end}\n{wrapped}\n")
-        index += 1
     return "\n".join(lines).encode("utf-8")
 
 
@@ -980,10 +1264,17 @@ def _ffprobe_path(ffmpeg_path: str) -> str:
 
 
 def _audio_stream_index(
-    path: str, ffmpeg_path: str, audio_stream_language: str, timeout_seconds: int
+    path: str,
+    ffmpeg_path: str,
+    audio_stream_language: str,
+    timeout_seconds: int,
+    *,
+    ctx: Any = None,
 ) -> int:
+    _check_cancelled(ctx)
+    ffprobe_bin = _ffprobe_path(ffmpeg_path)
     command = [
-        _ffprobe_path(ffmpeg_path),
+        ffprobe_bin,
         "-v",
         "error",
         "-select_streams",
@@ -994,13 +1285,26 @@ def _audio_stream_index(
         "json",
         str(path),
     ]
-    result = subprocess.run(
-        command,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=False,
-        timeout=int(timeout_seconds),
-    )
+    try:
+        result = subprocess.run(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+            timeout=int(timeout_seconds),
+        )
+    except FileNotFoundError as exc:
+        raise PluginError(
+            DEPENDENCY_UNAVAILABLE, f"ffprobe binary not found at {ffprobe_bin!r}."
+        ) from exc
+    except subprocess.TimeoutExpired as exc:
+        raise PluginError(
+            DEPENDENCY_UNAVAILABLE, "ffprobe timed out while inspecting audio streams."
+        ) from exc
+    except OSError as exc:
+        raise PluginError(
+            DEPENDENCY_UNAVAILABLE, f"Failed to execute ffprobe at {ffprobe_bin!r}: {exc}"
+        ) from exc
     if result.returncode != 0:
         message = result.stderr.decode("utf-8", errors="replace").strip()
         raise PluginError(
@@ -1021,6 +1325,24 @@ def _audio_stream_index(
     )
 
 
+def _terminate_process(proc: subprocess.Popen[bytes]) -> None:
+    try:
+        proc.terminate()
+    except OSError:
+        return
+    try:
+        proc.wait(timeout=2.0)
+    except subprocess.TimeoutExpired:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            pass
+
+
 def extract_audio(
     path: str,
     ffmpeg_path: str,
@@ -1029,11 +1351,13 @@ def extract_audio(
     timeout_seconds: int = 120,
     max_duration_seconds: int | None = None,
     output_format: str = "pcm",
+    ctx: Any = None,
 ) -> bytes:
+    _check_cancelled(ctx)
     command = [str(ffmpeg_path), "-nostdin", "-i", str(path)]
     if audio_stream_language:
         stream_index = _audio_stream_index(
-            path, ffmpeg_path, audio_stream_language, timeout_seconds
+            path, ffmpeg_path, audio_stream_language, timeout_seconds, ctx=ctx
         )
         command.extend(["-map", f"0:{stream_index}"])
     command.append("-vn")
@@ -1049,26 +1373,84 @@ def extract_audio(
     if max_duration_seconds:
         command.extend(["-t", str(int(max_duration_seconds))])
     command.append("-")
+    _check_cancelled(ctx)
     try:
-        result = subprocess.run(
+        proc = subprocess.Popen(
             command,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            check=False,
-            timeout=int(timeout_seconds),
         )
     except FileNotFoundError as exc:
         raise PluginError(
             DEPENDENCY_UNAVAILABLE, f"ffmpeg binary not found at {ffmpeg_path!r}."
         ) from exc
-    except subprocess.TimeoutExpired as exc:
+    except OSError as exc:
         raise PluginError(
-            DEPENDENCY_UNAVAILABLE, "ffmpeg timed out while extracting audio."
+            DEPENDENCY_UNAVAILABLE, f"Failed to execute ffmpeg at {ffmpeg_path!r}: {exc}"
         ) from exc
-    if result.returncode != 0:
-        message = result.stderr.decode("utf-8", errors="replace").strip()
+
+    stdout_chunks: list[bytes] = []
+    stderr_chunks: list[bytes] = []
+
+    def _drain(pipe: Any, sink: list[bytes], max_bytes: int | None = None) -> None:
+        total = 0
+        try:
+            while True:
+                chunk = pipe.read(65536)
+                if not chunk:
+                    break
+                if max_bytes is None:
+                    sink.append(chunk)
+                elif total < max_bytes:
+                    sink.append(chunk[: max_bytes - total])
+                total += len(chunk)
+        except Exception:
+            pass
+        finally:
+            try:
+                pipe.close()
+            except Exception:
+                pass
+
+    t_out = threading.Thread(target=_drain, args=(proc.stdout, stdout_chunks, None), daemon=True)
+    t_err = threading.Thread(
+        target=_drain, args=(proc.stderr, stderr_chunks, 1024 * 1024), daemon=True
+    )
+    t_out.start()
+    t_err.start()
+
+    deadline = time.monotonic() + max(1.0, float(timeout_seconds))
+    try:
+        while proc.poll() is None:
+            if ctx is not None and getattr(ctx, "is_cancelled", False):
+                _terminate_process(proc)
+                raise PluginError(CANCELLED, "Whisper transcription was cancelled.")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                _terminate_process(proc)
+                raise PluginError(
+                    DEPENDENCY_UNAVAILABLE, "ffmpeg timed out while extracting audio."
+                )
+            try:
+                proc.wait(timeout=min(0.2, remaining))
+            except subprocess.TimeoutExpired:
+                continue
+    except BaseException:
+        if proc.poll() is None:
+            _terminate_process(proc)
+        t_out.join(timeout=2.0)
+        t_err.join(timeout=2.0)
+        raise
+
+    t_out.join(timeout=5.0)
+    t_err.join(timeout=5.0)
+    _check_cancelled(ctx)
+    if proc.returncode != 0:
+        message = b"".join(stderr_chunks).decode("utf-8", errors="replace").strip()
         raise PluginError(INTERNAL, message or "ffmpeg failed to extract audio.")
-    return result.stdout
+    output = b"".join(stdout_chunks)
+    stdout_chunks.clear()
+    return output
 
 
 def probe_ffmpeg_version(ffmpeg_path: str, timeout: int = 10) -> str | None:
@@ -1131,7 +1513,7 @@ def plan_transcription(
     return {
         "task": "transcribe",
         "input_language": source[1],
-        "output_language": requested,
+        "output_language": source[1],
         "audio_stream_language": source[0] if len(normalized_audio) > 1 else None,
     }
 
@@ -1174,6 +1556,12 @@ class LocalWhisperEngine:
 
     def __init__(self, models_dir: Path | None = None):
         self.models_dir = models_dir or _models_dir()
+        self._cached_model_key: tuple[str, int, int, int] | None = None
+        self._cached_model: Any = None
+
+    def _clear_model_cache(self) -> None:
+        self._cached_model_key = None
+        self._cached_model = None
 
     def available_info(self) -> dict[str, Any]:
         try:
@@ -1196,15 +1584,22 @@ class LocalWhisperEngine:
         return _local_model_path(self.models_dir, model_name)
 
     def vad_model_path(self) -> Path:
-        return self.models_dir / "vad" / SILERO_VAD_FILENAME
+        return _ensure_managed_path_safe(
+            self.models_dir / "vad" / SILERO_VAD_FILENAME,
+            self.models_dir,
+            "Silero VAD model",
+        )
 
     def vad_downloaded(self) -> bool:
-        path = self.vad_model_path()
-        return path.is_file() and path.stat().st_size > 0
+        try:
+            path = self.vad_model_path()
+        except PluginError:
+            return False
+        return _is_safe_managed_file(path, self.models_dir)
 
     def ensure_vad_model(self, ctx: Any = None) -> Path:
         path = self.vad_model_path()
-        if path.is_file() and path.stat().st_size > 0:
+        if _is_safe_managed_file(path, self.models_dir) and _has_valid_ggml_magic(path):
             return path
         _report_progress(ctx, 1, 2, "Downloading Silero VAD model")
         _download_file_verified(
@@ -1213,6 +1608,7 @@ class LocalWhisperEngine:
             expected_sha256=SILERO_VAD_SHA256,
             timeout=120,
             ctx=ctx,
+            validate_ggml_magic=True,
         )
         _report_progress(ctx, 2, 2, "Silero VAD model ready")
         return path
@@ -1220,15 +1616,15 @@ class LocalWhisperEngine:
     def list_models(self) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
         custom_dir = self.models_dir / "custom"
-        if custom_dir.is_dir():
+        if custom_dir.is_dir() and not custom_dir.is_symlink():
             for file_path in sorted(custom_dir.glob("*.bin")):
-                if not file_path.is_file() or file_path.is_symlink():
-                    continue
-                size_bytes = file_path.stat().st_size
-                if size_bytes <= 0:
+                if not _is_safe_managed_file(file_path, self.models_dir):
                     continue
                 stem = file_path.stem
                 model_id = f"{CUSTOM_MODEL_PREFIX}{stem}"
+                if not _is_valid_custom_model_id(model_id):
+                    continue
+                size_bytes = file_path.stat().st_size
                 size_mb = max(1, round(size_bytes / (1024 * 1024)))
                 results.append(
                     {
@@ -1245,9 +1641,13 @@ class LocalWhisperEngine:
         curated_names = {entry["value"] for entry in LOCAL_GGML_MODELS}
         for entry in LOCAL_GGML_MODELS:
             name = entry["value"]
-            path = self.model_path(name)
-            downloaded = path.is_file() and path.stat().st_size > 0
-            size_bytes = path.stat().st_size if downloaded else None
+            try:
+                path = self.model_path(name)
+                downloaded = _is_safe_managed_file(path, self.models_dir)
+            except PluginError:
+                downloaded = False
+                path = None
+            size_bytes = path.stat().st_size if (downloaded and path is not None) else None
             suffix = " (Downloaded)" if downloaded else ""
             label = f"{name} ({entry['approx_size']}) - {entry['note']}{suffix}"
             results.append(
@@ -1264,8 +1664,13 @@ class LocalWhisperEngine:
             )
         # Preserve visibility of any previously downloaded legacy GGML models on disk.
         for legacy_name in sorted(LOCAL_MODEL_NAMES - curated_names):
-            path = self.model_path(legacy_name)
-            if path.is_file() and path.stat().st_size > 0:
+            try:
+                path = self.model_path(legacy_name)
+                downloaded = _is_safe_managed_file(path, self.models_dir)
+            except PluginError:
+                downloaded = False
+                path = None
+            if downloaded and path is not None:
                 size_bytes = path.stat().st_size
                 size_mb = max(1, round(size_bytes / (1024 * 1024)))
                 results.append(
@@ -1288,7 +1693,7 @@ class LocalWhisperEngine:
         cleaned = str(model_name or "").strip()
         if cleaned == SILERO_VAD_MODEL_ID:
             target = self.ensure_vad_model(ctx=ctx)
-            size_bytes = target.stat().st_size if target.is_file() else 0
+            size_bytes = target.stat().st_size if _is_safe_managed_file(target, self.models_dir) else 0
             return {
                 "model": SILERO_VAD_MODEL_ID,
                 "path": str(target),
@@ -1300,11 +1705,21 @@ class LocalWhisperEngine:
             fallback_name = Path(url_path).name or "custom-whisper"
             stem = _safe_custom_stem(custom_name or fallback_name)
             model_id = f"{CUSTOM_MODEL_PREFIX}{stem}"
-            target = self.models_dir / "custom" / f"{stem}.bin"
+            target = _ensure_managed_path_safe(
+                self.models_dir / "custom" / f"{stem}.bin",
+                self.models_dir,
+                "custom model",
+            )
             _report_progress(ctx, 1, 2, f"Downloading custom GGML model {stem}")
             size_bytes = _download_file_verified(
-                cleaned, target, expected_sha256=None, timeout=1800, ctx=ctx
+                cleaned,
+                target,
+                expected_sha256=None,
+                timeout=1800,
+                ctx=ctx,
+                validate_ggml_magic=True,
             )
+            self._clear_model_cache()
             _report_progress(ctx, 2, 2, f"Custom model {stem} ready")
             return {
                 "model": model_id,
@@ -1315,24 +1730,21 @@ class LocalWhisperEngine:
 
         target = self.model_path(cleaned)
         _check_cancelled(ctx)
-        if not (target.is_file() and target.stat().st_size > 0):
-            try:
-                from pywhispercpp.utils import download_model as pw_download
-            except ImportError as exc:
-                raise PluginError(
-                    DEPENDENCY_UNAVAILABLE,
-                    "pywhispercpp is not installed in this plugin environment.",
-                ) from exc
+        if not (_is_safe_managed_file(target, self.models_dir) and _has_valid_ggml_magic(target)):
             self.models_dir.mkdir(parents=True, exist_ok=True)
+            url = f"{WHISPER_CPP_MODEL_BASE_URL}/ggml-{cleaned}.bin"
+            expected_sha = LOCAL_GGML_MODEL_SHA256.get(cleaned)
             _report_progress(ctx, 1, 2, f"Downloading Whisper model {cleaned}")
-            try:
-                pw_download(cleaned, download_dir=str(self.models_dir))
-            except Exception as exc:
-                raise PluginError(
-                    DEPENDENCY_UNAVAILABLE,
-                    f"Failed to download Whisper model {cleaned}: {exc}",
-                ) from exc
-        size_bytes = target.stat().st_size if target.is_file() else 0
+            _download_file_verified(
+                url,
+                target,
+                expected_sha256=expected_sha,
+                timeout=1800,
+                ctx=ctx,
+                validate_ggml_magic=True,
+            )
+            self._clear_model_cache()
+        size_bytes = target.stat().st_size if _is_safe_managed_file(target, self.models_dir) else 0
         _report_progress(ctx, 2, 2, f"Model {cleaned} ready")
         return {
             "model": cleaned,
@@ -1347,9 +1759,11 @@ class LocalWhisperEngine:
             target = self.vad_model_path()
         else:
             target = self.model_path(cleaned)
-        existed = target.is_file()
+        _ensure_managed_path_safe(target, self.models_dir)
+        existed = target.is_file() and not target.is_symlink()
         if existed:
             target.unlink()
+            self._clear_model_cache()
         return {"model": cleaned, "deleted": existed}
 
     def _load_model(
@@ -1357,31 +1771,44 @@ class LocalWhisperEngine:
         model_name: str,
         threads: int,
         *,
+        beam_size: int = 5,
         custom_model_path: str = "",
         ctx: Any = None,
     ):
         if custom_model_path:
-            target = Path(custom_model_path)
-            if not target.is_file():
-                raise PluginError(
-                    INVALID_CONFIG,
-                    f"Custom GGML model file not found: {custom_model_path}",
-                    field_errors={"custom_model_path": "File does not exist."},
-                )
+            target = _validate_custom_model_file(custom_model_path)
             model_arg = str(target)
         elif model_name.startswith(CUSTOM_MODEL_PREFIX):
             target = self.model_path(model_name)
-            if not (target.is_file() and target.stat().st_size > 0):
+            if not _is_safe_managed_file(target, self.models_dir):
                 raise PluginError(
                     INVALID_CONFIG,
                     f"Custom GGML model '{model_name}' is not downloaded.",
                 )
+            if target.suffix.lower() not in VALID_GGML_EXTENSIONS or not _has_valid_ggml_magic(target):
+                raise PluginError(
+                    INVALID_CONFIG,
+                    f"Custom GGML model '{model_name}' is not a valid GGML/GGUF file.",
+                )
             model_arg = str(target)
         else:
             target = self.model_path(model_name)
-            if not (target.is_file() and target.stat().st_size > 0):
+            if not (_is_safe_managed_file(target, self.models_dir) and _has_valid_ggml_magic(target)):
                 self.download_model(model_name, ctx=ctx)
-            model_arg = model_name
+            _ensure_managed_path_safe(target, self.models_dir, "Whisper model")
+            if not _has_valid_ggml_magic(target):
+                raise PluginError(
+                    INVALID_CONFIG,
+                    f"Whisper model '{model_name}' is not a valid GGML/GGUF file.",
+                )
+            model_arg = str(target)
+
+        sampling_strategy = 1 if int(beam_size) > 1 else 0
+        stat = target.stat()
+        cache_key = (model_arg, sampling_strategy, stat.st_mtime_ns, stat.st_size)
+        if self._cached_model is not None and self._cached_model_key == cache_key:
+            return self._cached_model
+
         try:
             from pywhispercpp.model import Model
         except ImportError as exc:
@@ -1389,12 +1816,22 @@ class LocalWhisperEngine:
                 DEPENDENCY_UNAVAILABLE,
                 "pywhispercpp is not installed in this plugin environment.",
             ) from exc
-        return Model(
-            model_arg,
-            models_dir=str(self.models_dir),
-            redirect_whispercpp_logs_to=None,
-            n_threads=threads,
-        )
+        model_kwargs: dict[str, Any] = {
+            "models_dir": str(self.models_dir),
+            "params_sampling_strategy": sampling_strategy,
+            "redirect_whispercpp_logs_to": None,
+            "n_threads": threads,
+            "print_progress": False,
+        }
+        if sampling_strategy == 1:
+            model_kwargs["beam_search"] = {
+                "beam_size": int(beam_size),
+                "patience": -1.0,
+            }
+        model = Model(model_arg, **model_kwargs)
+        self._cached_model_key = cache_key
+        self._cached_model = model
+        return model
 
     def detect_language(
         self,
@@ -1403,15 +1840,22 @@ class LocalWhisperEngine:
         model_name: str,
         custom_model_path: str = "",
         threads: int,
+        beam_size: int = 5,
         ctx: Any = None,
     ) -> str | None:
         import numpy as np
 
-        audio = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+        audio = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32)
+        del pcm_bytes
         if audio.size == 0:
             return None
+        audio /= 32768.0
         model = self._load_model(
-            model_name, threads, custom_model_path=custom_model_path, ctx=ctx
+            model_name,
+            threads,
+            beam_size=beam_size,
+            custom_model_path=custom_model_path,
+            ctx=ctx,
         )
         (detected, _prob), _ = model.auto_detect_language(audio, n_threads=threads)
         return normalize_language(detected)
@@ -1425,6 +1869,7 @@ class LocalWhisperEngine:
         language_alpha2: str | None,
         translate: bool,
         threads: int,
+        beam_size: int = 5,
         initial_prompt: str,
         temperature: float | None,
         word_timestamps: bool,
@@ -1433,32 +1878,47 @@ class LocalWhisperEngine:
     ) -> bytes:
         import numpy as np
 
-        audio = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+        audio = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32)
+        del pcm_bytes
         if audio.size == 0:
             return b""
+        audio /= 32768.0
         vad_path: Path | None = None
         if vad_filter:
             vad_path = self.ensure_vad_model(ctx=ctx)
         model = self._load_model(
-            model_name, threads, custom_model_path=custom_model_path, ctx=ctx
+            model_name,
+            threads,
+            beam_size=beam_size,
+            custom_model_path=custom_model_path,
+            ctx=ctx,
         )
         kwargs: dict[str, Any] = {
             "n_threads": threads,
             "translate": bool(translate),
+            "print_progress": False,
+            "token_timestamps": bool(word_timestamps),
+            "vad": vad_path is not None,
             "abort_callback": lambda: bool(
                 ctx is not None and getattr(ctx, "is_cancelled", False)
             ),
         }
+        if int(beam_size) > 1:
+            kwargs["beam_search"] = {
+                "beam_size": int(beam_size),
+                "patience": -1.0,
+            }
         if language_alpha2:
             kwargs["language"] = language_alpha2
+        else:
+            kwargs["language"] = ""
         if initial_prompt:
             kwargs["initial_prompt"] = initial_prompt
+        else:
+            kwargs["initial_prompt"] = None
         if temperature is not None:
             kwargs["temperature"] = float(temperature)
-        if word_timestamps:
-            kwargs["token_timestamps"] = True
         if vad_path is not None:
-            kwargs["vad"] = True
             kwargs["vad_model_path"] = str(vad_path)
         segments = model.transcribe(audio, **kwargs)
         _check_cancelled(ctx)
@@ -1491,31 +1951,45 @@ class LocalParakeetEngine:
                 INVALID_CONFIG,
                 f"Unsupported Parakeet model: {model_name}",
             )
-        return self.models_dir / "parakeet" / model_name
+        return _ensure_managed_path_safe(
+            self.models_dir / "parakeet" / model_name,
+            self.models_dir,
+            "Parakeet model",
+        )
 
     def vad_model_path(self) -> Path:
-        return self.models_dir / "vad" / SILERO_VAD_ONNX_FILENAME
+        return _ensure_managed_path_safe(
+            self.models_dir / "vad" / SILERO_VAD_ONNX_FILENAME,
+            self.models_dir,
+            "Silero VAD ONNX model",
+        )
 
     def vad_downloaded(self) -> bool:
-        path = self.vad_model_path()
-        return path.is_file() and path.stat().st_size > 0
+        try:
+            path = self.vad_model_path()
+        except PluginError:
+            return False
+        return _is_safe_managed_file(path, self.models_dir)
 
     def model_downloaded(self, model_name: str = DEFAULT_LOCAL_PARAKEET_MODEL) -> tuple[bool, int]:
         spec = PARAKEET_MODELS.get(model_name)
         if not spec:
             return (False, 0)
-        folder = self.model_dir(model_name)
+        try:
+            folder = self.model_dir(model_name)
+        except PluginError:
+            return (False, 0)
         total = 0
         for filename, _url, _sha in spec["files"]:
             fp = folder / filename
-            if not (fp.is_file() and fp.stat().st_size > 0):
+            if not _is_safe_managed_file(fp, self.models_dir):
                 return (False, 0)
             total += fp.stat().st_size
         return (True, total)
 
     def ensure_vad_model(self, ctx: Any = None) -> Path:
         path = self.vad_model_path()
-        if path.is_file() and path.stat().st_size > 0:
+        if _is_safe_managed_file(path, self.models_dir):
             return path
         _report_progress(ctx, 1, 2, "Downloading Silero VAD ONNX model")
         _download_file_verified(
@@ -1553,7 +2027,7 @@ class LocalParakeetEngine:
         cleaned = str(model_name or DEFAULT_LOCAL_PARAKEET_MODEL).strip()
         if cleaned == SILERO_VAD_ONNX_MODEL_ID:
             target = self.ensure_vad_model(ctx=ctx)
-            size_bytes = target.stat().st_size if target.is_file() else 0
+            size_bytes = target.stat().st_size if _is_safe_managed_file(target, self.models_dir) else 0
             return {
                 "model": SILERO_VAD_ONNX_MODEL_ID,
                 "path": str(target),
@@ -1570,8 +2044,10 @@ class LocalParakeetEngine:
         total_bytes = 0
         for idx, (filename, url, expected_sha) in enumerate(files, start=1):
             _check_cancelled(ctx)
-            dest = folder / filename
-            if dest.is_file() and dest.stat().st_size > 0:
+            dest = _ensure_managed_path_safe(
+                folder / filename, self.models_dir, "Parakeet model file"
+            )
+            if _is_safe_managed_file(dest, self.models_dir):
                 total_bytes += dest.stat().st_size
                 continue
             _report_progress(
@@ -1595,12 +2071,14 @@ class LocalParakeetEngine:
         cleaned = str(model_name or "").strip()
         if cleaned == SILERO_VAD_ONNX_MODEL_ID:
             target = self.vad_model_path()
-            existed = target.is_file()
+            _ensure_managed_path_safe(target, self.models_dir, "Silero VAD ONNX model")
+            existed = target.is_file() and not target.is_symlink()
             if existed:
                 target.unlink()
             return {"model": cleaned, "deleted": existed}
         folder = self.model_dir(cleaned)
-        existed = folder.is_dir()
+        _ensure_managed_path_safe(folder, self.models_dir, "Parakeet model")
+        existed = folder.is_dir() and not folder.is_symlink()
         if existed:
             shutil.rmtree(folder, ignore_errors=True)
         return {"model": cleaned, "deleted": existed}
@@ -1612,6 +2090,8 @@ class LocalParakeetEngine:
         if not downloaded:
             self.download_model(model_name, ctx=ctx)
         folder = self.model_dir(model_name)
+        for filename in ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"):
+            _ensure_managed_path_safe(folder / filename, self.models_dir, "Parakeet model file")
         try:
             import sherpa_onnx
         except ImportError as exc:
@@ -1633,14 +2113,14 @@ class LocalParakeetEngine:
 
     def _segment_audio(
         self, audio: Any, *, sample_rate: int, vad_filter: bool, ctx: Any = None
-    ) -> list[tuple[float, Any]]:
+    ):
         if not vad_filter:
             chunk_samples = sample_rate * 20
-            return [
-                (offset / sample_rate, audio[offset : offset + chunk_samples])
-                for offset in range(0, len(audio), chunk_samples)
-                if offset < len(audio)
-            ]
+            for offset in range(0, len(audio), chunk_samples):
+                _check_cancelled(ctx)
+                if offset < len(audio):
+                    yield (offset / sample_rate, audio[offset : offset + chunk_samples])
+            return
 
         vad_path = self.ensure_vad_model(ctx=ctx)
         import sherpa_onnx
@@ -1656,25 +2136,34 @@ class LocalParakeetEngine:
         vad = sherpa_onnx.VoiceActivityDetector(vad_config, buffer_size_in_seconds=60)
 
         window_size = 512
-        segments: list[tuple[float, Any]] = []
         offset = 0
         total = len(audio)
+        window_count = 0
         while offset < total:
+            if window_count % 32 == 0:
+                _check_cancelled(ctx)
             chunk = audio[offset : offset + window_size]
             if len(chunk) < window_size:
                 break
             vad.accept_waveform(chunk)
             offset += window_size
+            window_count += 1
             while not vad.empty():
-                seg = vad.front()
-                segments.append((seg.start / sample_rate, seg.samples))
+                _check_cancelled(ctx)
+                seg = vad.front
+                start_sec = seg.start / sample_rate
+                seg_samples = seg.samples
                 vad.pop()
+                yield (start_sec, seg_samples)
+        _check_cancelled(ctx)
         vad.flush()
         while not vad.empty():
-            seg = vad.front()
-            segments.append((seg.start / sample_rate, seg.samples))
+            _check_cancelled(ctx)
+            seg = vad.front
+            start_sec = seg.start / sample_rate
+            seg_samples = seg.samples
             vad.pop()
-        return segments
+            yield (start_sec, seg_samples)
 
     def transcribe(
         self,
@@ -1688,25 +2177,27 @@ class LocalParakeetEngine:
         import numpy as np
 
         sample_rate = 16000
-        audio = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+        audio = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32)
+        del pcm_bytes
         if audio.size == 0:
             return b""
+        audio /= 32768.0
+        total_seconds = max(1, int(round(audio.size / float(sample_rate))))
         recognizer = self._create_recognizer(model_name, threads, ctx=ctx)
-        segments = self._segment_audio(
-            audio, sample_rate=sample_rate, vad_filter=vad_filter, ctx=ctx
-        )
-        if not segments:
-            return b""
 
         all_cues: list[tuple[float, float, str]] = []
-        total_segs = len(segments)
-        for idx, (start_sec, seg_samples) in enumerate(segments, start=1):
+        seg_count = 0
+        for start_sec, seg_samples in self._segment_audio(
+            audio, sample_rate=sample_rate, vad_filter=vad_filter, ctx=ctx
+        ):
             _check_cancelled(ctx)
+            seg_count += 1
             stream = recognizer.create_stream()
             stream.accept_waveform(sample_rate, seg_samples)
             recognizer.decode_stream(stream)
             res = stream.result
             seg_duration = len(seg_samples) / float(sample_rate)
+            del seg_samples
             cues = _parakeet_tokens_to_cues(
                 list(getattr(res, "tokens", []) or []),
                 list(getattr(res, "timestamps", []) or []),
@@ -1716,10 +2207,22 @@ class LocalParakeetEngine:
                 fallback_duration=seg_duration,
             )
             all_cues.extend(cues)
-            if idx == total_segs or idx % 10 == 0:
+            if seg_count % 10 == 0:
+                done_seconds = min(total_seconds, max(1, int(round(start_sec + seg_duration))))
                 _report_progress(
-                    ctx, idx, total_segs, f"Parakeet transcribed {idx}/{total_segs} speech segments"
+                    ctx,
+                    done_seconds,
+                    total_seconds,
+                    f"Parakeet transcribed {seg_count} speech segments",
                 )
+        if not all_cues:
+            return b""
+        _report_progress(
+            ctx,
+            total_seconds,
+            total_seconds,
+            f"Parakeet transcribed {seg_count} speech segments",
+        )
         return _cues_to_srt(all_cues)
 
 
@@ -1746,10 +2249,14 @@ class WhisperPlugin(TranscriberPlugin):
         self._parakeet_engine = parakeet_engine
 
     def _local(self) -> LocalWhisperEngine:
-        return self._local_engine or LocalWhisperEngine()
+        if self._local_engine is None:
+            self._local_engine = LocalWhisperEngine()
+        return self._local_engine
 
     def _parakeet(self) -> LocalParakeetEngine:
-        return self._parakeet_engine or LocalParakeetEngine()
+        if self._parakeet_engine is None:
+            self._parakeet_engine = LocalParakeetEngine()
+        return self._parakeet_engine
 
     def describe(self) -> dict[str, Any]:
         return {
@@ -1791,19 +2298,26 @@ class WhisperPlugin(TranscriberPlugin):
             if isinstance(config, dict)
             else ""
         )
-        if (
-            cleaned in PARAKEET_MODELS
-            or cleaned == SILERO_VAD_ONNX_MODEL_ID
-            or (api_mode == API_MODE_LOCAL_PARAKEET and not cleaned.startswith("https://"))
-        ):
-            return self._parakeet().download_model(
-                cleaned or DEFAULT_LOCAL_PARAKEET_MODEL, ctx=ctx
-            )
         custom_name = (
             str(config.get("custom_model_name") or "").strip() or None
             if isinstance(config, dict)
             else None
         )
+        if cleaned in PARAKEET_MODELS or cleaned == SILERO_VAD_ONNX_MODEL_ID:
+            return self._parakeet().download_model(cleaned, ctx=ctx)
+        if (
+            cleaned == SILERO_VAD_MODEL_ID
+            or cleaned in LOCAL_MODEL_NAMES
+            or cleaned.startswith(CUSTOM_MODEL_PREFIX)
+            or cleaned.startswith("https://")
+        ):
+            return self._local().download_model(
+                cleaned, custom_name=custom_name, ctx=ctx
+            )
+        if api_mode == API_MODE_LOCAL_PARAKEET:
+            return self._parakeet().download_model(
+                cleaned or DEFAULT_LOCAL_PARAKEET_MODEL, ctx=ctx
+            )
         return self._local().download_model(
             cleaned, custom_name=custom_name, ctx=ctx
         )
@@ -1819,11 +2333,15 @@ class WhisperPlugin(TranscriberPlugin):
             if isinstance(config, dict)
             else ""
         )
+        if cleaned in PARAKEET_MODELS or cleaned == SILERO_VAD_ONNX_MODEL_ID:
+            return self._parakeet().delete_model(cleaned)
         if (
-            cleaned in PARAKEET_MODELS
-            or cleaned == SILERO_VAD_ONNX_MODEL_ID
-            or api_mode == API_MODE_LOCAL_PARAKEET
+            cleaned == SILERO_VAD_MODEL_ID
+            or cleaned in LOCAL_MODEL_NAMES
+            or cleaned.startswith(CUSTOM_MODEL_PREFIX)
         ):
+            return self._local().delete_model(cleaned)
+        if api_mode == API_MODE_LOCAL_PARAKEET:
             return self._parakeet().delete_model(cleaned)
         return self._local().delete_model(cleaned)
 
@@ -1902,22 +2420,22 @@ class WhisperPlugin(TranscriberPlugin):
             info = engine.available_info()
             model_name = cfg["model"] or DEFAULT_LOCAL_WHISPER_MODEL
             custom_path = cfg["custom_model_path"]
-            model_file = engine.model_path(model_name, custom_model_path=custom_path)
-            downloaded = model_file.is_file() and model_file.stat().st_size > 0
-            size_bytes = model_file.stat().st_size if downloaded else None
-            vad_ready = engine.vad_downloaded()
-            latency_ms = int((time.monotonic() - started) * 1000)
-            threads = _effective_threads(cfg["threads"])
             if not ffmpeg_version:
                 raise PluginError(
                     DEPENDENCY_UNAVAILABLE,
                     f"Built-in Whisper engine is installed, but ffmpeg was not found at {cfg['ffmpeg_path']!r}.",
                 )
-            if custom_path and not downloaded:
-                raise PluginError(
-                    INVALID_CONFIG,
-                    f"Custom GGML model file not found at {custom_path!r}.",
-                )
+            if custom_path:
+                model_file = _validate_custom_model_file(custom_path)
+                downloaded = True
+                size_bytes = model_file.stat().st_size
+            else:
+                model_file = engine.model_path(model_name)
+                downloaded = _is_safe_managed_file(model_file, engine.models_dir)
+                size_bytes = model_file.stat().st_size if downloaded else None
+            vad_ready = engine.vad_downloaded()
+            latency_ms = int((time.monotonic() - started) * 1000)
+            threads = _effective_threads(cfg["threads"])
             label_name = custom_path or model_name
             vad_note = ""
             if cfg["vad_filter"]:
@@ -2020,21 +2538,27 @@ class WhisperPlugin(TranscriberPlugin):
                 models = []
             model_names = [m["value"] for m in models]
             selected = cfg["model"]
+            ffmpeg_ok = bool(ffmpeg_version)
+            base_msg = (
+                f"Connected to OpenAI-compatible server ({len(models)} models available)."
+                if models
+                else "Connected to OpenAI-compatible server."
+            )
+            if not ffmpeg_ok:
+                base_msg = (
+                    f"{base_msg} However, ffmpeg was not found at {cfg['ffmpeg_path']!r}."
+                )
             return {
-                "ok": True,
+                "ok": ffmpeg_ok,
                 "api_mode": API_MODE_OPENAI,
                 "server": "OpenAI-compatible Audio API",
                 "version": f"{len(models)} models listed" if models else "Connected",
                 "latency_ms": latency_ms,
-                "ffmpeg_available": bool(ffmpeg_version),
+                "ffmpeg_available": ffmpeg_ok,
                 "ffmpeg_version": ffmpeg_version,
                 "models_count": len(models),
                 "model_matched": bool(selected and selected in model_names),
-                "message": (
-                    f"Connected to OpenAI-compatible server ({len(models)} models available)."
-                    if models
-                    else "Connected to OpenAI-compatible server."
-                ),
+                "message": base_msg,
             }
 
         # External Whisper ASR Webservice / Subgen probe sequence
@@ -2046,12 +2570,19 @@ class WhisperPlugin(TranscriberPlugin):
         try:
             status, body, _ = client.get(f"{cfg['endpoint']}/status", timeout=timeout)
             last_status = status
+            if status in (401, 403):
+                raise PluginError(
+                    AUTH_REQUIRED,
+                    f"Authentication failed (HTTP {status}). Check your API key.",
+                )
             if status == 200:
                 connected = True
                 text = body.decode("utf-8", errors="replace").strip()
                 if text:
                     server = "Subgen / Whisper ASR"
                     version = text[:120]
+        except PluginError:
+            raise
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise PluginError(
                 DEPENDENCY_UNAVAILABLE,
@@ -2062,9 +2593,17 @@ class WhisperPlugin(TranscriberPlugin):
             status, body, _ = client.get(
                 f"{cfg['endpoint']}/openapi.json", timeout=timeout
             )
+            if status in (401, 403):
+                raise PluginError(
+                    AUTH_REQUIRED,
+                    f"Authentication failed (HTTP {status}). Check your API key.",
+                )
             if status == 200 and body:
                 connected = True
-                spec = json.loads(body.decode("utf-8", errors="replace"))
+                try:
+                    spec = json.loads(body.decode("utf-8", errors="replace"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    spec = {}
                 info = spec.get("info") if isinstance(spec, dict) else {}
                 if isinstance(info, dict):
                     if info.get("title"):
@@ -2088,16 +2627,30 @@ class WhisperPlugin(TranscriberPlugin):
                 ):
                     if cap in param_names:
                         capabilities.append(cap)
-        except Exception:
-            pass
+            elif not connected:
+                last_status = status
+        except PluginError:
+            raise
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise PluginError(
+                DEPENDENCY_UNAVAILABLE,
+                _friendly_connection_error(cfg["endpoint"], exc),
+            ) from exc
 
         if not connected:
             try:
                 status, _, _ = client.get(f"{cfg['endpoint']}/docs", timeout=timeout)
+                if status in (401, 403):
+                    raise PluginError(
+                        AUTH_REQUIRED,
+                        f"Authentication failed (HTTP {status}). Check your API key.",
+                    )
                 if status == 200:
                     connected = True
                 else:
                     last_status = status
+            except PluginError:
+                raise
             except (urllib.error.URLError, TimeoutError, OSError) as exc:
                 raise PluginError(
                     DEPENDENCY_UNAVAILABLE,
@@ -2106,34 +2659,25 @@ class WhisperPlugin(TranscriberPlugin):
 
         latency_ms = int((time.monotonic() - started) * 1000)
         if not connected:
-            if last_status == 404:
-                return {
-                    "ok": True,
-                    "api_mode": API_MODE_WHISPER_ASR,
-                    "server": "Whisper ASR Webservice",
-                    "version": "Connected (no status endpoint)",
-                    "latency_ms": latency_ms,
-                    "ffmpeg_available": bool(ffmpeg_version),
-                    "ffmpeg_version": ffmpeg_version,
-                    "capabilities": capabilities,
-                    "message": "Server reachable (no /status or /openapi.json metadata).",
-                }
             raise PluginError(
                 DEPENDENCY_UNAVAILABLE,
-                f"Whisper server responded with HTTP {last_status}.",
+                f"Whisper ASR server did not respond on /status, /openapi.json, or /docs (HTTP {last_status}).",
             )
 
+        ffmpeg_ok = bool(ffmpeg_version)
+        msg = f"Connected to {server}" + (f" ({version})" if version else ".")
+        if not ffmpeg_ok:
+            msg = f"{msg} However, ffmpeg was not found at {cfg['ffmpeg_path']!r}."
         return {
-            "ok": True,
+            "ok": ffmpeg_ok,
             "api_mode": API_MODE_WHISPER_ASR,
             "server": server,
             "version": version or "Connected",
             "latency_ms": latency_ms,
-            "ffmpeg_available": bool(ffmpeg_version),
+            "ffmpeg_available": ffmpeg_ok,
             "ffmpeg_version": ffmpeg_version,
             "capabilities": capabilities,
-            "message": f"Connected to {server}"
-            + (f" ({version})" if version else "."),
+            "message": msg,
         }
 
     def detect_language(
@@ -2157,14 +2701,18 @@ class WhisperPlugin(TranscriberPlugin):
             timeout_seconds=cfg["response_timeout_seconds"],
             max_duration_seconds=DETECT_SAMPLE_SECONDS,
             output_format="pcm",
+            ctx=ctx,
         )
         _check_cancelled(ctx)
         if cfg["api_mode"] == API_MODE_LOCAL:
+            audio_buf = [audio]
+            del audio
             detected = self._local().detect_language(
-                audio,
+                audio_buf.pop(),
                 model_name=cfg["model"] or DEFAULT_LOCAL_WHISPER_MODEL,
                 custom_model_path=cfg["custom_model_path"],
                 threads=_effective_threads(cfg["threads"]),
+                beam_size=cfg["beam_size"],
                 ctx=ctx,
             )
             return {"language": detected, "supported": True}
@@ -2254,6 +2802,7 @@ class WhisperPlugin(TranscriberPlugin):
                 audio_stream_language=plan.get("audio_stream_language"),
                 timeout_seconds=cfg["transcription_timeout_seconds"],
                 output_format="pcm",
+                ctx=ctx,
             )
             _check_cancelled(ctx)
             _report_progress(
@@ -2262,13 +2811,16 @@ class WhisperPlugin(TranscriberPlugin):
                 4,
                 f"Transcribing locally with Whisper ({cfg['custom_model_path'] or selected_model})",
             )
+            audio_buf = [audio]
+            del audio
             body = self._local().transcribe(
-                audio,
+                audio_buf.pop(),
                 model_name=selected_model,
                 custom_model_path=cfg["custom_model_path"],
                 language_alpha2=alpha3_to_alpha2(plan["input_language"]),
                 translate=plan["task"] == "translate",
                 threads=_effective_threads(cfg["threads"]),
+                beam_size=cfg["beam_size"],
                 initial_prompt=cfg["initial_prompt"],
                 temperature=cfg["temperature"],
                 word_timestamps=cfg["word_timestamps"],
@@ -2283,19 +2835,22 @@ class WhisperPlugin(TranscriberPlugin):
                     "large-v3-q5_0 for direct audio-to-English translation, or transcribe in the "
                     "source language and translate with AI Subtitle Translator.",
                 )
-            target_alpha2 = alpha3_to_alpha2(plan["output_language"])
-            if target_alpha2 and target_alpha2 not in PARAKEET_V3_LANGUAGES:
-                raise PluginError(
-                    INVALID_CONFIG,
-                    f"Language '{plan['output_language']}' is outside Parakeet TDT v3's 25 European "
-                    "languages. Switch Engine Mode to Built-in Local Whisper (99 languages) for this track.",
-                )
+            for lang_key in ("input_language", "output_language"):
+                lang_val = plan.get(lang_key)
+                lang_alpha2 = alpha3_to_alpha2(lang_val)
+                if lang_alpha2 and lang_alpha2 not in PARAKEET_V3_LANGUAGES:
+                    raise PluginError(
+                        INVALID_CONFIG,
+                        f"Language '{lang_val}' is outside Parakeet TDT v3's 25 European "
+                        "languages. Switch Engine Mode to Built-in Local Whisper (99 languages) for this track.",
+                    )
             audio = self.audio_runner(
                 path,
                 cfg["ffmpeg_path"],
                 audio_stream_language=plan.get("audio_stream_language"),
                 timeout_seconds=cfg["transcription_timeout_seconds"],
                 output_format="pcm",
+                ctx=ctx,
             )
             _check_cancelled(ctx)
             selected_model = cfg["model"] or DEFAULT_LOCAL_PARAKEET_MODEL
@@ -2305,8 +2860,10 @@ class WhisperPlugin(TranscriberPlugin):
                 4,
                 f"Transcribing locally with Parakeet TDT v3 ({selected_model})",
             )
+            audio_buf = [audio]
+            del audio
             body = self._parakeet().transcribe(
-                audio,
+                audio_buf.pop(),
                 model_name=selected_model,
                 threads=_effective_threads(cfg["threads"]),
                 vad_filter=cfg["vad_filter"],
@@ -2321,6 +2878,7 @@ class WhisperPlugin(TranscriberPlugin):
                 audio_stream_language=plan.get("audio_stream_language"),
                 timeout_seconds=cfg["transcription_timeout_seconds"],
                 output_format=audio_format,
+                ctx=ctx,
             )
             _check_cancelled(ctx)
             _report_progress(ctx, 3, 4, "Transcribing audio with WhisperAI")
@@ -2338,6 +2896,9 @@ class WhisperPlugin(TranscriberPlugin):
                 lang_code = alpha3_to_alpha2(plan["input_language"])
                 if lang_code:
                     fields["language"] = lang_code
+            endpoint_host = (urllib.parse.urlsplit(cfg["endpoint"]).hostname or "").lower()
+            if endpoint_host not in {"api.openai.com", "api.groq.com"}:
+                fields["vad_filter"] = "true" if cfg["vad_filter"] else "false"
             if cfg["initial_prompt"]:
                 fields["prompt"] = cfg["initial_prompt"]
             if cfg["temperature"] is not None:
@@ -2355,6 +2916,7 @@ class WhisperPlugin(TranscriberPlugin):
                 audio_stream_language=plan.get("audio_stream_language"),
                 timeout_seconds=cfg["transcription_timeout_seconds"],
                 output_format="pcm",
+                ctx=ctx,
             )
             _check_cancelled(ctx)
             _report_progress(ctx, 3, 4, "Transcribing audio with WhisperAI")
@@ -2363,11 +2925,10 @@ class WhisperPlugin(TranscriberPlugin):
                 "language": alpha3_to_alpha2(plan["input_language"]) or "en",
                 "output": "srt",
                 "encode": "false",
+                "vad_filter": "true" if cfg["vad_filter"] else "false",
             }
             if cfg["model"]:
                 query["model"] = cfg["model"]
-            if cfg["vad_filter"]:
-                query["vad_filter"] = "true"
             if cfg["word_timestamps"]:
                 query["word_timestamps"] = "true"
             if cfg["initial_prompt"]:

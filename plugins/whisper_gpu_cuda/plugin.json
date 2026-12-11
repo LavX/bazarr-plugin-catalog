@@ -1,12 +1,12 @@
 {
-  "bundle_sha256": "a15a393ab6a3a151dcbd75e5b394b7c8578059c7e54f09537e007bf6ac386f96",
+  "bundle_sha256": "e7721b32fb82a641dbe1a163dbe6f9ce487d307bad2446d8ccaea55c25c1a05a",
   "dependencies": {
     "requirements": []
   },
-  "description": "Runs Whisper Large-v3-Turbo and NVIDIA Parakeet TDT v3 on NVIDIA GPUs (CUDA) inside an isolated managed container.",
+  "description": "Runs Faster-Whisper (Large-v3-Turbo and Large-v3) with Silero VAD on NVIDIA GPUs (CUDA) inside an isolated managed container (~8.6 GB image; models auto-download into persistent cache).",
   "endpoints": [],
   "files": {
-    "README.md": "e3e5b0d0143bfa942fa8b6142905e748f06eaeb9f6b3034dc76950639e0c3421"
+    "README.md": "719b26427bfd7d069bbf4ed054dbaa382e07fcaa826442c843443ef090934294"
   },
   "id": "whisper_gpu_cuda",
   "kind": "service",
@@ -40,5 +40,5 @@
     "repo": "LavX/bazarr-plugin-catalog",
     "type": "github"
   },
-  "version": "0.9.0"
+  "version": "0.8.3"
 }

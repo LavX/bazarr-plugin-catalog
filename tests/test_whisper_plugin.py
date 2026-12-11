@@ -7,6 +7,7 @@ import importlib.util
 import json
 import sys
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 
 from sdk import cli
@@ -14,6 +15,21 @@ from sdk import cli
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_DIR = ROOT / "plugins" / "whisper"
 BAZARR_SDK_DIR = Path("/home/lavx/bazarr/.worktrees/v281-m6-python315/bazarr/provider_hub/sdk_dist")
+
+
+@contextmanager
+def _patch_sys_modules(overrides: dict[str, object]):
+    sentinel = object()
+    saved = {name: sys.modules.get(name, sentinel) for name in overrides}
+    sys.modules.update(overrides)
+    try:
+        yield
+    finally:
+        for name, prev in saved.items():
+            if prev is sentinel:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = prev
 
 
 def _load_whisper_module():
@@ -63,7 +79,10 @@ class WhisperManifestTests(unittest.TestCase):
         self.assertEqual(manifest["kind_api"], "bazarr.transcriber.v1")
         self.assertEqual(manifest["bundle_sha256"], cli.bundle_sha256(manifest, PLUGIN_DIR))
         field_keys = {f["key"] for f in manifest["settings"]["fields"]}
-        self.assertTrue({"api_mode", "endpoint", "api_key", "model", "vad_filter", "initial_prompt"} <= field_keys)
+        self.assertTrue(
+            {"api_mode", "gpu_service_id", "endpoint", "api_key", "model", "vad_filter", "initial_prompt"}
+            <= field_keys
+        )
         api_key_field = next(f for f in manifest["settings"]["fields"] if f["key"] == "api_key")
         self.assertTrue(api_key_field.get("secret"))
 
@@ -74,6 +93,7 @@ class WhisperManifestTests(unittest.TestCase):
         ):
             pdir = ROOT / "plugins" / plugin_id
             manifest = json.loads((pdir / "plugin.json").read_text(encoding="utf-8"))
+            readme = (pdir / "README.md").read_text(encoding="utf-8")
             cli.validate_plugin_envelope(f"plugins/{plugin_id}/plugin.json", manifest)
             self.assertEqual(manifest["id"], plugin_id)
             self.assertEqual(manifest["kind"], "service")
@@ -83,6 +103,22 @@ class WhisperManifestTests(unittest.TestCase):
             self.assertIn("whisper_gpu.v1", manifest["provides"])
             self.assertIn(expected_cap, manifest["provides"])
             self.assertEqual(manifest["bundle_sha256"], cli.bundle_sha256(manifest, pdir))
+            if plugin_id == "whisper_gpu_cuda":
+                self.assertIn("Faster-Whisper", manifest["description"])
+                self.assertNotIn("Parakeet", manifest["description"])
+                self.assertNotIn("Parakeet", readme)
+                self.assertIn("deepdml/faster-whisper-large-v3-turbo-ct2", readme)
+                self.assertIn("Systran/faster-whisper-large-v3", readme)
+                self.assertIn("8.6 GB", readme)
+            else:
+                self.assertIn("transcribe.cpp", manifest["description"])
+                self.assertIn("handy-computer/whisper-large-v3-turbo-gguf", readme)
+                self.assertIn("handy-computer/parakeet-tdt-0.6b-v3-gguf", readme)
+                self.assertIn("14.5 GB", readme)
+
+    def test_sdk_known_multiwheel_packages_include_whisper_native_deps(self):
+        for pkg in ("numpy", "pywhispercpp", "sherpa-onnx", "sherpa-onnx-core"):
+            self.assertIn(pkg, cli.KNOWN_MULTIWHEEL_PACKAGES)
 
 
 @unittest.skipUnless(BAZARR_SDK_DIR.is_dir(), "bazarr_plugin_sdk checkout not present")
@@ -131,7 +167,7 @@ class WhisperPluginBehaviorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             models_dir = Path(tmp) / "models"
             models_dir.mkdir()
-            (models_dir / "ggml-base.bin").write_bytes(b"\x00" * (2 * 1024 * 1024))
+            (models_dir / "ggml-base.bin").write_bytes(b"lmgg" + b"\x00" * (2 * 1024 * 1024 - 4))
 
             class FakeLocal(self.mod.LocalWhisperEngine):
                 def available_info(self):
@@ -186,13 +222,13 @@ class WhisperPluginBehaviorTests(unittest.TestCase):
             models_dir = Path(tmp) / "models"
             models_dir.mkdir()
             custom_local_bin = Path(tmp) / "my-distil-v3.bin"
-            custom_local_bin.write_bytes(b"GGML" + b"\x00" * 1024)
+            custom_local_bin.write_bytes(b"lmgg" + b"\x00" * 1024)
 
             engine = self.mod.LocalWhisperEngine(models_dir=models_dir)
 
             def fake_download(url, dest, *, expected_sha256=None, **_kwargs):
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(b"GGML" + b"\x01" * 2048)
+                dest.write_bytes(b"lmgg" + b"\x01" * 2048)
                 return dest.stat().st_size
 
             with mock.patch.object(self.mod, "_download_file_verified", side_effect=fake_download) as dl_mock:
@@ -249,11 +285,14 @@ class WhisperPluginBehaviorTests(unittest.TestCase):
                 load_mock.assert_called_once_with(
                     "custom/distil-large-v3",
                     4,
+                    beam_size=5,
                     custom_model_path=str(custom_local_bin),
                     ctx=None,
                 )
                 self.assertTrue(transcribe_calls[0]["vad"])
                 self.assertEqual(transcribe_calls[0]["vad_model_path"], str(engine.vad_model_path()))
+                self.assertFalse(transcribe_calls[0]["print_progress"])
+                self.assertEqual(transcribe_calls[0]["beam_search"], {"beam_size": 5, "patience": -1.0})
 
                 # 4. Plugin test() reports vad_downloaded and checks custom_model_path
                 with mock.patch.object(
@@ -598,8 +637,591 @@ class WhisperPluginBehaviorTests(unittest.TestCase):
         self.assertEqual(fields["response_format"], "srt")
         self.assertEqual(fields["prompt"], "Anime glossary")
         self.assertEqual(fields["temperature"], "0.2")
+        self.assertEqual(fields["vad_filter"], "true")
         self.assertEqual(files, ["file"])
         self.assertEqual(api_key, "sk-live")
+
+    def test_parakeet_vad_front_property_and_streaming_cancellation(self):
+        import tempfile
+        from types import ModuleType, SimpleNamespace
+        from unittest import mock
+
+        class _SpeechSegment:
+            def __init__(self, start: int, samples: list[float]):
+                self.start = start
+                self.samples = samples
+
+        class _FakeVad:
+            def __init__(self, _cfg, buffer_size_in_seconds=60):
+                self._queue = []
+                self._calls = 0
+
+            def accept_waveform(self, chunk):
+                self._calls += 1
+                if self._calls == 2:
+                    self._queue.append(_SpeechSegment(512, [0.1] * 512))
+
+            def flush(self):
+                self._queue.append(_SpeechSegment(1536, [0.2] * 512))
+
+            def empty(self):
+                return not self._queue
+
+            @property
+            def front(self):
+                # Deliberately a non-callable property matching sherpa-onnx==2.0.4.
+                return self._queue[0]
+
+            def pop(self):
+                self._queue.pop(0)
+
+        fake_sherpa = ModuleType("sherpa_onnx")
+        fake_sherpa.VadModelConfig = lambda: SimpleNamespace(
+            silero_vad=SimpleNamespace(), sample_rate=16000
+        )
+        fake_sherpa.VoiceActivityDetector = _FakeVad
+
+        with tempfile.TemporaryDirectory() as tmp:
+            models_dir = Path(tmp) / "models"
+            vad_file = models_dir / "vad" / self.mod.SILERO_VAD_ONNX_FILENAME
+            vad_file.parent.mkdir(parents=True, exist_ok=True)
+            vad_file.write_bytes(b"ONNX" + b"\x00" * 64)
+            parakeet = self.mod.LocalParakeetEngine(models_dir=models_dir)
+
+            with _patch_sys_modules({"sherpa_onnx": fake_sherpa}):
+                gen = parakeet._segment_audio(
+                    [0.0] * (512 * 3), sample_rate=16000, vad_filter=True, ctx=None
+                )
+                # Generator streams segments lazily instead of buffering all segments.
+                first = next(gen)
+                self.assertAlmostEqual(first[0], 512 / 16000.0)
+                second = next(gen)
+                self.assertAlmostEqual(second[0], 1536 / 16000.0)
+                with self.assertRaises(StopIteration):
+                    next(gen)
+
+                # Cancellation inside the VAD loop raises CANCELLED immediately.
+                cancelled_ctx = SimpleNamespace(is_cancelled=True)
+                with self.assertRaises(self.mod.PluginError) as ctx_err:
+                    list(
+                        parakeet._segment_audio(
+                            [0.0] * (512 * 3),
+                            sample_rate=16000,
+                            vad_filter=True,
+                            ctx=cancelled_ctx,
+                        )
+                    )
+                self.assertEqual(ctx_err.exception.code, self.mod.CANCELLED)
+
+    def test_download_ssrf_redirects_content_length_and_ggml_magic(self):
+        import hashlib
+        import io
+        import tempfile
+        from unittest import mock
+
+        # Reject insecure scheme and private/loopback/link-local literal IPs
+        for bad_url in (
+            "http://huggingface.co/model.bin",
+            "https://127.0.0.1/model.bin",
+            "https://169.254.169.254/latest/meta-data",
+            "https://10.0.0.5/model.bin",
+            "https://[::1]/model.bin",
+            "https://user:pass@huggingface.co/model.bin",
+        ):
+            with self.assertRaises(self.mod.PluginError):
+                self.mod._validate_download_url(bad_url)
+
+        # Reject hostname resolving to private/loopback IP
+        with mock.patch.object(
+            self.mod.socket,
+            "getaddrinfo",
+            return_value=[(2, 1, 6, "", ("127.0.0.1", 443))],
+        ):
+            with self.assertRaises(self.mod.PluginError):
+                self.mod._validate_download_url("https://internal.example/model.bin")
+
+        # Redirect handler blocks HTTP downgrade, loopback redirect, and >5 hops
+        handler = self.mod._SafeHttpsRedirectHandler()
+        req = self.mod.urllib.request.Request("https://huggingface.co/start.bin")
+        with self.assertRaises(self.mod.PluginError):
+            handler.redirect_request(
+                req, None, 302, "Found", {}, "http://huggingface.co/downgrade.bin"
+            )
+        with self.assertRaises(self.mod.PluginError):
+            handler.redirect_request(
+                req, None, 302, "Found", {}, "https://127.0.0.1/internal.bin"
+            )
+        req._bazarr_redirect_hops = self.mod.MAX_DOWNLOAD_REDIRECTS
+        with mock.patch.object(
+            self.mod.socket,
+            "getaddrinfo",
+            return_value=[(2, 1, 6, "", ("93.184.216.34", 443))],
+        ):
+            with self.assertRaises(self.mod.PluginError):
+                handler.redirect_request(
+                    req, None, 302, "Found", {}, "https://huggingface.co/hop6.bin"
+                )
+
+        class _FakeResp(io.BytesIO):
+            def __init__(self, data: bytes, headers: dict[str, str], status: int = 200):
+                super().__init__(data)
+                self.headers = headers
+                self.status = status
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.close()
+
+        class _FakeOpener:
+            def __init__(self, resp):
+                self._resp = resp
+
+            def open(self, _req, timeout=300):
+                return self._resp
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "ggml-test.bin"
+            with mock.patch.object(
+                self.mod.socket,
+                "getaddrinfo",
+                return_value=[(2, 1, 6, "", ("93.184.216.34", 443))],
+            ):
+                # Reject oversized Content-Length upfront
+                oversized = _FakeResp(
+                    b"lmgg\x00\x00",
+                    {"Content-Length": str(self.mod.CUSTOM_MODEL_MAX_BYTES + 1)},
+                )
+                with mock.patch.object(
+                    self.mod.urllib.request, "build_opener", return_value=_FakeOpener(oversized)
+                ):
+                    with self.assertRaises(self.mod.PluginError) as err:
+                        self.mod._download_file_verified(
+                            "https://huggingface.co/big.bin", dest, validate_ggml_magic=True
+                        )
+                    self.assertEqual(err.exception.code, self.mod.INVALID_CONFIG)
+                    self.assertFalse(dest.exists())
+
+                # Reject non-GGML body (e.g. HTML error page)
+                html_resp = _FakeResp(b"<html>502 Bad Gateway</html>", {"Content-Length": "28"})
+                with mock.patch.object(
+                    self.mod.urllib.request, "build_opener", return_value=_FakeOpener(html_resp)
+                ):
+                    with self.assertRaises(self.mod.PluginError):
+                        self.mod._download_file_verified(
+                            "https://huggingface.co/bad.bin", dest, validate_ggml_magic=True
+                        )
+                    self.assertFalse(dest.exists())
+
+                # Accept valid GGML magic + matching SHA-256
+                payload = b"lmgg" + b"\x02" * 64
+                good_sha = hashlib.sha256(payload).hexdigest()
+                good_resp = _FakeResp(payload, {"Content-Length": str(len(payload))})
+                with mock.patch.object(
+                    self.mod.urllib.request, "build_opener", return_value=_FakeOpener(good_resp)
+                ):
+                    written = self.mod._download_file_verified(
+                        "https://huggingface.co/good.bin",
+                        dest,
+                        expected_sha256=good_sha,
+                        validate_ggml_magic=True,
+                    )
+                    self.assertEqual(written, len(payload))
+                    self.assertEqual(dest.read_bytes(), payload)
+
+    def test_custom_model_path_and_symlink_hardening(self):
+        import tempfile
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            models_dir = root / "models"
+            models_dir.mkdir()
+            valid_bin = root / "valid.bin"
+            valid_bin.write_bytes(b"lmgg" + b"\x00" * 32)
+            valid_gguf = root / "valid.gguf"
+            valid_gguf.write_bytes(b"GGUF" + b"\x00" * 32)
+            fake_bin = root / "not-ggml.bin"
+            fake_bin.write_bytes(b"HTML" + b"\x00" * 32)
+            secret_txt = root / "secret.txt"
+            secret_txt.write_text("top-secret", encoding="utf-8")
+            symlink_bin = root / "link.bin"
+            symlink_bin.symlink_to(valid_bin)
+
+            # Valid .bin and .gguf pass
+            self.assertEqual(self.mod._validate_custom_model_file(str(valid_bin)), valid_bin)
+            self.assertEqual(self.mod._validate_custom_model_file(str(valid_gguf)), valid_gguf)
+
+            # Missing file, secret .txt, non-GGML .bin, and symlink all produce the exact same uniform error
+            errors = []
+            for bad in (root / "missing.bin", secret_txt, fake_bin, symlink_bin):
+                with self.assertRaises(self.mod.PluginError) as ctx_err:
+                    self.mod._validate_custom_model_file(str(bad))
+                errors.append(str(ctx_err.exception))
+            self.assertEqual(len(set(errors)), 1)
+
+            # Managed paths reject symlinks in LocalWhisperEngine and LocalParakeetEngine
+            outside = root / "outside.bin"
+            outside.write_bytes(b"lmgg" + b"\x00" * 32)
+            managed_link = models_dir / "ggml-base.bin"
+            managed_link.symlink_to(outside)
+            engine = self.mod.LocalWhisperEngine(models_dir=models_dir)
+            with self.assertRaises(self.mod.PluginError):
+                engine.delete_model("base")
+            self.assertTrue(outside.exists())
+            self.assertFalse(any(m["value"] == "base" for m in engine.list_models()))
+
+            # test() does not leak file existence/size for non-GGML paths
+            with mock.patch.object(
+                engine,
+                "available_info",
+                return_value={"engine": "whisper.cpp (pywhispercpp)", "version": "1.5.1", "cpu_count": 4},
+            ):
+                plugin = self.mod.WhisperPlugin(
+                    ffmpeg_prober=lambda _p: "ffmpeg version 7.1",
+                    local_engine=engine,
+                )
+                with self.assertRaises(self.mod.PluginError) as err_existing:
+                    plugin.test({"api_mode": "local", "custom_model_path": str(secret_txt)}, {})
+                with self.assertRaises(self.mod.PluginError) as err_missing:
+                    plugin.test({"api_mode": "local", "custom_model_path": str(root / "nope.txt")}, {})
+                self.assertEqual(str(err_existing.exception), str(err_missing.exception))
+
+    def test_beam_size_wiring_print_progress_and_engine_reuse(self):
+        import tempfile
+        from types import ModuleType, SimpleNamespace
+        from unittest import mock
+
+        model_inits = []
+        transcribe_calls = []
+
+        class _SpyModel:
+            def __init__(self, model_arg, **kwargs):
+                model_inits.append((model_arg, kwargs))
+
+            def auto_detect_language(self, _audio, n_threads=1):
+                return (("en", 0.99), None)
+
+            def transcribe(self, _audio, **kwargs):
+                transcribe_calls.append(kwargs)
+                return [SimpleNamespace(t0=0, t1=100, text="Beam test")]
+
+        fake_pw = ModuleType("pywhispercpp")
+        fake_pw_model = ModuleType("pywhispercpp.model")
+        fake_pw_model.Model = _SpyModel
+        fake_pw.model = fake_pw_model
+
+        with tempfile.TemporaryDirectory() as tmp:
+            models_dir = Path(tmp) / "models"
+            models_dir.mkdir()
+            (models_dir / "ggml-large-v3-turbo-q5_0.bin").write_bytes(b"lmgg" + b"\x00" * 128)
+
+            with _patch_sys_modules(
+                {"pywhispercpp": fake_pw, "pywhispercpp.model": fake_pw_model},
+            ):
+                engine = self.mod.LocalWhisperEngine(models_dir=models_dir)
+                plugin = self.mod.WhisperPlugin(
+                    audio_runner=lambda *_a, **_kw: b"\x00\x01" * 160,
+                    path_exists=lambda _p: True,
+                    local_engine=engine,
+                )
+                # Empty audio_languages triggers detect_language() + transcribe()
+                out = plugin.transcribe(
+                    {
+                        "video_path": "/media/clip.mkv",
+                        "language": "eng",
+                        "audio_languages": [],
+                        "config": {
+                            "api_mode": "local",
+                            "model": "large-v3-turbo-q5_0",
+                            "beam_size": 5,
+                            "vad_filter": False,
+                        },
+                        "secrets": {},
+                    },
+                    ctx=None,
+                )
+                self.assertFalse(out["empty"])
+                # Model loaded only ONCE across detect_language + transcribe
+                self.assertEqual(len(model_inits), 1)
+                self.assertEqual(model_inits[0][1]["params_sampling_strategy"], 1)
+                self.assertEqual(
+                    model_inits[0][1]["beam_search"], {"beam_size": 5, "patience": -1.0}
+                )
+                self.assertFalse(model_inits[0][1]["print_progress"])
+                self.assertFalse(transcribe_calls[0]["print_progress"])
+                self.assertEqual(
+                    transcribe_calls[0]["beam_search"], {"beam_size": 5, "patience": -1.0}
+                )
+
+                # beam_size=1 selects greedy decoding (params_sampling_strategy=0)
+                engine.transcribe(
+                    b"\x00\x01" * 160,
+                    model_name="large-v3-turbo-q5_0",
+                    language_alpha2="en",
+                    translate=False,
+                    threads=2,
+                    beam_size=1,
+                    initial_prompt="",
+                    temperature=None,
+                    word_timestamps=False,
+                    vad_filter=False,
+                )
+                self.assertEqual(len(model_inits), 2)
+                self.assertEqual(model_inits[1][1]["params_sampling_strategy"], 0)
+                self.assertNotIn("beam_search", model_inits[1][1])
+
+                # WhisperPlugin lazily caches its default LocalWhisperEngine instance
+                default_plugin = self.mod.WhisperPlugin()
+                self.assertIs(default_plugin._local(), default_plugin._local())
+
+    def test_builtin_ggml_downloads_use_verified_pinned_sha256(self):
+        import tempfile
+        from unittest import mock
+
+        for entry in self.mod.LOCAL_GGML_MODELS:
+            sha = entry.get("sha256", "")
+            self.assertEqual(len(sha), 64)
+            self.assertTrue(all(ch in "0123456789abcdef" for ch in sha))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            models_dir = Path(tmp) / "models"
+            engine = self.mod.LocalWhisperEngine(models_dir=models_dir)
+            recorded = []
+
+            def fake_dl(url, dest, *, expected_sha256=None, validate_ggml_magic=False, **_kw):
+                recorded.append((url, dest, expected_sha256, validate_ggml_magic))
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(b"lmgg" + b"\x00" * 64)
+                return dest.stat().st_size
+
+            with mock.patch.object(self.mod, "_download_file_verified", side_effect=fake_dl):
+                res = engine.download_model("large-v3-turbo-q5_0")
+            self.assertTrue(res["downloaded"])
+            self.assertEqual(len(recorded), 1)
+            url, _dest, sha, check_magic = recorded[0]
+            self.assertEqual(
+                url,
+                "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
+            )
+            self.assertEqual(sha, self.mod.LOCAL_GGML_MODEL_SHA256["large-v3-turbo-q5_0"])
+            self.assertTrue(check_magic)
+
+    def test_extract_audio_cancellation_and_ffprobe_error_wrapping(self):
+        import subprocess
+        from types import SimpleNamespace
+        from unittest import mock
+
+        # _audio_stream_index wraps FileNotFoundError, TimeoutExpired, and OSError
+        for exc in (
+            FileNotFoundError("no ffprobe"),
+            subprocess.TimeoutExpired(["ffprobe"], 5),
+            OSError("exec failed"),
+        ):
+            with mock.patch.object(self.mod.subprocess, "run", side_effect=exc):
+                with self.assertRaises(self.mod.PluginError) as ctx_err:
+                    self.mod._audio_stream_index("/media/a.mkv", "ffmpeg", "eng", 5)
+                self.assertEqual(ctx_err.exception.code, self.mod.DEPENDENCY_UNAVAILABLE)
+
+        # extract_audio cancels a running subprocess when ctx.is_cancelled flips True
+        class _FlippingCtx:
+            def __init__(self):
+                self._checks = 0
+
+            @property
+            def is_cancelled(self):
+                self._checks += 1
+                return self._checks >= 3
+
+        with mock.patch.object(
+            self.mod.subprocess,
+            "Popen",
+            return_value=subprocess.Popen(
+                [sys.executable, "-c", "import time; time.sleep(30)"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            ),
+        ) as popen_mock:
+            with self.assertRaises(self.mod.PluginError) as cancel_err:
+                self.mod.extract_audio(
+                    "/media/long.mkv",
+                    "ffmpeg",
+                    timeout_seconds=10,
+                    ctx=_FlippingCtx(),
+                )
+            self.assertEqual(cancel_err.exception.code, self.mod.CANCELLED)
+            self.assertIsNotNone(popen_mock.return_value.poll())
+
+    def test_medium_and_low_edge_cases(self):
+        import tempfile
+        from unittest import mock
+
+        # _safe_custom_stem collapses embedded '..' and list_models filters invalid stems
+        stem = self.mod._safe_custom_stem("v1..2")
+        self.assertEqual(stem, "v1.2")
+        self.assertTrue(self.mod._is_valid_custom_model_id(f"custom/{stem}"))
+        with tempfile.TemporaryDirectory() as tmp:
+            models_dir = Path(tmp) / "models"
+            custom_dir = models_dir / "custom"
+            custom_dir.mkdir(parents=True)
+            (custom_dir / "v1..bad.bin").write_bytes(b"lmgg" + b"\x00" * 64)
+            (custom_dir / "good-model.bin").write_bytes(b"lmgg" + b"\x00" * 64)
+            listed = self.mod.LocalWhisperEngine(models_dir=models_dir).list_models()
+            listed_ids = {m["value"] for m in listed}
+            self.assertIn("custom/good-model", listed_ids)
+            self.assertNotIn("custom/v1..bad", listed_ids)
+
+        # _wrap_subtitle_text single >42-char word has no trailing newline
+        long_word = "supercalifragilisticexpialidocious1234567890"
+        self.assertEqual(self.mod._wrap_subtitle_text(long_word), long_word)
+
+        # Parakeet fallback token duration is capped so pauses split, and cues never overlap
+        cues = self.mod._parakeet_tokens_to_cues(
+            ["\u2581Hello", "\u2581later"],
+            [0.10, 2.00],
+            [],
+            offset_sec=0.0,
+            fallback_text="Hello later",
+            fallback_duration=3.0,
+        )
+        self.assertEqual(len(cues), 2)
+        self.assertLessEqual(cues[0][1], cues[1][0])
+
+        srt_no_overlap = self.mod._cues_to_srt([(0.0, 0.05, "Hi"), (0.15, 0.50, "There")]).decode("utf-8")
+        self.assertIn("00:00:00,000 --> 00:00:00,150", srt_no_overlap)
+
+        # plan_transcription does not mislabel source-language transcription as target_language
+        plan = self.mod.plan_transcription(["jpn"], "hun")
+        self.assertEqual(plan["task"], "transcribe")
+        self.assertEqual(plan["input_language"], "jpn")
+        self.assertEqual(plan["output_language"], "jpn")
+
+        # ISO 639-1 'jv' and 'nb' mappings
+        self.assertEqual(self.mod.WHISPER_ALPHA3["jv"], "jav")
+        self.assertEqual(self.mod.WHISPER_ALPHA3["nb"], "nob")
+        self.assertEqual(self.mod.normalize_language("jv"), "jav")
+        self.assertEqual(self.mod.normalize_language("nb"), "nob")
+
+        # Parakeet rejects non-European input_language even if target_language is European
+        parakeet_plugin = self.mod.WhisperPlugin(
+            audio_runner=lambda *_a, **_kw: b"\x00\x01" * 160,
+            path_exists=lambda _p: True,
+        )
+        with self.assertRaises(self.mod.PluginError) as pk_err:
+            parakeet_plugin.transcribe(
+                {
+                    "video_path": "/media/anime.mkv",
+                    "language": "hun",
+                    "audio_languages": ["jpn"],
+                    "config": {"api_mode": "local_parakeet"},
+                    "secrets": {},
+                },
+                ctx=None,
+            )
+        self.assertEqual(pk_err.exception.code, self.mod.INVALID_CONFIG)
+
+        # download_model / delete_model dispatch by model ID family before api_mode
+        with tempfile.TemporaryDirectory() as tmp:
+            models_dir = Path(tmp) / "models"
+            models_dir.mkdir()
+            (models_dir / "ggml-large-v3-turbo-q5_0.bin").write_bytes(b"lmgg" + b"\x00" * 64)
+            local_eng = self.mod.LocalWhisperEngine(models_dir=models_dir)
+            pk_eng = self.mod.LocalParakeetEngine(models_dir=models_dir)
+            plugin = self.mod.WhisperPlugin(local_engine=local_eng, parakeet_engine=pk_eng)
+            res = plugin.delete_model("large-v3-turbo-q5_0", {"api_mode": "local_parakeet"})
+            self.assertTrue(res["deleted"])
+            self.assertFalse((models_dir / "ggml-large-v3-turbo-q5_0.bin").exists())
+
+        # vad_filter defaults True across external modes and whisper_asr sends explicit vad_filter=false
+        ext_cfg = self.mod.normalize_config(
+            {"api_mode": "whisper_asr", "endpoint": "http://whisper:9000"}
+        )
+        self.assertTrue(ext_cfg["vad_filter"])
+        fake_asr = _FakeHttpClient()
+        asr_plugin = self.mod.WhisperPlugin(
+            audio_runner=lambda *_a, **_kw: b"\x00\x01" * 160,
+            http_client_factory=fake_asr.factory,
+            path_exists=lambda _p: True,
+        )
+        asr_plugin.transcribe(
+            {
+                "video_path": "/media/movie.mkv",
+                "language": "eng",
+                "audio_languages": ["eng"],
+                "config": {
+                    "api_mode": "whisper_asr",
+                    "endpoint": "http://whisper:9000",
+                    "vad_filter": False,
+                },
+                "secrets": {},
+            },
+            ctx=None,
+        )
+        self.assertEqual(fake_asr.calls[-1][2]["vad_filter"], "false")
+
+        # whisper_asr test(): 401 -> AUTH_REQUIRED, all-404 -> DEPENDENCY_UNAVAILABLE, no double-timeout, missing ffmpeg -> ok=False
+        fake_401 = _FakeHttpClient({"/status": (401, b"Unauthorized", "text/plain")})
+        with self.assertRaises(self.mod.PluginError) as err_401:
+            self.mod.WhisperPlugin(
+                http_client_factory=fake_401.factory,
+                ffmpeg_prober=lambda _p: "ffmpeg 7.1",
+            ).test({"api_mode": "whisper_asr", "endpoint": "http://whisper:9000"}, {})
+        self.assertEqual(err_401.exception.code, self.mod.AUTH_REQUIRED)
+
+        fake_404 = _FakeHttpClient(
+            {
+                "/status": (404, b"", "text/plain"),
+                "/openapi.json": (404, b"", "text/plain"),
+                "/docs": (404, b"", "text/plain"),
+            }
+        )
+        with self.assertRaises(self.mod.PluginError) as err_404:
+            self.mod.WhisperPlugin(
+                http_client_factory=fake_404.factory,
+                ffmpeg_prober=lambda _p: "ffmpeg 7.1",
+            ).test({"api_mode": "whisper_asr", "endpoint": "http://whisper:9000"}, {})
+        self.assertEqual(err_404.exception.code, self.mod.DEPENDENCY_UNAVAILABLE)
+
+        # /openapi.json timeout does NOT proceed to /docs (no double timeout)
+        timeout_urls = []
+
+        def timeout_factory(_base_url, api_key=None):
+            class _TimeoutClient:
+                def get(self, url, timeout):
+                    timeout_urls.append(url)
+                    if url.endswith("/status"):
+                        return (404, b"", "text/plain")
+                    raise TimeoutError("timed out")
+
+            return _TimeoutClient()
+
+        with self.assertRaises(self.mod.PluginError) as err_to:
+            self.mod.WhisperPlugin(
+                http_client_factory=timeout_factory,
+                ffmpeg_prober=lambda _p: "ffmpeg 7.1",
+            ).test({"api_mode": "whisper_asr", "endpoint": "http://whisper:9000"}, {})
+        self.assertEqual(err_to.exception.code, self.mod.DEPENDENCY_UNAVAILABLE)
+        self.assertEqual(len(timeout_urls), 2)
+
+        # Missing ffmpeg reports ok: False in external modes
+        fake_ok_asr = _FakeHttpClient({"/status": (200, b"ready", "text/plain")})
+        res_no_ffmpeg = self.mod.WhisperPlugin(
+            http_client_factory=fake_ok_asr.factory,
+            ffmpeg_prober=lambda _p: None,
+        ).test({"api_mode": "whisper_asr", "endpoint": "http://whisper:9000"}, {})
+        self.assertFalse(res_no_ffmpeg["ok"])
+        self.assertFalse(res_no_ffmpeg["ffmpeg_available"])
+
+        fake_ok_oai = _FakeHttpClient(
+            {"/v1/models": (200, json.dumps({"data": []}).encode("utf-8"), "application/json")}
+        )
+        res_oai_no_ffmpeg = self.mod.WhisperPlugin(
+            http_client_factory=fake_ok_oai.factory,
+            ffmpeg_prober=lambda _p: None,
+        ).test({"api_mode": "openai_compatible", "endpoint": "http://speaches:8000"}, {})
+        self.assertFalse(res_oai_no_ffmpeg["ok"])
+        self.assertFalse(res_oai_no_ffmpeg["ffmpeg_available"])
 
 
 if __name__ == "__main__":

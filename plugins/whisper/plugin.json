@@ -1,5 +1,5 @@
 {
-  "bundle_sha256": "df373336ba40000f62c2005c1150a9dea88369b56701138cde3bab190d033897",
+  "bundle_sha256": "b7080b695030b74f0ea610b2f656ff48e55699cf07121d0ad561447fa00055ce",
   "dependencies": {
     "requirements": [
       {
@@ -123,7 +123,7 @@
   "entry_class": "WhisperPlugin",
   "entry_module": "whisper",
   "files": {
-    "whisper.py": "5a27c5882a0a747006265efdb0eb3b5dfd71aef4a3353755dd6ee5410b6aa94d"
+    "whisper.py": "b185b24cf6b75d5f13272eec6818b7f5f9dbbc2bae9510d9e7ee21ce864a3151"
   },
   "id": "whisper",
   "kind": "transcriber",
@@ -181,6 +181,13 @@
         "key": "api_mode",
         "label": "Engine Mode",
         "type": "choice"
+      },
+      {
+        "default": "",
+        "description": "Preferred managed GPU service plugin ID when using Managed GPU Container mode.",
+        "key": "gpu_service_id",
+        "label": "Managed GPU Service",
+        "type": "text"
       },
       {
         "default": "large-v3-turbo-q5_0",

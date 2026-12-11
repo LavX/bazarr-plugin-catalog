@@ -59,8 +59,9 @@ WHEEL_COVERAGE_POLICY = (
 # scripts/expand_wheel_hashes.py to regenerate the full set from PyPI.
 KNOWN_MULTIWHEEL_PACKAGES = frozenset({
     "aiohttp", "brotli", "Brotli", "cffi", "charset-normalizer", "charset_normalizer",
-    "cryptography", "frozenlist", "multidict", "propcache", "psutil",
-    "pycryptodome", "pycryptodomex", "pydantic-core", "pydantic_core", "yarl",
+    "cryptography", "frozenlist", "multidict", "numpy", "propcache", "psutil",
+    "pycryptodome", "pycryptodomex", "pydantic-core", "pydantic_core", "pywhispercpp",
+    "sherpa-onnx", "sherpa_onnx", "sherpa-onnx-core", "sherpa_onnx_core", "yarl",
 })
 # Archive libraries must not be bundled: the Bazarr+ host extracts zip/rar/7z members
 # itself (see docs/provider-bulk-creation-guide.md "Archive extraction"), so a worker

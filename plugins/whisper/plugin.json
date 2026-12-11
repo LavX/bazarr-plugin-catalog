@@ -1,0 +1,179 @@
+{
+  "bundle_sha256": "8f2f9b5008e8dfb32e5ecd675780f9fc9486472d7fafad42ffe3375918b1a679",
+  "dependencies": {
+    "requirements": []
+  },
+  "description": "Generates subtitles from video audio using Whisper ASR Webservice, Subgen, or any OpenAI-compatible Whisper API (Speaches, faster-whisper-server, Groq, OpenAI).",
+  "endpoints": [],
+  "entry_class": "WhisperPlugin",
+  "entry_module": "whisper",
+  "files": {
+    "whisper.py": "6a439f41045adbfe31ce500634220cc5e8e52d529b157f8d1b8b28640c9bfe63"
+  },
+  "id": "whisper",
+  "kind": "transcriber",
+  "kind_api": "bazarr.transcriber.v1",
+  "min_host_version": "2.8.1",
+  "name": "WhisperAI",
+  "permissions": [
+    "binaries",
+    "media_read",
+    "network"
+  ],
+  "platforms": [
+    "any"
+  ],
+  "provides": [
+    "whisper.transcriber.v1"
+  ],
+  "python_tags": [
+    "py3"
+  ],
+  "requires": [],
+  "runtime": {
+    "artifact": "python",
+    "process": "worker"
+  },
+  "schema_version": 2,
+  "settings": {
+    "fields": [
+      {
+        "choices": [
+          {
+            "label": "Whisper ASR Webservice / Subgen",
+            "value": "whisper_asr"
+          },
+          {
+            "label": "OpenAI-Compatible Audio API (Speaches, faster-whisper-server, Groq, OpenAI)",
+            "value": "openai_compatible"
+          }
+        ],
+        "default": "whisper_asr",
+        "description": "Select the HTTP protocol spoken by your Whisper server.",
+        "key": "api_mode",
+        "label": "API Mode",
+        "type": "choice"
+      },
+      {
+        "default": "http://127.0.0.1:9000",
+        "description": "Base URL of your Whisper server (for example http://127.0.0.1:9000 or http://speaches:8000/v1).",
+        "destination": true,
+        "key": "endpoint",
+        "label": "Endpoint URL",
+        "required": true,
+        "type": "text"
+      },
+      {
+        "description": "Optional Bearer token for authenticated Whisper or OpenAI-compatible endpoints.",
+        "key": "api_key",
+        "label": "API Key",
+        "secret": true,
+        "type": "secret"
+      },
+      {
+        "default": "",
+        "description": "Whisper model name. Leave blank to use the Whisper ASR server default, or pick a model for OpenAI-compatible servers.",
+        "key": "model",
+        "label": "Model",
+        "type": "options"
+      },
+      {
+        "choices": [
+          {
+            "label": "FLAC (lossless, compact)",
+            "value": "flac"
+          },
+          {
+            "label": "WAV (uncompressed PCM)",
+            "value": "wav"
+          },
+          {
+            "label": "MP3 (64 kbps mono)",
+            "value": "mp3"
+          },
+          {
+            "label": "OGG Opus (48 kbps mono)",
+            "value": "ogg"
+          }
+        ],
+        "default": "flac",
+        "description": "Audio encoding sent to OpenAI-compatible audio endpoints.",
+        "key": "audio_format",
+        "label": "Audio Format",
+        "type": "choice"
+      },
+      {
+        "default": false,
+        "description": "Enable Voice Activity Detection to skip silence and reduce hallucinations during music or quiet scenes.",
+        "key": "vad_filter",
+        "label": "VAD Filter",
+        "type": "toggle"
+      },
+      {
+        "default": false,
+        "description": "Request word-level timestamps from Whisper ASR servers that support them.",
+        "key": "word_timestamps",
+        "label": "Word Timestamps",
+        "type": "toggle"
+      },
+      {
+        "default": 0,
+        "description": "Sampling temperature between 0.0 (most deterministic) and 1.0 (OpenAI-compatible mode).",
+        "key": "temperature",
+        "label": "Temperature",
+        "max": 1,
+        "min": 0,
+        "type": "number"
+      },
+      {
+        "default": "",
+        "description": "Optional prompt to guide terminology, character names, or punctuation.",
+        "key": "initial_prompt",
+        "label": "Initial Prompt",
+        "type": "text"
+      },
+      {
+        "default": "ffmpeg",
+        "description": "Path to the ffmpeg executable used to extract audio tracks.",
+        "key": "ffmpeg_path",
+        "label": "ffmpeg Path",
+        "required": true,
+        "type": "text"
+      },
+      {
+        "default": 30,
+        "description": "Timeout in seconds for connection checks and language detection.",
+        "key": "response_timeout_seconds",
+        "label": "Response Timeout (seconds)",
+        "max": 3600,
+        "min": 1,
+        "type": "integer"
+      },
+      {
+        "default": 3600,
+        "description": "Timeout in seconds for full audio extraction and transcription.",
+        "key": "transcription_timeout_seconds",
+        "label": "Transcription Timeout (seconds)",
+        "max": 86400,
+        "min": 1,
+        "type": "integer"
+      },
+      {
+        "default": false,
+        "description": "Pass the source video path as video_file to Whisper ASR / Subgen servers for logging.",
+        "key": "pass_video_name",
+        "label": "Pass Video Filename",
+        "type": "toggle"
+      }
+    ]
+  },
+  "settings_version": 1,
+  "source": {
+    "commit": "0000000000000000000000000000000000000000",
+    "path": "plugins/whisper",
+    "ref": "main",
+    "repo": "LavX/bazarr-plugin-catalog",
+    "type": "github"
+  },
+  "version": "1.0.0"
+}

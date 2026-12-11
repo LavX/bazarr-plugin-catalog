@@ -1325,6 +1325,58 @@ class WhisperPluginBehaviorTests(unittest.TestCase):
             self.assertEqual(res_translate["task"], "translate")
             self.assertEqual(res_translate["output_language"], "eng")
 
+    def test_groq_requests_verbose_json_and_converts_segments_to_srt(self):
+        import tempfile
+
+        groq_payload = json.dumps(
+            {
+                "task": "transcribe",
+                "language": "english",
+                "duration": 4.2,
+                "text": "Hello world. Second line.",
+                "segments": [
+                    {"id": 0, "start": 0.25, "end": 1.75, "text": " Hello world."},
+                    {"id": 1, "start": 2.0, "end": 3.5, "text": " Second line."},
+                ],
+            }
+        ).encode("utf-8")
+        fake = _FakeHttpClient(
+            {"/audio/transcriptions": (groq_payload, "application/json")}
+        )
+        plugin = self.mod.WhisperPlugin(
+            http_client_factory=fake.factory,
+            audio_runner=lambda *a, **kw: b"audio-bytes",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            video = Path(tmp) / "film.mkv"
+            video.write_bytes(b"fake-video")
+            res = plugin.transcribe(
+                {
+                    "video_path": str(video),
+                    "language": "eng",
+                    "audio_languages": ["eng"],
+                    "config": {
+                        "api_mode": "openai_compatible",
+                        "endpoint": "https://api.groq.com/openai/v1",
+                        "model": "whisper-large-v3-turbo",
+                    },
+                    "secrets": {"api_key": "gsk_test"},
+                },
+                ctx=None,
+            )
+            self.assertFalse(res["empty"])
+            self.assertEqual(res["format"], "srt")
+            srt = base64.b64decode(res["content_b64"]).decode("utf-8")
+            self.assertIn("00:00:00,250 --> 00:00:01,750", srt)
+            self.assertIn("Hello world.", srt)
+            self.assertIn("00:00:02,000 --> 00:00:03,500", srt)
+            self.assertIn("Second line.", srt)
+            post_calls = [c for c in fake.calls if c[0] == "POST"]
+            self.assertEqual(len(post_calls), 1)
+            fields = post_calls[0][3]
+            self.assertEqual(fields["response_format"], "verbose_json")
+            self.assertNotIn("vad_filter", fields)
+
 
 if __name__ == "__main__":
     unittest.main()

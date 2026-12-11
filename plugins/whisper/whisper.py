@@ -1144,6 +1144,43 @@ def _segments_to_srt(segments: list[Any]) -> bytes:
     return "\n".join(lines).encode("utf-8")
 
 
+def _verbose_json_to_srt(payload: bytes) -> bytes:
+    """Convert an OpenAI/Groq ``verbose_json`` transcription response into SRT."""
+    try:
+        parsed = json.loads(payload.decode("utf-8", errors="replace"))
+    except ValueError as exc:
+        raise PluginError(
+            INTERNAL, f"Whisper endpoint returned invalid verbose_json: {exc}"
+        ) from exc
+    if not isinstance(parsed, dict):
+        raise PluginError(INTERNAL, "Whisper endpoint returned unexpected JSON payload")
+    segments = parsed.get("segments")
+    if isinstance(segments, list) and segments:
+        cues: list[tuple[float, float, str]] = []
+        for seg in segments:
+            if not isinstance(seg, dict):
+                continue
+            text = str(seg.get("text") or "").strip()
+            if not text:
+                continue
+            try:
+                start_sec = float(seg.get("start", 0.0))
+                end_sec = float(seg.get("end", start_sec))
+            except (TypeError, ValueError):
+                continue
+            cues.append((start_sec, end_sec, text))
+        if cues:
+            return _cues_to_srt(cues)
+    text = str(parsed.get("text") or "").strip()
+    if not text:
+        return b""
+    try:
+        duration = float(parsed.get("duration") or 2.0)
+    except (TypeError, ValueError):
+        duration = 2.0
+    return _cues_to_srt([(0.0, max(0.5, duration), text)])
+
+
 def _openai_v1_base(endpoint: str) -> str:
     clean = endpoint.rstrip("/")
     if clean.endswith("/v1"):
@@ -2892,15 +2929,16 @@ class WhisperPlugin(TranscriberPlugin):
                 if plan["task"] == "translate"
                 else "/audio/transcriptions"
             )
+            endpoint_host = (urllib.parse.urlsplit(cfg["endpoint"]).hostname or "").lower()
+            is_groq = endpoint_host == "api.groq.com"
             fields: dict[str, str] = {
                 "model": cfg["model"] or "whisper-1",
-                "response_format": "srt",
+                "response_format": "verbose_json" if is_groq else "srt",
             }
             if plan["task"] == "transcribe":
                 lang_code = alpha3_to_alpha2(plan["input_language"])
                 if lang_code:
                     fields["language"] = lang_code
-            endpoint_host = (urllib.parse.urlsplit(cfg["endpoint"]).hostname or "").lower()
             if endpoint_host not in {"api.openai.com", "api.groq.com"}:
                 fields["vad_filter"] = "true" if cfg["vad_filter"] else "false"
             if cfg["initial_prompt"]:
@@ -2913,6 +2951,8 @@ class WhisperPlugin(TranscriberPlugin):
                 files={"file": (filename, audio, mime_type)},
                 timeout=cfg["transcription_timeout_seconds"],
             )
+            if is_groq:
+                body = _verbose_json_to_srt(body)
         else:
             audio = self.audio_runner(
                 path,

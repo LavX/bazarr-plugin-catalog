@@ -1,5 +1,5 @@
 {
-  "bundle_sha256": "0ed95b72a25c67cd468c1ba951f574e0c26338ed384c8124857201942c09354c",
+  "bundle_sha256": "146fae7b628f161e034c2eb0b1f7f4cc240b084664e112797cfaf21f44bb1da6",
   "dependencies": {
     "requirements": [
       {
@@ -123,7 +123,7 @@
   "entry_class": "WhisperPlugin",
   "entry_module": "whisper",
   "files": {
-    "whisper.py": "05f50efad7fb3bfa99714d0af74c501102b1e89c1981170ba8c70abfd0e8d7be"
+    "whisper.py": "467b049e09f1ee7ec04b51d3e7b85f222a23bfd412c4550c8a8b062f5042e370"
   },
   "id": "whisper",
   "kind": "transcriber",

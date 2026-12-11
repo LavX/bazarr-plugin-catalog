@@ -18,15 +18,34 @@ PLUGIN_DIR = ROOT / "plugins" / "whisper"
 
 
 def _sdk_errors_available() -> bool:
-    return importlib.util.find_spec("bazarr_plugin_sdk.errors") is not None
+    try:
+        return importlib.util.find_spec("bazarr_plugin_sdk.errors") is not None
+    except ModuleNotFoundError:
+        return False
 
 
 def _ensure_transcriber_sdk() -> None:
     """Install a minimal transcriber.v1 shim when an older bazarr-plugin-sdk is installed."""
-    if importlib.util.find_spec("bazarr_plugin_sdk.transcriber.v1") is not None:
-        return
+    try:
+        if importlib.util.find_spec("bazarr_plugin_sdk.transcriber.v1") is not None:
+            return
+    except ModuleNotFoundError:
+        pass
     if "bazarr_plugin_sdk.transcriber.v1" in sys.modules:
         return
+    import bazarr_plugin_sdk.errors as sdk_errors
+
+    for name, value in (
+        ("CANCELLED", "cancelled"),
+        ("DEPENDENCY_UNAVAILABLE", "dependency_unavailable"),
+        ("INVALID_CONFIG", "invalid_config"),
+        ("PLUGIN_ERROR", "plugin_error"),
+        ("TEMPORARY_FAILURE", "temporary_failure"),
+        ("TIMEOUT", "timeout"),
+    ):
+        if not hasattr(sdk_errors, name):
+            setattr(sdk_errors, name, value)
+
     transcriber_pkg = types.ModuleType("bazarr_plugin_sdk.transcriber")
     transcriber_pkg.__path__ = []
     v1_mod = types.ModuleType("bazarr_plugin_sdk.transcriber.v1")

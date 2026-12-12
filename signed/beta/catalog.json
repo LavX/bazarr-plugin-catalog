@@ -1,8 +1,8 @@
 {
   "channel": "beta",
-  "expires": "2027-03-09T21:27:54Z",
+  "expires": "2027-03-12T15:11:41Z",
   "name": "Bazarr+ Plugin Catalog",
-  "not_before": "2026-12-09T21:27:54Z",
+  "not_before": "2026-12-12T15:11:41Z",
   "plugins": [
     {
       "manifest": {
@@ -91,17 +91,17 @@
             },
             {
               "hashes": [
-                "sha256:d909fcccc110f8c7faf814ca82a9a4d816bc5a6dbfea25d6591d6985b8ba59ad"
+                "sha256:6734dcf742ced6e8018e45d3f9f7728975b6b3e1085a24f3e2c056069d858bd1"
               ],
               "name": "httpx",
-              "version": "0.28.1"
+              "version": "0.29.0"
             },
             {
               "hashes": [
-                "sha256:ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c"
+                "sha256:31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4"
               ],
               "name": "idna",
-              "version": "3.20"
+              "version": "3.22"
             },
             {
               "hashes": [
@@ -119,44 +119,51 @@
             },
             {
               "hashes": [
-                "sha256:8306466ca560021269de8fec445cd081dd1959b811b0e57d2bcefbf2aa75a76f"
+                "sha256:b3a8fb082ae29c2bcf53289c6425235bf35608e7a87f8f2f53012457d8d91298"
               ],
               "name": "openrouter",
-              "version": "1.1.133"
+              "version": "1.3.273"
             },
             {
               "hashes": [
-                "sha256:e561593fccf61e8a20fc46dfc2dfe075b8be7d0188df33f221ad1f0139180f9d"
+                "sha256:653a2ad9f6d8858529c77c72717d0ea991d6c6837fe683246b2f4b2bbfc3fadc"
               ],
               "name": "pydantic",
-              "version": "2.12.5"
+              "version": "2.14.4"
             },
             {
               "hashes": [
-                "sha256:0177272f88ab8312479336e1d777f6b124537d47f2123f89cb37e0accea97f90",
-                "sha256:01a3d0ab748ee531f4ea6c3e48ad9dac84ddba4b0d82291f87248f2f9de8d740",
-                "sha256:070259a8818988b9a84a449a2a7337c7f430a22acc0859c6b110aa7212a6d9c0",
-                "sha256:0cbaad15cb0c90aa221d43c00e77bb33c93e8d36e0bf74760cd00e732d10a6a0",
-                "sha256:112e305c3314f40c93998e567879e887a3160bb8689ef3d2c04b6cc62c33ac34",
-                "sha256:1962293292865bca8e54702b08a4f26da73adc83dd1fcf26fbc875b35d81c815",
-                "sha256:1d1d9764366c73f996edd17abb6d9d7649a7eb690006ab6adbda117717099b14",
-                "sha256:22f0fb8c1c583a3b6f24df2470833b40207e907b90c928cc8d3594b76f874375",
-                "sha256:25e1c2af0fce638d5f1988b686f3b3ea8cd7de5f244ca147c777769e798a9cd1",
-                "sha256:3f37a19d7ebcdd20b96485056ba9e8b304e27d9904d233d7b1015db320e51f0a",
-                "sha256:406bf18d345822d6c21366031003612b9c77b3e29ffdb0f612367352aab7d586",
-                "sha256:79ec52ec461e99e13791ec6508c722742ad745571f234ea6255bed38c6480f11",
-                "sha256:8e7c86f27c585ef37c35e56a96363ab8de4e549a95512445b85c96d3e2f7c1bf",
-                "sha256:915c3d10f81bec3a74fbd4faebe8391013ba61e5a1a8d48c4455b923bdda7858",
-                "sha256:941103c9be18ac8daf7b7adca8228f8ed6bb7a1849020f643b3a14d15b1924d9",
-                "sha256:bfea2a5f0b4d8d43adf9d7b8bf019fb46fdd10a2e5cde477fbcb9d1fa08c68e1",
-                "sha256:c23e27686783f60290e36827f9c626e63154b82b116d7fe9adba1fda36da706c",
-                "sha256:e56ba91f47764cc14f1daacd723e3e82d1a89d783f0f5afe9c364b8bb491ccdb",
-                "sha256:e96cea19e34778f8d59fe40775a7a574d95816eb150850a85a7a4c8f4b94ac69",
-                "sha256:eceb81a8d74f9267ef4081e246ffd6d129da5d87e37a77c9bde550cb04870c1c",
-                "sha256:f41a7489d32336dbf2199c8c0a215390a751c5b014c2c1c5366e817202e9cdf7"
+                "sha256:00598ae680c6e4a17cda01910e49c0da8ce15610505e6c57cec3f15d83daef88",
+                "sha256:07a62d44515d674d750cfd86b7ce1dd93111be870f378d7c27b37aeb78d0cb4a",
+                "sha256:0d4edc3350e21e0ef773ef9395227ca072832f05e484cadcf4d8663b63a231c0",
+                "sha256:0d6e614776c8c99495dcfc6ce8f826277fb4388a5e5cbee23c199cbe39e6dcb3",
+                "sha256:20337f547d79911457cd4739bb6699213a53089f946af87633a48fad3f74f5e1",
+                "sha256:24d23de96195ff9637e5940a7fbde3bea6a355b26fb5f491737dd803aa5d5a93",
+                "sha256:27bc22dc8d50335bc62296261a7dc4c2572149910ba7c274ef0f945b5be0d570",
+                "sha256:3cf575867ecaf89aca440e5a4253d2facf1ca37bab30a4e8c205ec611228126a",
+                "sha256:470bbc2495367f60d3ca849a8039e4c164701d10637e7743f4427d92651bdb6d",
+                "sha256:4888829471cd8d85c096ef0e1f41a066c7d76e88309a4fbff4069f70d07673be",
+                "sha256:5027c263fbceb821cfb4b385d36d485e19efca1d9adcc4e5bec69c04ca3cdc83",
+                "sha256:568e928322f0b6b94671fc1a4dbc867627af74695b0c060ac6d4f25b6a7425d8",
+                "sha256:639a51931869c0594d8723b2f529c547db1aa33dc9571d001dc205d896170c08",
+                "sha256:887424ba7c2145e97f131bc2cc73383a8c464d7bcd56eb98bbd941afb6868b95",
+                "sha256:88b543705849d0c59343f97c38296dbf59eb7b3c9565bd4fe1ed638ba38da5ed",
+                "sha256:8bbe282e79dc71b24ba7be284eacf27c8ddff8f26911e2030a0dd123c6aed326",
+                "sha256:922455cc5baddb0f2c82b7ba649e57e89183442b32fe512670db6ebb9b66b251",
+                "sha256:9f2bf218dbc93363fe3e31cc53d36db8d6ff4122179406bec05f33bb79c0e2c1",
+                "sha256:a9bcf23628860d5a90cacdc188ee3b7d0547a38eb985214f03e7002a6ca0e558",
+                "sha256:b66f2434c895652ac21c030d5a3a92c7811f0f9b98af41bf35be899c2d34aa4c",
+                "sha256:b9348cfd798b8199d34da5258becf2fc8f5e4e7a3b51da30c34b81b996a07b34",
+                "sha256:baa107902f8e38011a5f79836d905eb6bfaac1d4b0bd09fc86509b711d0b09c8",
+                "sha256:c4c4313dc66f45822b3d7f39aa74e59e7987cf7572b3309005b26d956a0098a9",
+                "sha256:cbfde3ad127786f1dea1a6cd89a5eb824a16203f24743ad2b4e07506f43bc844",
+                "sha256:d34c0d4dd4a318f2be788a60a972c3a1ed5da0155a7c06d6dd810dc5d60ad704",
+                "sha256:e5d5d77a9446f44688a5ef420d92c9facac0865ef5565215db54be184ab7906f",
+                "sha256:e8fe516a4b3b06e4ff83b9adee4a786d28a617e5fb5fe90bda49fb6f52a5ac19",
+                "sha256:e93587aaa5660536b9188686e8fe0544b577ec57d896d424b5b2118b151a6845"
               ],
               "name": "pydantic-core",
-              "version": "2.41.5"
+              "version": "2.50.5"
             },
             {
               "hashes": [
@@ -211,9 +218,9 @@
           "windows-x86_64"
         ],
         "python_tags": [
-          "cp312",
           "cp313",
-          "cp314"
+          "cp314",
+          "cp315"
         ],
         "runtime": {
           "artifact": "python",
@@ -1506,9 +1513,11 @@
                 "sha256:1c50fe28bbc2ced33386f298650d91218076c05420e6cbd790b913adc41659e7",
                 "sha256:34276fd796040bf0993ab33a369aa572e6979c7aab225a88893667ad8eac8f7a",
                 "sha256:3d31298449090ab8d47b7b1b2a555ff73cac7ed438a08b7ac160980c7ebed649",
+                "sha256:3df041de8887954562c9b261cba85ca0e9ded74048daf125f45edcfaa4832229",
                 "sha256:7218e8f32b0956cfcd048fd42d9d5779809745ca1d86113ca56f66e7ae1549c4",
                 "sha256:849df64e889b2e17230d58410a03dba311a65b163508fd33679b2b737d4b7858",
                 "sha256:8d86d6fc60743dc916eb79e2eb1ec4818e21e427731543af40a3021851174a13",
+                "sha256:9409a8bf35cf78353942504b24a57de3d75b708997a1e4bd8db71ac8633ce364",
                 "sha256:b6b751274acb69d77b3323d6b7dbaa3c7fdfc1eb829b7eb61d262f32e1af9685",
                 "sha256:b91363207bd9dc966a691e959bb47f64b30f7ac4b072be9968b366982f7db77c",
                 "sha256:d19fbd981a488e22cd04883659ca6b08f50b5974f9fd7c95655ef6a043e5893f"
@@ -1604,10 +1613,440 @@
         },
         "version": "0.1.1"
       }
+    },
+    {
+      "manifest": {
+        "bundle_sha256": "146fae7b628f161e034c2eb0b1f7f4cc240b084664e112797cfaf21f44bb1da6",
+        "dependencies": {
+          "requirements": [
+            {
+              "hashes": [
+                "sha256:7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f"
+              ],
+              "name": "certifi",
+              "version": "2026.11.20"
+            },
+            {
+              "hashes": [
+                "sha256:26c6ad87bb79628954b52f8f7b9e18ab5cd9667546712ded9689fb7677e630d6",
+                "sha256:390ef7c7e018c0abb8c0ec2d28ee137567ff50c3706facf6d115cac832ac993b",
+                "sha256:61e32fdbf56f4cd25a1efa451c8b5fe886fc5e00143ccaacafdf21f301fad059",
+                "sha256:656b9744bac4493561d28b56d7d646afd7a8471254ef7004d849aa8368020037",
+                "sha256:70f65dd0c2ed79ea2d9776096e9c7d25e398c2c03eb31877753598d201d91784",
+                "sha256:96e268b0cbda016ac519513294fcd17032264085b600abaac58b93049477e132",
+                "sha256:d4e7ecaa25f0dae672ac783c2e5aa9054a62e011749d64ff47b887af360a3e82",
+                "sha256:e5e4785d8a0adeadfbdf75f4efc357911842674651cbafd7e97f69b11ec3cbc6",
+                "sha256:ee9de080e8d6221bbe4ba2667367b1cee0f47a53f60ffc5e431b698cd2f2b214",
+                "sha256:ef8b925f2b331a1f17d6fb32625e09fd571cf41844f578379f934dab0067cf0d",
+                "sha256:fd0341b9dea133d187d7c5a2cd7e21ae6449a7b68ea8c2454f9cf77def11ec1b"
+              ],
+              "name": "charset-normalizer",
+              "version": "3.5.3"
+            },
+            {
+              "hashes": [
+                "sha256:31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4"
+              ],
+              "name": "idna",
+              "version": "3.22"
+            },
+            {
+              "hashes": [
+                "sha256:704d819265e5d1064d932968e9ee85fff2103ccc78c05b878c06943ba27b8507",
+                "sha256:824025655df929268bfe6b47ed91a00d14209a6f760847cf150be446829e1ce4",
+                "sha256:9c3e1ac3cd5d3329f4d38709ff4c21f0621bbe8779c094d6de8ec8347246fcdc",
+                "sha256:a0750f2156d53446caca85663d0b65d67214e1664b9050454a731ea1418d176a",
+                "sha256:a207eb88a18e30add597c366c1db7e79f48fc94084b8e7dbd0eefb95a645db12",
+                "sha256:ae2b8285d0b4eed24739c3ca9ec0fa424a0247489c01e1d5fe2815a599e11d33",
+                "sha256:c48960d420e90cf305cb1fde0d4e6082cc90512cda87a9acf0b6e04e91cf4abe",
+                "sha256:cc6eb7502facce90349b4097a26821af224aaa0ab36e78304711cdb544352882"
+              ],
+              "name": "numpy",
+              "version": "2.5.5"
+            },
+            {
+              "hashes": [
+                "sha256:07e98f10d92bf06a67da3ed7c0ddaf972b44d2325294e42e63bf7ac56eb98207"
+              ],
+              "name": "platformdirs",
+              "version": "4.14.10"
+            },
+            {
+              "hashes": [
+                "sha256:28e0499f88354abbc2c5e60e4e645fe417c43349435f23166b4c115f6f295de1",
+                "sha256:2f28d7543173082c9d953314ce752588d87a1a2f59a7da440422530480cb4b6a",
+                "sha256:3078c551ae2ee638292333eaa982481c1118306971e4bbe376a24fedf759acf1",
+                "sha256:39813f1cd3b310c32bc98930f0547c8b2d63d17c8dabd21ec19c4ab23d2c7059",
+                "sha256:3ea09913a894f7aef62674de7ec0083f50f6977f92817867e969a12ae546f28a",
+                "sha256:75ec2888b5bc2a2adde1d452085e136ee0f77ca7e8f5020fd9bd1455f236c07f",
+                "sha256:973eafb3c27f4bc67f5e13f92491f91cee4ae0dd2d50c1b19c610f34c9ded9d8",
+                "sha256:fb9d0ba10ddb7414ec0ce6f8c56d8cb3c0b156e6e68e771418a363af6891b321"
+              ],
+              "name": "pywhispercpp",
+              "version": "1.5.1"
+            },
+            {
+              "hashes": [
+                "sha256:2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0"
+              ],
+              "name": "requests",
+              "version": "2.34.2"
+            },
+            {
+              "hashes": [
+                "sha256:2995513aec4686ff2f47b50550a08455120543bf7093abdf69c0dc2aa13da901",
+                "sha256:2db83d51ffa329c96d5d8bfafcb75b8a09ad6867dc106f33c43198b2a9460d0b",
+                "sha256:3a9d8d0beb9a38f93e785928a5a94564fc368cc20be41696e0bc556b730cda53",
+                "sha256:4b624339ed3d98a72b76625d4dfde0743b191812e581227bbafb3301e6afad2a",
+                "sha256:7b36dccf08068325026bd5424213c531620a2439b0e3486d8846e21a024d7210",
+                "sha256:8ec2a24f41c9a7d2f0d46ceb063d2d79e001bd395b1268f748b47f3bafa1589a",
+                "sha256:95bdde099e4dceb73d8579ee4a3840d0493522434345b80408f12cd1e2137079",
+                "sha256:e6d37cbc0c68f944e22dd920b26dcabf7a83c395ed05d99165c06ab8c1fc83e8"
+              ],
+              "name": "sherpa-onnx",
+              "version": "2.0.4"
+            },
+            {
+              "hashes": [
+                "sha256:085a997fd0d12f1b0dcc98c72dfeed8127be31d88399fb28122c524cb4585698",
+                "sha256:a3660eb06de68740740877fc9362ef871f2ea37f9bc4b9daf1b6309f5ede54a0"
+              ],
+              "name": "sherpa-onnx-core",
+              "version": "2.0.4"
+            },
+            {
+              "hashes": [
+                "sha256:c293e525e6fef9c20e8728fd4612df02a0aa31bb5fe91ecd93e123b1b7bffa73"
+              ],
+              "name": "tqdm",
+              "version": "4.70.1"
+            },
+            {
+              "hashes": [
+                "sha256:0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3"
+              ],
+              "name": "urllib3",
+              "version": "2.8.0"
+            }
+          ]
+        },
+        "description": "Runs local speech-to-text inside Bazarr+ with Whisper (whisper.cpp, 99 languages) or NVIDIA Parakeet TDT v3 (sherpa-onnx, 25 European languages), or connects to external GPU Whisper ASR / OpenAI-compatible servers.",
+        "endpoints": [
+          "https://cas-bridge.xethub.hf.co:443",
+          "https://github.com:443",
+          "https://huggingface.co:443",
+          "https://release-assets.githubusercontent.com:443"
+        ],
+        "entry_class": "WhisperPlugin",
+        "entry_module": "whisper",
+        "files": {
+          "whisper.py": "467b049e09f1ee7ec04b51d3e7b85f222a23bfd412c4550c8a8b062f5042e370"
+        },
+        "id": "whisper",
+        "kind": "transcriber",
+        "kind_api": "bazarr.transcriber.v1",
+        "min_host_version": "2.8.1",
+        "name": "WhisperAI",
+        "permissions": [
+          "binaries",
+          "data_dir",
+          "media_read",
+          "network"
+        ],
+        "platforms": [
+          "linux-aarch64",
+          "linux-x86_64"
+        ],
+        "provides": [
+          "whisper.transcriber.v1"
+        ],
+        "python_tags": [
+          "cp313",
+          "cp314",
+          "cp315"
+        ],
+        "requires": [],
+        "runtime": {
+          "artifact": "python",
+          "process": "worker"
+        },
+        "schema_version": 2,
+        "settings": {
+          "fields": [
+            {
+              "choices": [
+                {
+                  "label": "Built-in Local Whisper (whisper.cpp, 99 languages)",
+                  "value": "local"
+                },
+                {
+                  "label": "Built-in Parakeet TDT v3 (sherpa-onnx, Fastest CPU, 25 European languages)",
+                  "value": "local_parakeet"
+                },
+                {
+                  "label": "External Whisper ASR Webservice / Subgen (GPU / Remote)",
+                  "value": "whisper_asr"
+                },
+                {
+                  "label": "External OpenAI-Compatible Audio API (Speaches / vLLM / Groq / OpenAI)",
+                  "value": "openai_compatible"
+                }
+              ],
+              "default": "local",
+              "description": "Run Whisper or Parakeet TDT v3 directly inside Bazarr+, or connect to an external GPU server.",
+              "key": "api_mode",
+              "label": "Engine Mode",
+              "type": "choice"
+            },
+            {
+              "default": "",
+              "description": "Preferred managed GPU service plugin ID when using Managed GPU Container mode.",
+              "key": "gpu_service_id",
+              "label": "Managed GPU Service",
+              "type": "text"
+            },
+            {
+              "default": "large-v3-turbo-q5_0",
+              "description": "Speech-to-text model to use for transcription.",
+              "key": "model",
+              "label": "Model",
+              "type": "options"
+            },
+            {
+              "default": "",
+              "description": "Optional direct path to a local GGML .bin model file (overrides the dropdown model in local mode).",
+              "key": "custom_model_path",
+              "label": "Custom Local GGML Model Path",
+              "type": "text"
+            },
+            {
+              "default": 0,
+              "description": "CPU threads for local Whisper (0 = automatic).",
+              "key": "threads",
+              "label": "CPU Threads",
+              "max": 64,
+              "min": 0,
+              "type": "integer"
+            },
+            {
+              "default": 5,
+              "description": "Beam search size for local Whisper decoding.",
+              "key": "beam_size",
+              "label": "Beam Size",
+              "max": 10,
+              "min": 1,
+              "type": "integer"
+            },
+            {
+              "default": "",
+              "description": "Base URL of an external Whisper server (only used in external modes).",
+              "destination": true,
+              "key": "endpoint",
+              "label": "Endpoint URL",
+              "type": "text"
+            },
+            {
+              "description": "Optional Bearer token for authenticated external Whisper endpoints.",
+              "key": "api_key",
+              "label": "API Key",
+              "secret": true,
+              "type": "secret"
+            },
+            {
+              "choices": [
+                {
+                  "label": "FLAC (lossless, compact)",
+                  "value": "flac"
+                },
+                {
+                  "label": "WAV (uncompressed PCM)",
+                  "value": "wav"
+                },
+                {
+                  "label": "MP3 (64 kbps mono)",
+                  "value": "mp3"
+                },
+                {
+                  "label": "OGG Opus (48 kbps mono)",
+                  "value": "ogg"
+                }
+              ],
+              "default": "flac",
+              "description": "Audio encoding sent to external OpenAI-compatible audio endpoints.",
+              "key": "audio_format",
+              "label": "Audio Format",
+              "type": "choice"
+            },
+            {
+              "default": true,
+              "description": "Enable Silero Voice Activity Detection (locally via whisper.cpp / sherpa-onnx or on external Whisper ASR servers) to skip silence and music.",
+              "key": "vad_filter",
+              "label": "VAD Filter",
+              "type": "toggle"
+            },
+            {
+              "default": false,
+              "description": "Request word-level / token-level timestamps.",
+              "key": "word_timestamps",
+              "label": "Word Timestamps",
+              "type": "toggle"
+            },
+            {
+              "default": 0,
+              "description": "Sampling temperature between 0.0 (most deterministic) and 1.0.",
+              "key": "temperature",
+              "label": "Temperature",
+              "max": 1,
+              "min": 0,
+              "type": "number"
+            },
+            {
+              "default": "",
+              "description": "Optional prompt to guide terminology, character names, or punctuation.",
+              "key": "initial_prompt",
+              "label": "Initial Prompt",
+              "type": "text"
+            },
+            {
+              "default": "ffmpeg",
+              "description": "Path to the ffmpeg executable used to extract audio tracks.",
+              "key": "ffmpeg_path",
+              "label": "ffmpeg Path",
+              "required": true,
+              "type": "text"
+            },
+            {
+              "default": 30,
+              "description": "Timeout in seconds for connection checks and language detection.",
+              "key": "response_timeout_seconds",
+              "label": "Response Timeout (seconds)",
+              "max": 3600,
+              "min": 1,
+              "type": "integer"
+            },
+            {
+              "default": 3600,
+              "description": "Timeout in seconds for full audio extraction and transcription.",
+              "key": "transcription_timeout_seconds",
+              "label": "Transcription Timeout (seconds)",
+              "max": 86400,
+              "min": 1,
+              "type": "integer"
+            },
+            {
+              "default": false,
+              "description": "Pass the source video path as video_file to external Whisper ASR / Subgen servers.",
+              "key": "pass_video_name",
+              "label": "Pass Video Filename",
+              "type": "toggle"
+            }
+          ]
+        },
+        "settings_version": 1,
+        "source": {
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "plugins/whisper",
+          "ref": "main",
+          "repo": "LavX/bazarr-plugin-catalog",
+          "type": "github"
+        },
+        "version": "2.2.0"
+      }
+    },
+    {
+      "manifest": {
+        "bundle_sha256": "e7721b32fb82a641dbe1a163dbe6f9ce487d307bad2446d8ccaea55c25c1a05a",
+        "dependencies": {
+          "requirements": []
+        },
+        "description": "Runs Faster-Whisper (Large-v3-Turbo and Large-v3) with Silero VAD on NVIDIA GPUs (CUDA) inside an isolated managed container (~8.6 GB image; models auto-download into persistent cache).",
+        "endpoints": [],
+        "files": {
+          "README.md": "719b26427bfd7d069bbf4ed054dbaa382e07fcaa826442c843443ef090934294"
+        },
+        "id": "whisper_gpu_cuda",
+        "kind": "service",
+        "kind_api": "bazarr.service.v1",
+        "min_host_version": "2.8.1",
+        "name": "Whisper GPU (NVIDIA CUDA)",
+        "permissions": [
+          "docker",
+          "network"
+        ],
+        "platforms": [
+          "linux-x86_64",
+          "linux-aarch64"
+        ],
+        "provides": [
+          "whisper_gpu.v1",
+          "whisper_gpu_cuda.v1"
+        ],
+        "requires": [],
+        "runtime": {
+          "artifact": "oci",
+          "image": "ghcr.io/speaches-ai/speaches",
+          "index_digest": "sha256:6ec12ebf890a17e0d4b242a8ba9e0eb1fb836e60e8a3c857aea9838d541579ac",
+          "process": "daemon"
+        },
+        "schema_version": 2,
+        "source": {
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "plugins/whisper_gpu_cuda",
+          "ref": "main",
+          "repo": "LavX/bazarr-plugin-catalog",
+          "type": "github"
+        },
+        "version": "0.8.3"
+      }
+    },
+    {
+      "manifest": {
+        "bundle_sha256": "db19e43a1d5c0d90cb6813337e93a1b119f7c253b075ddcc0b0d12de142661f2",
+        "dependencies": {
+          "requirements": []
+        },
+        "description": "Runs transcribe.cpp Vulkan GGUF models (Whisper Large-v3-Turbo and Parakeet TDT v3) with built-in Silero VAD on AMD and Intel GPUs (/dev/dri) inside an isolated managed container (~14.5 GB image; models auto-download into persistent cache).",
+        "endpoints": [],
+        "files": {
+          "README.md": "519bec85cd35bc28765233ddda1e14d0ca688c255cd06b1007da10edb0f0b9e2"
+        },
+        "id": "whisper_gpu_vulkan",
+        "kind": "service",
+        "kind_api": "bazarr.service.v1",
+        "min_host_version": "2.8.1",
+        "name": "Whisper GPU (AMD / Intel Vulkan)",
+        "permissions": [
+          "docker",
+          "network"
+        ],
+        "platforms": [
+          "linux-x86_64"
+        ],
+        "provides": [
+          "whisper_gpu.v1",
+          "whisper_gpu_vulkan.v1"
+        ],
+        "requires": [],
+        "runtime": {
+          "artifact": "oci",
+          "image": "ghcr.io/godsquantum/speaches-reloaded",
+          "index_digest": "sha256:9f4bacbd09bb88a9106c13a799cf0b1d2e097442d9912bde1f74570bbe0bb2ae",
+          "process": "daemon"
+        },
+        "schema_version": 2,
+        "source": {
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "plugins/whisper_gpu_vulkan",
+          "ref": "main",
+          "repo": "LavX/bazarr-plugin-catalog",
+          "type": "github"
+        },
+        "version": "0.9.0"
+      }
     }
   ],
   "providers": [],
   "schema_version": 2,
-  "signed_version": 1796851674,
-  "source_commit": "652e19fc1056d27809b9157506ccc6fe520b704c"
+  "signed_version": 1797088301,
+  "source_commit": "86eefaf5c44b806e4f4653e1061f81a780e5025c"
 }

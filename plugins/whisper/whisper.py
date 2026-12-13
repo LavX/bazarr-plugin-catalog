@@ -1486,6 +1486,35 @@ class WhisperHttpClient:
                 exc.headers.get("Content-Type", "") if exc.headers else "",
             )
 
+    def post_empty(
+        self, url: str, *, timeout: int, ctx: Any = None
+    ) -> tuple[int, bytes, str]:
+        request = urllib.request.Request(
+            url, data=b"", headers=self._headers(), method="POST"
+        )
+        try:
+            return self._open_request(request, timeout=timeout, ctx=ctx)
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            try:
+                raw = exc.read().decode("utf-8", errors="replace").strip()
+                if raw:
+                    detail = raw[:400]
+            except Exception:
+                detail = ""
+            raise PluginError(
+                DEPENDENCY_UNAVAILABLE if exc.code >= 500 or exc.code == 404 else INTERNAL,
+                f"Whisper server returned HTTP {exc.code}"
+                + (f": {detail}" if detail else "."),
+            ) from exc
+        except PluginError:
+            raise
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise PluginError(
+                DEPENDENCY_UNAVAILABLE,
+                _friendly_connection_error(self.base_url, exc),
+            ) from exc
+
     def post_multipart(
         self,
         url: str,
@@ -3301,13 +3330,50 @@ class WhisperPlugin(TranscriberPlugin):
                 fields["prompt"] = cfg["initial_prompt"]
             if cfg["temperature"] is not None:
                 fields["temperature"] = str(cfg["temperature"])
-            body, _ = self._client(cfg, secrets).post_multipart(
-                f"{v1}{route}",
-                fields=fields,
-                files={"file": (filename, audio, mime_type)},
-                timeout=cfg["transcription_timeout_seconds"],
-                ctx=ctx,
-            )
+            client = self._client(cfg, secrets)
+            try:
+                body, _ = client.post_multipart(
+                    f"{v1}{route}",
+                    fields=fields,
+                    files={"file": (filename, audio, mime_type)},
+                    timeout=cfg["transcription_timeout_seconds"],
+                    ctx=ctx,
+                )
+            except PluginError as exc:
+                msg_lower = str(exc).lower()
+                if (
+                    is_managed_gpu
+                    and "http 404" in msg_lower
+                    and (
+                        "not installed locally" in msg_lower
+                        or "post /v1/models" in msg_lower
+                    )
+                ):
+                    _check_cancelled(ctx)
+                    _report_progress(
+                        ctx, 3, 4, f"Downloading GPU model ({selected_model})..."
+                    )
+                    install_url = (
+                        f"{v1}/models/{urllib.parse.quote(selected_model, safe='/')}"
+                    )
+                    client.post_empty(
+                        install_url,
+                        timeout=cfg["transcription_timeout_seconds"],
+                        ctx=ctx,
+                    )
+                    _check_cancelled(ctx)
+                    _report_progress(
+                        ctx, 3, 4, f"Transcribing on GPU ({selected_model})"
+                    )
+                    body, _ = client.post_multipart(
+                        f"{v1}{route}",
+                        fields=fields,
+                        files={"file": (filename, audio, mime_type)},
+                        timeout=cfg["transcription_timeout_seconds"],
+                        ctx=ctx,
+                    )
+                else:
+                    raise
             if is_groq:
                 body = _verbose_json_to_srt(body)
             _validate_srt_response(body)

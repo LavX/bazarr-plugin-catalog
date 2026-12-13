@@ -108,6 +108,14 @@ class _FakeHttpClient:
                         return answer
                 return (404, b"", "text/plain")
 
+            def post_empty(self, url, *, timeout=30, ctx=None):
+                del ctx
+                outer.calls.append(("POST_EMPTY", url, timeout, api_key))
+                for prefix, answer in outer.responses.items():
+                    if url.endswith(prefix) or url == prefix:
+                        return answer
+                return (200, b"{}", "application/json")
+
             def post_multipart(
                 self, url, *, query=None, fields=None, files=None, timeout=30, ctx=None
             ):
@@ -1499,6 +1507,65 @@ class WhisperPluginBehaviorTests(unittest.TestCase):
                     ctx=None,
                 )
             self.assertEqual(srt_err.exception.code, self.mod.DEPENDENCY_UNAVAILABLE)
+
+    def test_managed_gpu_auto_downloads_missing_model_on_404_and_retries(self):
+        import tempfile
+
+        state = {"attempts": 0}
+        calls = []
+
+        class _RetryClient:
+            def post_empty(self, url, *, timeout=30, ctx=None):
+                del timeout, ctx
+                calls.append(("POST_EMPTY", url))
+                return (200, b"{}", "application/json")
+
+            def post_multipart(
+                self, url, *, query=None, fields=None, files=None, timeout=30, ctx=None
+            ):
+                del query, fields, files, timeout, ctx
+                state["attempts"] += 1
+                calls.append(("POST", url))
+                if state["attempts"] == 1:
+                    raise self.mod_err(
+                        self.mod_internal,
+                        "Whisper server returned HTTP 404: Model not installed locally. Run POST /v1/models/...",
+                    )
+                return (b"1\n00:00:00,000 --> 00:00:01,500\nReady\n", "text/plain")
+
+        _RetryClient.mod_err = self.mod.PluginError
+        _RetryClient.mod_internal = self.mod.INTERNAL
+        plugin = self.mod.WhisperPlugin(
+            http_client_factory=lambda _base, _key=None: _RetryClient(),
+            audio_runner=lambda *a, **kw: b"audio-bytes",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            video = Path(tmp) / "clip.mkv"
+            video.write_bytes(b"fake")
+            res = plugin.transcribe(
+                {
+                    "video_path": str(video),
+                    "language": "eng",
+                    "audio_languages": ["eng"],
+                    "config": {
+                        "api_mode": "managed_gpu",
+                        "gpu_service_id": "whisper_gpu_cuda",
+                        "endpoint": "http://127.0.0.1:41234/tok",
+                        "model": "Systran/faster-whisper-large-v3",
+                    },
+                    "secrets": {},
+                },
+                ctx=None,
+            )
+            self.assertFalse(res["empty"])
+            self.assertEqual(state["attempts"], 2)
+            self.assertEqual(
+                calls[1],
+                (
+                    "POST_EMPTY",
+                    "http://127.0.0.1:41234/tok/v1/models/Systran/faster-whisper-large-v3",
+                ),
+            )
 
     def test_http_client_cancels_stalled_response_body_promptly(self):
         import socket

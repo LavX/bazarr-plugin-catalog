@@ -1536,7 +1536,7 @@ class WhisperPluginBehaviorTests(unittest.TestCase):
         _RetryClient.mod_err = self.mod.PluginError
         _RetryClient.mod_internal = self.mod.INTERNAL
         plugin = self.mod.WhisperPlugin(
-            http_client_factory=lambda _base, _key=None: _RetryClient(),
+            http_client_factory=lambda _base, api_key=None: _RetryClient(),
             audio_runner=lambda *a, **kw: b"audio-bytes",
         )
         with tempfile.TemporaryDirectory() as tmp:

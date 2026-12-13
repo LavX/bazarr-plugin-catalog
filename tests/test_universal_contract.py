@@ -454,6 +454,25 @@ class SettingsPageTests(unittest.TestCase):
                 with self.assertRaisesRegex(cli.CatalogError, pattern):
                     cli.validate_plugin_envelope(WHERE, item)
 
+    def test_action_inputs_cannot_override_settings_fields(self):
+        for name in ("ffmpeg", "server", "config"):
+            for where in ("params", "inputs"):
+                with self.subTest(name=name, where=where):
+                    item = synthetic_transcriber()
+                    action = item["settings_page"]["actions"][0]
+                    if where == "params":
+                        action["params"] = {name: "/bin/sh"}
+                    else:
+                        action["inputs"] = [{"key": name, "label": "Value"}]
+                    with self.assertRaisesRegex(cli.CatalogError, "would override a settings field"):
+                        cli.validate_plugin_envelope(WHERE, item)
+        item = synthetic_transcriber()
+        item["settings_page"]["actions"][0]["inputs"] = [
+            {"key": "model", "label": "URL"},
+            {"key": "alias", "label": "A"},
+        ]
+        cli.validate_plugin_envelope(WHERE, item)
+
     def test_local_assets_need_the_data_dir_permission(self):
         item = synthetic_transcriber()
         item["permissions"].remove("data_dir")

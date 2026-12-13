@@ -576,6 +576,22 @@ class WhisperPluginBehaviorTests(unittest.TestCase):
         self.assertIn("gpt-4o-mini", values)
         self.assertIn("whisper-1", values)
         self.assertEqual(fake.api_keys[-1], "sk-test")
+        recommended = [m["value"] for m in models if m.get("recommended")]
+        self.assertEqual(recommended, ["whisper-1"])
+
+    def test_options_flag_one_recommended_model_per_remote_mode(self):
+        plugin = self.mod.WhisperPlugin(http_client_factory=_FakeHttpClient({}).factory)
+
+        def recommended(config):
+            return [m["value"] for m in plugin.options("model", config, {}) if m.get("recommended")]
+
+        self.assertEqual(recommended({"api_mode": "managed_gpu", "gpu_service_id": ""}), [self.mod.DEFAULT_GPU_CUDA_MODEL])
+        self.assertEqual(
+            recommended({"api_mode": "managed_gpu", "gpu_service_id": "whisper_gpu_vulkan"}),
+            [self.mod.DEFAULT_GPU_VULKAN_MODEL],
+        )
+        self.assertEqual(recommended({"api_mode": "openai_compatible"}), ["whisper-1"])
+        self.assertEqual(recommended({"api_mode": "whisper_asr"}), [])
 
     def test_connection_test_whisper_asr_reads_openapi_capabilities(self):
         openapi = {

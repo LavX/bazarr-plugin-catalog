@@ -645,6 +645,17 @@ KIND_API_METHODS = {
     }),
     "bazarr.translator.v1": frozenset({"describe", "validate", "migrate", "options", "test", "translate"}),
 }
+# The wire parameters of the methods an action can call, per kind API. An action input or param may only reuse a
+# settings field name when it is one of these: anything else is merged into the config the worker receives and
+# could override a field that the host has granted, origin-bound or validated.
+KIND_API_METHOD_PARAMS = {
+    "bazarr.transcriber.v1": {
+        "options": frozenset({"field"}),
+        "download_model": frozenset({"model"}),
+        "delete_model": frozenset({"model"}),
+    },
+    "bazarr.translator.v1": {"options": frozenset({"field"})},
+}
 
 
 def _spec_int(where, spec, key):
@@ -811,8 +822,8 @@ def _page_template(where, value, label):
 
 
 def _page_regex(where, value, label):
-    if not isinstance(value, str) or not value or len(value) > 512:
-        raise CatalogError(f"{where} settings_page {label} must be a regular expression of at most 512 characters")
+    if not isinstance(value, str) or not value or len(value) > 256:
+        raise CatalogError(f"{where} settings_page {label} must be a regular expression of at most 256 characters")
     try:
         re.compile(value)
     except re.error as exc:
@@ -949,7 +960,7 @@ def _page_visible_when(where, condition, fields, label):
             raise CatalogError(f"{where} settings_page {label} visible_when.{key} must compare a toggle with true or false")
 
 
-def _page_action(where, action, fields, section_ids, kind_methods):
+def _page_action(where, action, fields, section_ids, kind_methods, kind_api):
     if not isinstance(action, dict):
         raise CatalogError(f"{where} settings_page actions entries must be objects")
     _page_unknown(where, action, SETTINGS_PAGE_ACTION_KEYS, f"action {action.get('id')}")
@@ -1000,6 +1011,13 @@ def _page_action(where, action, fields, section_ids, kind_methods):
                 raise CatalogError(f"{where} settings_page action {action_id} input {name} required must be true or false")
             if "pattern" in entry:
                 _page_regex(where, entry["pattern"], f"action {action_id} input {name} pattern")
+    method_params = KIND_API_METHOD_PARAMS.get(kind_api, {}).get(op, frozenset())
+    names = list(action.get("params") or {}) + [entry["key"] for entry in action.get("inputs") or []]
+    for name in names:
+        if name == "config" or (name in fields and name not in method_params):
+            raise CatalogError(
+                f"{where} settings_page action {action_id} input or param {name!r} would override a settings field"
+            )
     if "result_field" in action and action["result_field"] not in fields:
         raise CatalogError(f"{where} settings_page action {action_id} result_field must name a declared field")
     return action_id
@@ -1169,7 +1187,7 @@ def validate_settings_page(where, manifest):
     if not isinstance(raw_actions, list) or len(raw_actions) > SETTINGS_PAGE_MAX_ACTIONS:
         raise CatalogError(f"{where} settings_page actions must list at most {SETTINGS_PAGE_MAX_ACTIONS} actions")
     for action in raw_actions:
-        action_id = _page_action(where, action, fields, section_ids, kind_methods)
+        action_id = _page_action(where, action, fields, section_ids, kind_methods, manifest.get("kind_api"))
         if action_id in actions:
             raise CatalogError(f"{where} settings_page action {action_id} is declared twice")
         actions[action_id] = action

@@ -60,10 +60,10 @@
       },
       {
         "hashes": [
-          "sha256:443bf89e75fe32e1fa869b6b0163a7a989d41ab982749452ce75564a29892ebf"
+          "sha256:8926327225756b6852bd915c121fc5c5dbf9bc7668049c4f2234ac2feb4fde8a"
         ],
         "name": "lavx-ai-subtitle-translator",
-        "version": "2.4.0rc1"
+        "version": "2.4.0"
       },
       {
         "hashes": [
@@ -1387,5 +1387,5 @@
     "repo": "LavX/bazarr-plugin-catalog",
     "type": "github"
   },
-  "version": "2.4.0-rc.1"
+  "version": "2.4.0"
 }

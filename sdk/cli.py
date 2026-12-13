@@ -73,6 +73,7 @@ BUNDLED_ARCHIVE_PACKAGES = frozenset({"py7zz", "py7zr", "rarfile"})
 SCHEMA_2_ONLY_FIELDS = frozenset({
     "id", "kind", "kind_api", "min_host_version", "platforms", "runtime", "settings",
     "settings_version", "requires", "provides", "extends", "permissions", "endpoints", "login",
+    "settings_page", "service_spec",
 })
 
 
@@ -556,6 +557,652 @@ def _validate_plugin_login(where, manifest, permissions):
         raise CatalogError(f"{where} login needs the interactive_login permission")
 
 
+# --------------------------------------------------------------------------- Universal Plugin Contract v1
+# service_spec: the declarative container description of an (oci, daemon) service plugin. The host derives
+# every Docker setting (GPU requests, devices, group ids, health check, reverse-proxy routes) from these
+# allowlisted values, so a manifest never names a device, a Docker flag or a command. The rules mirror the
+# host's bazarr/provider_hub/service_spec.py; the host re-validates on install.
+SERVICE_SPEC_KEYS = frozenset({
+    "port", "health_path", "gpu_profile", "route_profile", "env", "cache_volume", "read_only_rootfs", "tmpfs",
+    "memory_mb", "cpus", "pids_limit", "shm_mb", "startup_timeout_seconds", "pull_deadline_seconds",
+    "pull_idle_timeout_seconds", "health_start_period_seconds", "idle_timeout_seconds", "gpu_help",
+})
+SERVICE_SPEC_REQUIRED_KEYS = frozenset({"port", "health_path", "gpu_profile", "route_profile"})
+SERVICE_GPU_PROFILES = frozenset({"none", "cuda", "vulkan"})
+SERVICE_ROUTE_PROFILES = frozenset({"flaresolverr", "ai_harness", "openai_audio"})
+# (minimum, maximum) of each integer limit.
+SERVICE_SPEC_INT_RANGES = {
+    "port": (1024, 65535),
+    "memory_mb": (128, 16384),
+    "pids_limit": (32, 4096),
+    "shm_mb": (64, 1024),
+    "startup_timeout_seconds": (5, 3600),
+    "pull_deadline_seconds": (60, 3600),
+    "pull_idle_timeout_seconds": (30, 600),
+    "health_start_period_seconds": (5, 120),
+    "idle_timeout_seconds": (30, 86400),
+}
+SERVICE_SPEC_CPUS_RANGE = (0.25, 16.0)
+SERVICE_ENV_MAX_ENTRIES = 32
+SERVICE_ENV_MAX_VALUE = 512
+_SERVICE_ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
+SERVICE_ENV_DENIED_KEYS = frozenset({
+    "PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "PYTHONPATH", "PYTHONHOME", "DOCKER_HOST", "HTTP_PROXY",
+    "HTTPS_PROXY", "NO_PROXY", "HOME", "TMPDIR",
+})
+SERVICE_ENV_DENIED_PREFIXES = ("NVIDIA_", "AMD_", "DOCKER_", "BAZARR_", "LD_")
+SERVICE_CACHE_ROOTS = ("/cache", "/data", "/models", "/root/.cache", "/tmp/cache", "/var/cache", "/home")
+SERVICE_TMPFS_ROOTS = ("/tmp", "/run", "/var/tmp", "/var/run", "/var/cache")
+SERVICE_TMPFS_MAX_ENTRIES = 4
+SERVICE_TMPFS_MAX_MB = 2048
+_SERVICE_TMPFS_SIZE_RE = re.compile(r"^[1-9][0-9]{0,3}[mM]$")
+SERVICE_HEALTH_PATH_MAX = 128
+SERVICE_GPU_HELP_MAX = 512
+
+# settings_page: the declarative settings form, actions and local asset rules of a plugin. The rules mirror the
+# host's bazarr/provider_hub/settings_schema.py; the host re-validates on install.
+SETTINGS_PAGE_KEYS = frozenset({
+    "slug", "title", "description", "test_action", "service_capability", "service_field", "service_mode_field",
+    "service_mode_value", "origin_field", "sections", "actions", "local_assets",
+})
+SETTINGS_PAGE_SECTION_KEYS = frozenset({"id", "title", "description", "visible_when", "fields"})
+SETTINGS_PAGE_FIELD_KEYS = frozenset({
+    "key", "type", "label", "description", "default", "required", "options", "min", "max", "step", "placeholder",
+    "visible_when", "options_op", "download_action", "delete_action", "grant", "executable_names",
+    "companion_names", "extensions", "origin_bound_secret", "free_text", "options_autoload", "pattern", "url",
+    "max_length",
+})
+SETTINGS_PAGE_FIELD_TYPES = frozenset({
+    "choice", "text", "secret", "integer", "number", "toggle", "textarea", "model_picker", "service_picker",
+})
+SETTINGS_PAGE_STRING_TYPES = frozenset({"text", "secret", "textarea", "model_picker", "service_picker"})
+SETTINGS_PAGE_ACTION_KEYS = frozenset({
+    "id", "op", "label", "network", "heavy", "description", "section", "visible_when", "params", "inputs",
+    "result_field", "confirm",
+})
+SETTINGS_PAGE_INPUT_KEYS = frozenset({"key", "label", "placeholder", "required", "pattern"})
+SETTINGS_PAGE_RESERVED_ACTIONS = frozenset({"prepare_service", "service_status"})
+SETTINGS_PAGE_ASSET_KEYS = frozenset({
+    "when", "model_field", "file_template", "dir_template", "required_files", "default_model", "allowed_models",
+    "skip_prefix", "ggml_magic", "asset_id", "relative_path", "download_action",
+})
+SETTINGS_PAGE_MAX_SECTIONS = 32
+SETTINGS_PAGE_MAX_FIELDS = 64
+SETTINGS_PAGE_MAX_ACTIONS = 16
+SETTINGS_PAGE_MAX_ASSETS = 16
+SETTINGS_PAGE_TITLE_MAX = 80
+SETTINGS_PAGE_TEXT_MAX = 2048
+_SETTINGS_PAGE_SLUG_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
+_SETTINGS_PAGE_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+_SETTINGS_PAGE_EXTENSION_RE = re.compile(r"^\.[a-z0-9]{1,16}$")
+_SETTINGS_PAGE_TEMPLATE_RE = re.compile(r"\{([^{}]*)\}")
+# The operations each known kind API's SDK spec offers. A settings page op outside its kind's set is refused
+# by the host, so it is refused here first. Kinds this catalog does not know are left to the host.
+KIND_API_METHODS = {
+    "bazarr.transcriber.v1": frozenset({
+        "describe", "validate", "options", "test", "detect_language", "transcribe", "download_model",
+        "delete_model",
+    }),
+    "bazarr.translator.v1": frozenset({"describe", "validate", "migrate", "options", "test", "translate"}),
+}
+
+
+def _spec_int(where, spec, key):
+    value = spec[key]
+    low, high = SERVICE_SPEC_INT_RANGES[key]
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise CatalogError(f"{where} service_spec.{key} must be an integer from {low} to {high}")
+
+
+def _spec_container_path(path):
+    """True for an absolute, normalized POSIX path with no empty, '.' or '..' segment."""
+    if not isinstance(path, str) or not path.startswith("/") or path == "/" or len(path) > 256:
+        return False
+    if any(ch.isspace() or ch in "\\,:\x00" for ch in path):
+        return False
+    return not any(part in ("", ".", "..") for part in path[1:].split("/"))
+
+
+def _under_roots(path, roots):
+    return any(path == root or path.startswith(root + "/") for root in roots)
+
+
+def validate_service_spec(where, manifest):
+    """Check the declarative container description of an (oci, daemon) service plugin."""
+    runtime = manifest.get("runtime") or {}
+    is_oci_daemon = (runtime.get("artifact"), runtime.get("process")) == ("oci", "daemon")
+    spec = manifest.get("service_spec")
+    if spec is None:
+        if is_oci_daemon:
+            raise CatalogError(
+                f"{where} runtime oci run as daemon must declare service_spec so the host can start it "
+                "without plugin-specific code"
+            )
+        return
+    if not is_oci_daemon or manifest.get("kind") != "service":
+        raise CatalogError(f"{where} service_spec is only valid on a service plugin run as an oci daemon")
+    if not isinstance(spec, dict):
+        raise CatalogError(f"{where} service_spec must be an object")
+    unknown = sorted(str(key) for key in spec if key not in SERVICE_SPEC_KEYS)
+    if unknown:
+        raise CatalogError(f"{where} service_spec names an unknown key: {', '.join(unknown)}")
+    missing = sorted(SERVICE_SPEC_REQUIRED_KEYS - set(spec))
+    if missing:
+        raise CatalogError(f"{where} service_spec must declare {', '.join(missing)}")
+    for key in SERVICE_SPEC_INT_RANGES:
+        if key in spec:
+            _spec_int(where, spec, key)
+    health_path = spec["health_path"]
+    if (
+        not isinstance(health_path, str) or not health_path.startswith("/") or len(health_path) > SERVICE_HEALTH_PATH_MAX
+        or ".." in health_path or any(ch.isspace() or ch in "?#\\\x00" for ch in health_path)
+    ):
+        raise CatalogError(
+            f"{where} service_spec.health_path must be an absolute URL path of at most {SERVICE_HEALTH_PATH_MAX} "
+            "characters with no '..', whitespace, query or fragment"
+        )
+    if spec["gpu_profile"] not in SERVICE_GPU_PROFILES:
+        raise CatalogError(f"{where} service_spec.gpu_profile must be one of {', '.join(sorted(SERVICE_GPU_PROFILES))}")
+    if spec["route_profile"] not in SERVICE_ROUTE_PROFILES:
+        raise CatalogError(
+            f"{where} service_spec.route_profile must be one of {', '.join(sorted(SERVICE_ROUTE_PROFILES))}"
+        )
+    env = spec.get("env", {})
+    if not isinstance(env, dict) or len(env) > SERVICE_ENV_MAX_ENTRIES:
+        raise CatalogError(f"{where} service_spec.env must be an object of at most {SERVICE_ENV_MAX_ENTRIES} entries")
+    for key, value in env.items():
+        if not isinstance(key, str) or not _SERVICE_ENV_KEY_RE.match(key):
+            raise CatalogError(f"{where} service_spec.env key {key!r} must be an upper-case variable name")
+        if key in SERVICE_ENV_DENIED_KEYS or key.startswith(SERVICE_ENV_DENIED_PREFIXES):
+            raise CatalogError(f"{where} service_spec.env must not set {key}, which the host controls")
+        if (
+            not isinstance(value, str) or len(value) > SERVICE_ENV_MAX_VALUE
+            or any(ch in value for ch in "\x00\r\n")
+        ):
+            raise CatalogError(
+                f"{where} service_spec.env.{key} must be text of at most {SERVICE_ENV_MAX_VALUE} characters "
+                "on one line"
+            )
+    if spec["route_profile"] == "flaresolverr" and env.get("LOG_LEVEL", "warning") != "warning":
+        raise CatalogError(f"{where} service_spec.env.LOG_LEVEL must stay warning for a FlareSolverr route profile")
+    if "cache_volume" in spec:
+        cache = spec["cache_volume"]
+        if not _spec_container_path(cache) or not _under_roots(cache, SERVICE_CACHE_ROOTS) or cache == "/home":
+            raise CatalogError(
+                f"{where} service_spec.cache_volume must be an absolute container path under "
+                f"{', '.join(SERVICE_CACHE_ROOTS)}"
+            )
+    if "read_only_rootfs" in spec and not isinstance(spec["read_only_rootfs"], bool):
+        raise CatalogError(f"{where} service_spec.read_only_rootfs must be true or false")
+    if "tmpfs" in spec:
+        tmpfs = spec["tmpfs"]
+        if not isinstance(tmpfs, dict) or not tmpfs or len(tmpfs) > SERVICE_TMPFS_MAX_ENTRIES:
+            raise CatalogError(
+                f"{where} service_spec.tmpfs must be an object of 1 to {SERVICE_TMPFS_MAX_ENTRIES} mounts"
+            )
+        for path, size in tmpfs.items():
+            if not _spec_container_path(path) or not _under_roots(path, SERVICE_TMPFS_ROOTS):
+                raise CatalogError(
+                    f"{where} service_spec.tmpfs path {path!r} must be under {', '.join(SERVICE_TMPFS_ROOTS)}"
+                )
+            if (
+                not isinstance(size, str) or not _SERVICE_TMPFS_SIZE_RE.match(size)
+                or int(size[:-1]) > SERVICE_TMPFS_MAX_MB
+            ):
+                raise CatalogError(
+                    f"{where} service_spec.tmpfs.{path} size must look like 256m, at most {SERVICE_TMPFS_MAX_MB}m"
+                )
+    if "cpus" in spec:
+        cpus = spec["cpus"]
+        low, high = SERVICE_SPEC_CPUS_RANGE
+        if isinstance(cpus, bool) or not isinstance(cpus, (int, float)) or not low <= cpus <= high:
+            raise CatalogError(f"{where} service_spec.cpus must be a number from {low} to {high}")
+    if "gpu_help" in spec:
+        help_text = spec["gpu_help"]
+        if not isinstance(help_text, str) or not help_text.strip() or len(help_text) > SERVICE_GPU_HELP_MAX:
+            raise CatalogError(f"{where} service_spec.gpu_help must be text of at most {SERVICE_GPU_HELP_MAX} characters")
+        if spec["gpu_profile"] == "none":
+            raise CatalogError(f"{where} service_spec.gpu_help only applies to a GPU profile")
+
+
+def _page_text(where, value, field, *, limit=SETTINGS_PAGE_TEXT_MAX, optional=False):
+    if value is None and optional:
+        return None
+    if not isinstance(value, str) or not value.strip() or len(value) > limit:
+        raise CatalogError(f"{where} settings_page {field} must be non-empty text of at most {limit} characters")
+    return value
+
+
+def _page_unknown(where, item, allowed, label):
+    unknown = sorted(str(key) for key in item if key not in allowed)
+    if unknown:
+        raise CatalogError(f"{where} settings_page {label} names an unknown key: {', '.join(unknown)}")
+
+
+def _page_scalar(value):
+    return isinstance(value, (str, bool, int, float)) and value is not None
+
+
+def _page_basenames(where, value, label):
+    if not isinstance(value, list) or not value or len(set(value)) != len(value) or not all(
+        isinstance(name, str) and name and name not in (".", "..") and "/" not in name and "\\" not in name
+        and "\x00" not in name
+        for name in value
+    ):
+        raise CatalogError(f"{where} settings_page {label} must be a non-empty list of distinct file names")
+    return value
+
+
+def _page_relative_path(where, value, label):
+    if (
+        not isinstance(value, str) or not value or value.startswith("/") or "\\" in value or "\x00" in value
+        or any(part in ("", ".", "..") for part in value.split("/"))
+    ):
+        raise CatalogError(f"{where} settings_page {label} must be a relative POSIX path with no '..' segment")
+    return value
+
+
+def _page_template(where, value, label):
+    _page_relative_path(where, value.replace("{model}", "m") if isinstance(value, str) else value, label)
+    names = _SETTINGS_PAGE_TEMPLATE_RE.findall(value)
+    if names != ["model"] or value.count("{") != 1 or value.count("}") != 1:
+        raise CatalogError(f"{where} settings_page {label} must use the {{model}} placeholder exactly once")
+    return value
+
+
+def _page_regex(where, value, label):
+    if not isinstance(value, str) or not value or len(value) > 512:
+        raise CatalogError(f"{where} settings_page {label} must be a regular expression of at most 512 characters")
+    try:
+        re.compile(value)
+    except re.error as exc:
+        raise CatalogError(f"{where} settings_page {label} is not a valid regular expression: {exc}") from exc
+
+
+def _page_field_default(where, item):
+    if "default" not in item:
+        return
+    key, ftype, default = item["key"], item["type"], item["default"]
+    name = f"field {key} default"
+    if ftype == "secret":
+        raise CatalogError(f"{where} settings_page {name}: a secret field cannot carry a default")
+    if ftype == "toggle":
+        ok = isinstance(default, bool)
+    elif ftype == "integer":
+        ok = isinstance(default, int) and not isinstance(default, bool)
+    elif ftype == "number":
+        ok = isinstance(default, (int, float)) and not isinstance(default, bool)
+    else:
+        ok = isinstance(default, str)
+    if not ok:
+        raise CatalogError(f"{where} settings_page {name} does not match the {ftype} type")
+    if ftype in ("integer", "number"):
+        if "min" in item and default < item["min"] or "max" in item and default > item["max"]:
+            raise CatalogError(f"{where} settings_page {name} lies outside min and max")
+    if ftype == "choice" and default not in {option["value"] for option in item["options"]}:
+        raise CatalogError(f"{where} settings_page {name} is not one of its options")
+    if ftype == "text" and item.get("grant") == "executable" and default:
+        names = set(item["executable_names"])
+        if default not in names and not (default.startswith("/") and PurePosixPath(default).name in names):
+            raise CatalogError(f"{where} settings_page {name} must be one of executable_names or an absolute path to one")
+
+
+def _page_field(where, item, index):
+    if not isinstance(item, dict):
+        raise CatalogError(f"{where} settings_page field {index} must be an object")
+    _page_unknown(where, item, SETTINGS_PAGE_FIELD_KEYS, f"field {item.get('key', index)}")
+    key = item.get("key")
+    if not isinstance(key, str) or not _SETTING_KEY_RE.match(key):
+        raise CatalogError(f"{where} settings_page field {index} key is invalid")
+    ftype = item.get("type")
+    if ftype not in SETTINGS_PAGE_FIELD_TYPES:
+        raise CatalogError(f"{where} settings_page field {key} has an unsupported type {ftype!r}")
+    _page_text(where, item.get("label"), f"field {key} label", limit=SETTINGS_PAGE_TITLE_MAX * 2)
+    _page_text(where, item.get("description"), f"field {key} description", optional=True)
+    _page_text(where, item.get("placeholder"), f"field {key} placeholder", optional=True)
+    for flag in ("required", "free_text", "options_autoload", "origin_bound_secret", "url"):
+        if flag in item and not isinstance(item[flag], bool):
+            raise CatalogError(f"{where} settings_page field {key} {flag} must be true or false")
+    for bound in ("min", "max", "step"):
+        if bound in item:
+            value = item[bound]
+            if ftype not in ("integer", "number") or isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise CatalogError(f"{where} settings_page field {key} {bound} needs a numeric integer or number field")
+            if ftype == "integer" and not isinstance(value, int):
+                raise CatalogError(f"{where} settings_page field {key} {bound} must be an integer")
+    if "min" in item and "max" in item and item["min"] > item["max"]:
+        raise CatalogError(f"{where} settings_page field {key} min is above max")
+    if "step" in item and item["step"] <= 0:
+        raise CatalogError(f"{where} settings_page field {key} step must be positive")
+    if "max_length" in item:
+        limit = item["max_length"]
+        if ftype not in SETTINGS_PAGE_STRING_TYPES or isinstance(limit, bool) or not isinstance(limit, int) or not (
+            1 <= limit <= 65536
+        ):
+            raise CatalogError(f"{where} settings_page field {key} max_length must be an integer from 1 to 65536")
+    if "pattern" in item:
+        if ftype not in ("text", "textarea", "model_picker"):
+            raise CatalogError(f"{where} settings_page field {key} pattern needs a text field")
+        _page_regex(where, item["pattern"], f"field {key} pattern")
+    if item.get("url") is True and ftype != "text":
+        raise CatalogError(f"{where} settings_page field {key} url needs a text field")
+    if item.get("origin_bound_secret") is True and ftype != "secret":
+        raise CatalogError(f"{where} settings_page field {key} origin_bound_secret needs a secret field")
+    for flag in ("free_text", "options_autoload", "download_action", "delete_action"):
+        if flag in item and ftype != "model_picker":
+            raise CatalogError(f"{where} settings_page field {key} {flag} needs a model_picker field")
+    if "options_op" in item:
+        if ftype not in ("model_picker", "choice", "service_picker") or not isinstance(item["options_op"], str) or not (
+            _SETTINGS_PAGE_ID_RE.match(item["options_op"])
+        ):
+            raise CatalogError(f"{where} settings_page field {key} options_op must name an op on a picker field")
+    if "options" in item or ftype == "choice":
+        options = item.get("options")
+        if ftype != "choice" or not isinstance(options, list) or not options:
+            raise CatalogError(f"{where} settings_page field {key} options must be a non-empty list on a choice field")
+        values = set()
+        for option in options:
+            if not isinstance(option, dict) or set(option) - {"value", "label", "description"}:
+                raise CatalogError(f"{where} settings_page field {key} options entries are value, label, description")
+            value = option.get("value")
+            if not isinstance(value, str) or value in values:
+                raise CatalogError(f"{where} settings_page field {key} options need distinct text values")
+            values.add(value)
+            _page_text(where, option.get("label"), f"field {key} option {value} label", limit=200)
+            _page_text(where, option.get("description"), f"field {key} option {value} description", optional=True)
+    grant = item.get("grant")
+    if grant is not None:
+        if grant not in ("executable", "read_file") or ftype != "text":
+            raise CatalogError(f"{where} settings_page field {key} grant must be executable or read_file on a text field")
+    if grant == "executable":
+        _page_basenames(where, item.get("executable_names"), f"field {key} executable_names")
+        if "companion_names" in item:
+            _page_basenames(where, item["companion_names"], f"field {key} companion_names")
+    elif "executable_names" in item or "companion_names" in item:
+        raise CatalogError(f"{where} settings_page field {key} executable_names needs grant executable")
+    if "extensions" in item:
+        extensions = item["extensions"]
+        if grant != "read_file" or not isinstance(extensions, list) or not extensions or not all(
+            isinstance(ext, str) and _SETTINGS_PAGE_EXTENSION_RE.match(ext) for ext in extensions
+        ):
+            raise CatalogError(f"{where} settings_page field {key} extensions must list .ext names on a read_file field")
+    _page_field_default(where, item)
+    return key
+
+
+def _page_visible_when(where, condition, fields, label):
+    if not isinstance(condition, dict) or not condition:
+        raise CatalogError(f"{where} settings_page {label} visible_when must be a non-empty object")
+    for key, expected in condition.items():
+        controller = fields.get(key)
+        if controller is None:
+            raise CatalogError(f"{where} settings_page {label} visible_when names undeclared field {key!r}")
+        values = expected if isinstance(expected, list) else [expected]
+        if not values or not all(_page_scalar(value) for value in values):
+            raise CatalogError(f"{where} settings_page {label} visible_when.{key} must be a value or a list of values")
+        if controller["type"] == "choice":
+            allowed = {option["value"] for option in controller["options"]}
+            stray = sorted(str(value) for value in values if value not in allowed)
+            if stray:
+                raise CatalogError(f"{where} settings_page {label} visible_when.{key} names unknown options {stray}")
+        if controller["type"] == "toggle" and not all(isinstance(value, bool) for value in values):
+            raise CatalogError(f"{where} settings_page {label} visible_when.{key} must compare a toggle with true or false")
+
+
+def _page_action(where, action, fields, section_ids, kind_methods):
+    if not isinstance(action, dict):
+        raise CatalogError(f"{where} settings_page actions entries must be objects")
+    _page_unknown(where, action, SETTINGS_PAGE_ACTION_KEYS, f"action {action.get('id')}")
+    action_id = action.get("id")
+    if not isinstance(action_id, str) or not _SETTINGS_PAGE_ID_RE.match(action_id):
+        raise CatalogError(f"{where} settings_page action id {action_id!r} is invalid")
+    if action_id in SETTINGS_PAGE_RESERVED_ACTIONS:
+        raise CatalogError(f"{where} settings_page action id {action_id} is reserved for the host")
+    op = action.get("op")
+    if not isinstance(op, str) or not _SETTINGS_PAGE_ID_RE.match(op):
+        raise CatalogError(f"{where} settings_page action {action_id} op is invalid")
+    if kind_methods is not None and op not in kind_methods:
+        raise CatalogError(f"{where} settings_page action {action_id} op {op} is not a method of the plugin's kind API")
+    _page_text(where, action.get("label"), f"action {action_id} label", limit=SETTINGS_PAGE_TITLE_MAX)
+    _page_text(where, action.get("description"), f"action {action_id} description", optional=True)
+    for flag in ("network", "heavy"):
+        if not isinstance(action.get(flag), bool):
+            raise CatalogError(f"{where} settings_page action {action_id} must state {flag} as true or false")
+    if "confirm" in action and not isinstance(action["confirm"], (bool, str)):
+        raise CatalogError(f"{where} settings_page action {action_id} confirm must be true, false or text")
+    if "section" in action and action["section"] not in section_ids:
+        raise CatalogError(f"{where} settings_page action {action_id} section must name a declared section")
+    if "visible_when" in action:
+        _page_visible_when(where, action["visible_when"], fields, f"action {action_id}")
+    if "params" in action:
+        params = action["params"]
+        if not isinstance(params, dict) or not all(
+            isinstance(name, str) and _SETTING_KEY_RE.match(name) and _page_scalar(value)
+            for name, value in params.items()
+        ):
+            raise CatalogError(f"{where} settings_page action {action_id} params must map names to plain values")
+    if "inputs" in action:
+        inputs = action["inputs"]
+        if not isinstance(inputs, list) or not inputs or len(inputs) > 8:
+            raise CatalogError(f"{where} settings_page action {action_id} inputs must list 1 to 8 entries")
+        seen = set()
+        for entry in inputs:
+            if not isinstance(entry, dict):
+                raise CatalogError(f"{where} settings_page action {action_id} inputs entries must be objects")
+            _page_unknown(where, entry, SETTINGS_PAGE_INPUT_KEYS, f"action {action_id} input")
+            name = entry.get("key")
+            if not isinstance(name, str) or not _SETTING_KEY_RE.match(name) or name in seen:
+                raise CatalogError(f"{where} settings_page action {action_id} inputs need distinct valid keys")
+            seen.add(name)
+            _page_text(where, entry.get("label"), f"action {action_id} input {name} label", limit=200)
+            _page_text(where, entry.get("placeholder"), f"action {action_id} input {name} placeholder", optional=True)
+            if "required" in entry and not isinstance(entry["required"], bool):
+                raise CatalogError(f"{where} settings_page action {action_id} input {name} required must be true or false")
+            if "pattern" in entry:
+                _page_regex(where, entry["pattern"], f"action {action_id} input {name} pattern")
+    if "result_field" in action and action["result_field"] not in fields:
+        raise CatalogError(f"{where} settings_page action {action_id} result_field must name a declared field")
+    return action_id
+
+
+def _page_asset(where, index, asset, fields, actions):
+    label = f"local_assets[{index}]"
+    if not isinstance(asset, dict):
+        raise CatalogError(f"{where} settings_page {label} must be an object")
+    _page_unknown(where, asset, SETTINGS_PAGE_ASSET_KEYS, label)
+    when = asset.get("when")
+    if not isinstance(when, dict) or not when:
+        raise CatalogError(f"{where} settings_page {label} when must be a non-empty object")
+    for key, value in when.items():
+        if key not in fields or not _page_scalar(value):
+            raise CatalogError(f"{where} settings_page {label} when.{key} must compare a declared field with a value")
+    anchors = {
+        "file": "file_template" in asset,
+        "dir": "dir_template" in asset,
+        "asset": "asset_id" in asset or "relative_path" in asset,
+    }
+    needed = {
+        "file": {"model_field", "file_template"},
+        "dir": {"model_field", "dir_template", "required_files"},
+        "asset": {"asset_id", "relative_path"},
+    }
+    matched = [name for name, present in anchors.items() if present]
+    if len(matched) != 1 or not needed[matched[0]] <= set(asset):
+        raise CatalogError(
+            f"{where} settings_page {label} must be exactly one of model_field+file_template, "
+            "model_field+dir_template+required_files, or asset_id+relative_path"
+        )
+    shape = matched[0]
+    allowed = {
+        "file": {"when", "model_field", "file_template", "default_model", "skip_prefix", "ggml_magic", "download_action"},
+        "dir": {
+            "when", "model_field", "dir_template", "required_files", "default_model", "allowed_models", "download_action",
+        },
+        "asset": {"when", "asset_id", "relative_path", "ggml_magic", "download_action"},
+    }[shape]
+    stray = sorted(set(asset) - allowed)
+    if stray:
+        raise CatalogError(f"{where} settings_page {label} does not take {', '.join(stray)} in this form")
+    if shape in ("file", "dir") and asset["model_field"] not in fields:
+        raise CatalogError(f"{where} settings_page {label} model_field must name a declared field")
+    if shape == "file":
+        _page_template(where, asset["file_template"], f"{label} file_template")
+    if shape == "dir":
+        _page_template(where, asset["dir_template"], f"{label} dir_template")
+        _page_basenames(where, asset["required_files"], f"{label} required_files")
+    if shape == "asset":
+        if not isinstance(asset["asset_id"], str) or not re.match(r"^[a-z0-9][a-z0-9._-]{0,63}$", asset["asset_id"]):
+            raise CatalogError(f"{where} settings_page {label} asset_id is invalid")
+        _page_relative_path(where, asset["relative_path"], f"{label} relative_path")
+    for text_key in ("default_model", "skip_prefix"):
+        if text_key in asset:
+            _page_text(where, asset[text_key], f"{label} {text_key}", limit=256)
+    if "default_model" in asset and ("/" in asset["default_model"] or ".." in asset["default_model"]):
+        raise CatalogError(f"{where} settings_page {label} default_model must be a plain model name")
+    if "allowed_models" in asset:
+        models = asset["allowed_models"]
+        if not isinstance(models, list) or not models or not all(
+            isinstance(model, str) and model and "/" not in model and ".." not in model for model in models
+        ):
+            raise CatalogError(f"{where} settings_page {label} allowed_models must list plain model names")
+        if "default_model" in asset and asset["default_model"] not in models:
+            raise CatalogError(f"{where} settings_page {label} default_model must be one of allowed_models")
+    if "ggml_magic" in asset and not isinstance(asset["ggml_magic"], bool):
+        raise CatalogError(f"{where} settings_page {label} ggml_magic must be true or false")
+    download = asset.get("download_action", "download_model")
+    if download not in actions or actions[download].get("network") is not True:
+        raise CatalogError(f"{where} settings_page {label} download_action {download!r} must name a declared network action")
+
+
+def validate_settings_page(where, manifest):
+    """Check a plugin's declarative settings page, its actions and its local asset rules."""
+    page = manifest.get("settings_page")
+    if page is None:
+        return
+    if not isinstance(page, dict):
+        raise CatalogError(f"{where} settings_page must be an object")
+    _page_unknown(where, page, SETTINGS_PAGE_KEYS, "")
+    _page_text(where, page.get("title"), "title", limit=SETTINGS_PAGE_TITLE_MAX)
+    _page_text(where, page.get("description"), "description", optional=True)
+    slug = page.get("slug")
+    if slug is not None and (not isinstance(slug, str) or not _SETTINGS_PAGE_SLUG_RE.match(slug)):
+        raise CatalogError(f"{where} settings_page slug must use lowercase letters, digits, '_' or '-'")
+    kind_methods = KIND_API_METHODS.get(manifest.get("kind_api"))
+
+    sections = page.get("sections")
+    if not isinstance(sections, list) or not 1 <= len(sections) <= SETTINGS_PAGE_MAX_SECTIONS:
+        raise CatalogError(f"{where} settings_page sections must list 1 to {SETTINGS_PAGE_MAX_SECTIONS} sections")
+    fields = {}
+    section_ids = set()
+    for section in sections:
+        if not isinstance(section, dict):
+            raise CatalogError(f"{where} settings_page sections entries must be objects")
+        _page_unknown(where, section, SETTINGS_PAGE_SECTION_KEYS, f"section {section.get('id')}")
+        section_id = section.get("id")
+        if not isinstance(section_id, str) or not _SETTINGS_PAGE_ID_RE.match(section_id) or section_id in section_ids:
+            raise CatalogError(f"{where} settings_page section id {section_id!r} is invalid or repeated")
+        section_ids.add(section_id)
+        _page_text(where, section.get("title"), f"section {section_id} title", limit=SETTINGS_PAGE_TITLE_MAX)
+        _page_text(where, section.get("description"), f"section {section_id} description", optional=True)
+        items = section.get("fields")
+        if not isinstance(items, list) or not 1 <= len(items) <= SETTINGS_PAGE_MAX_FIELDS:
+            raise CatalogError(
+                f"{where} settings_page section {section_id} fields must list 1 to {SETTINGS_PAGE_MAX_FIELDS} fields"
+            )
+        for index, item in enumerate(items):
+            key = _page_field(where, item, index)
+            if key in fields:
+                raise CatalogError(f"{where} settings_page field {key} is declared twice")
+            fields[key] = item
+    for section in sections:
+        if "visible_when" in section:
+            _page_visible_when(where, section["visible_when"], fields, f"section {section['id']}")
+        for item in section["fields"]:
+            if "visible_when" in item:
+                _page_visible_when(where, item["visible_when"], fields, f"field {item['key']}")
+            if item["type"] in ("model_picker", "choice", "service_picker") and "options_op" in item and (
+                kind_methods is not None and item["options_op"] not in kind_methods
+            ):
+                raise CatalogError(f"{where} settings_page field {item['key']} options_op is not a method of its kind API")
+
+    test_action = page.get("test_action")
+    if test_action is not None:
+        if not isinstance(test_action, dict) or set(test_action) != {"label", "op"}:
+            raise CatalogError(f"{where} settings_page test_action must be an object with label and op")
+        _page_text(where, test_action["label"], "test_action label", limit=SETTINGS_PAGE_TITLE_MAX)
+        op = test_action["op"]
+        if not isinstance(op, str) or not _SETTINGS_PAGE_ID_RE.match(op) or (
+            kind_methods is not None and op not in kind_methods
+        ):
+            raise CatalogError(f"{where} settings_page test_action op must be a method of the plugin's kind API")
+
+    service_keys = ("service_capability", "service_mode_field", "service_mode_value")
+    present = [key for key in service_keys if key in page]
+    if present and len(present) != len(service_keys):
+        raise CatalogError(f"{where} settings_page {', '.join(service_keys)} must be declared together")
+    if present:
+        capability = page["service_capability"]
+        if not isinstance(capability, str) or not _CAPABILITY_RE.match(capability) or capability.startswith("host."):
+            raise CatalogError(f"{where} settings_page service_capability must look like name.v1")
+        controller = fields.get(page["service_mode_field"])
+        if controller is None or controller["type"] != "choice":
+            raise CatalogError(f"{where} settings_page service_mode_field must name a declared choice field")
+        if page["service_mode_value"] not in {option["value"] for option in controller["options"]}:
+            raise CatalogError(f"{where} settings_page service_mode_value must be one of its field's options")
+    if "service_field" in page:
+        if not present:
+            raise CatalogError(f"{where} settings_page service_field needs service_capability")
+        picker = fields.get(page["service_field"])
+        if picker is None or picker["type"] not in ("service_picker", "text"):
+            raise CatalogError(f"{where} settings_page service_field must name a declared service_picker field")
+    if any(item["type"] == "service_picker" for item in fields.values()) and not present:
+        raise CatalogError(f"{where} settings_page a service_picker field needs service_capability")
+    if "origin_field" in page:
+        origin = fields.get(page["origin_field"])
+        if origin is None or origin["type"] != "text":
+            raise CatalogError(f"{where} settings_page origin_field must name a declared text field")
+    if any(item.get("origin_bound_secret") is True for item in fields.values()) and "origin_field" not in page:
+        raise CatalogError(f"{where} settings_page an origin_bound_secret field needs origin_field")
+
+    actions = {}
+    raw_actions = page.get("actions", [])
+    if not isinstance(raw_actions, list) or len(raw_actions) > SETTINGS_PAGE_MAX_ACTIONS:
+        raise CatalogError(f"{where} settings_page actions must list at most {SETTINGS_PAGE_MAX_ACTIONS} actions")
+    for action in raw_actions:
+        action_id = _page_action(where, action, fields, section_ids, kind_methods)
+        if action_id in actions:
+            raise CatalogError(f"{where} settings_page action {action_id} is declared twice")
+        actions[action_id] = action
+    for item in fields.values():
+        for ref in ("download_action", "delete_action"):
+            if ref in item and item[ref] not in actions:
+                raise CatalogError(f"{where} settings_page field {item['key']} {ref} must name a declared action")
+
+    assets = page.get("local_assets", [])
+    if not isinstance(assets, list) or len(assets) > SETTINGS_PAGE_MAX_ASSETS:
+        raise CatalogError(f"{where} settings_page local_assets must list at most {SETTINGS_PAGE_MAX_ASSETS} rules")
+    for index, asset in enumerate(assets):
+        _page_asset(where, index, asset, fields, actions)
+    if assets and "data_dir" not in (manifest.get("permissions") or []):
+        raise CatalogError(f"{where} settings_page local_assets needs the data_dir permission")
+
+    # A page renders the settings the host stores, so the two must not drift: every page field is a declared
+    # setting of the same secrecy, and every declared setting has a place on the page.
+    settings = manifest.get("settings")
+    if isinstance(settings, dict) and isinstance(settings.get("fields"), list):
+        declared = {item.get("key"): item for item in settings["fields"] if isinstance(item, dict)}
+        missing = sorted(set(fields) - set(declared))
+        if missing:
+            raise CatalogError(f"{where} settings_page shows fields settings does not declare: {', '.join(missing)}")
+        unplaced = sorted(set(declared) - set(fields))
+        if unplaced:
+            raise CatalogError(f"{where} settings declares fields the settings_page does not show: {', '.join(unplaced)}")
+        for key, item in fields.items():
+            stored_secret = declared[key].get("type") == "secret" or declared[key].get("secret") is True
+            if (item["type"] == "secret") != stored_secret:
+                raise CatalogError(f"{where} settings_page field {key} must be a secret exactly when settings stores it as one")
+
+
 def validate_plugin_envelope(where, manifest):
     """Check a plugin manifest's envelope the way the 2.8 host's manifest parser does."""
     if manifest.get("schema_version") != PLUGIN_SCHEMA_VERSION:
@@ -649,6 +1296,8 @@ def validate_plugin_envelope(where, manifest):
     for tag in _plugin_string_list(where, manifest.get("python_tags"), "python_tags"):
         if not _PYTHON_TAG_RE.match(tag):
             raise CatalogError(f"{where} python_tags entry {tag!r} must be a tag such as cp315 or py3")
+    validate_service_spec(where, manifest)
+    validate_settings_page(where, manifest)
 
 
 def discover_plugin_dirs(root):

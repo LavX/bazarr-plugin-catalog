@@ -100,14 +100,26 @@ class _FakeHttpClient:
         outer = self
 
         class _Client:
-            def get(self, url, timeout):
+            def get(self, url, timeout, *, ctx=None):
+                del ctx
                 outer.calls.append(("GET", url, timeout, api_key))
                 for prefix, answer in outer.responses.items():
                     if url.endswith(prefix) or url == prefix:
                         return answer
                 return (404, b"", "text/plain")
 
-            def post_multipart(self, url, *, query=None, fields=None, files=None, timeout=30):
+            def post_empty(self, url, *, timeout=30, ctx=None):
+                del ctx
+                outer.calls.append(("POST_EMPTY", url, timeout, api_key))
+                for prefix, answer in outer.responses.items():
+                    if url.endswith(prefix) or url == prefix:
+                        return answer
+                return (200, b"{}", "application/json")
+
+            def post_multipart(
+                self, url, *, query=None, fields=None, files=None, timeout=30, ctx=None
+            ):
+                del ctx
                 outer.calls.append(("POST", url, query or {}, fields or {}, sorted((files or {}).keys()), timeout, api_key))
                 for prefix, answer in outer.responses.items():
                     if url.endswith(prefix) or url == prefix:
@@ -1376,6 +1388,229 @@ class WhisperPluginBehaviorTests(unittest.TestCase):
             fields = post_calls[0][3]
             self.assertEqual(fields["response_format"], "verbose_json")
             self.assertNotIn("vad_filter", fields)
+
+    def test_gpu_service_manifests_extend_whisper_plugin(self):
+        for plugin_id in ("whisper_gpu_cuda", "whisper_gpu_vulkan"):
+            manifest = json.loads(
+                (PLUGIN_DIR.parent / plugin_id / "plugin.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual(
+                manifest.get("extends"),
+                {"id": "whisper", "capability": "whisper.transcriber.v1"},
+            )
+
+    def test_managed_gpu_normalize_allows_empty_endpoint_and_defaults_model(self):
+        cfg_cuda = self.mod.normalize_config(
+            {"api_mode": "managed_gpu", "gpu_service_id": "whisper_gpu_cuda"}
+        )
+        self.assertEqual(cfg_cuda["api_mode"], "managed_gpu")
+        self.assertEqual(cfg_cuda["endpoint"], "")
+        self.assertEqual(cfg_cuda["model"], self.mod.DEFAULT_GPU_CUDA_MODEL)
+
+        cfg_vulkan = self.mod.normalize_config(
+            {"api_mode": "managed_gpu", "gpu_service_id": "whisper_gpu_vulkan"}
+        )
+        self.assertEqual(cfg_vulkan["model"], self.mod.DEFAULT_GPU_VULKAN_MODEL)
+
+    def test_managed_gpu_test_and_options_use_leased_endpoint(self):
+        models_body = json.dumps(
+            {
+                "data": [
+                    {"id": "deepdml/faster-whisper-large-v3-turbo-ct2"},
+                    {"id": "custom/gpu-model"},
+                ]
+            }
+        ).encode("utf-8")
+        fake = _FakeHttpClient(
+            {
+                "/health": (200, b"OK", "text/plain"),
+                "/v1/models": (200, models_body, "application/json"),
+            }
+        )
+        plugin = self.mod.WhisperPlugin(
+            http_client_factory=fake.factory,
+            ffmpeg_prober=lambda _p: "ffmpeg 7.1",
+        )
+        res = plugin.test(
+            {
+                "api_mode": "managed_gpu",
+                "gpu_service_id": "whisper_gpu_cuda",
+                "endpoint": "http://127.0.0.1:41234/lease-tok",
+            },
+            {},
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["api_mode"], "managed_gpu")
+        self.assertEqual(res["server"], "Managed GPU Container (whisper_gpu_cuda)")
+        self.assertEqual(res["models_count"], 2)
+
+        opts = plugin.options(
+            "model",
+            {
+                "api_mode": "managed_gpu",
+                "gpu_service_id": "whisper_gpu_vulkan",
+                "endpoint": "http://127.0.0.1:41234/lease-tok",
+            },
+            {},
+        )
+        values = [o["value"] for o in opts]
+        self.assertIn("custom/gpu-model", values)
+        self.assertIn(self.mod.DEFAULT_GPU_VULKAN_MODEL, values)
+
+    def test_managed_gpu_transcribe_rejects_parakeet_translate_and_non_srt(self):
+        import tempfile
+
+        fake_bad = _FakeHttpClient(
+            {"/audio/transcriptions": (b"<html><body>502 Bad Gateway</body></html>", "text/html")}
+        )
+        plugin = self.mod.WhisperPlugin(
+            http_client_factory=fake_bad.factory,
+            audio_runner=lambda *a, **kw: b"audio-bytes",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            video = Path(tmp) / "clip.mkv"
+            video.write_bytes(b"fake")
+            with self.assertRaises(self.mod.PluginError) as ctx_err:
+                plugin.transcribe(
+                    {
+                        "video_path": str(video),
+                        "language": "eng",
+                        "audio_languages": ["jpn"],
+                        "task": "translate",
+                        "config": {
+                            "api_mode": "managed_gpu",
+                            "gpu_service_id": "whisper_gpu_vulkan",
+                            "endpoint": "http://127.0.0.1:41234/tok",
+                            "model": "handy-computer/parakeet-tdt-0.6b-v3",
+                        },
+                        "secrets": {},
+                    },
+                    ctx=None,
+                )
+            self.assertEqual(ctx_err.exception.code, self.mod.INVALID_CONFIG)
+
+            with self.assertRaises(self.mod.PluginError) as srt_err:
+                plugin.transcribe(
+                    {
+                        "video_path": str(video),
+                        "language": "eng",
+                        "audio_languages": ["eng"],
+                        "config": {
+                            "api_mode": "managed_gpu",
+                            "gpu_service_id": "whisper_gpu_cuda",
+                            "endpoint": "http://127.0.0.1:41234/tok",
+                        },
+                        "secrets": {},
+                    },
+                    ctx=None,
+                )
+            self.assertEqual(srt_err.exception.code, self.mod.DEPENDENCY_UNAVAILABLE)
+
+    def test_managed_gpu_auto_downloads_missing_model_on_404_and_retries(self):
+        import tempfile
+
+        state = {"attempts": 0}
+        calls = []
+
+        class _RetryClient:
+            def post_empty(self, url, *, timeout=30, ctx=None):
+                del timeout, ctx
+                calls.append(("POST_EMPTY", url))
+                return (200, b"{}", "application/json")
+
+            def post_multipart(
+                self, url, *, query=None, fields=None, files=None, timeout=30, ctx=None
+            ):
+                del query, fields, files, timeout, ctx
+                state["attempts"] += 1
+                calls.append(("POST", url))
+                if state["attempts"] == 1:
+                    raise self.mod_err(
+                        self.mod_internal,
+                        "Whisper server returned HTTP 404: Model not installed locally. Run POST /v1/models/...",
+                    )
+                return (b"1\n00:00:00,000 --> 00:00:01,500\nReady\n", "text/plain")
+
+        _RetryClient.mod_err = self.mod.PluginError
+        _RetryClient.mod_internal = self.mod.INTERNAL
+        plugin = self.mod.WhisperPlugin(
+            http_client_factory=lambda _base, api_key=None: _RetryClient(),
+            audio_runner=lambda *a, **kw: b"audio-bytes",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            video = Path(tmp) / "clip.mkv"
+            video.write_bytes(b"fake")
+            res = plugin.transcribe(
+                {
+                    "video_path": str(video),
+                    "language": "eng",
+                    "audio_languages": ["eng"],
+                    "config": {
+                        "api_mode": "managed_gpu",
+                        "gpu_service_id": "whisper_gpu_cuda",
+                        "endpoint": "http://127.0.0.1:41234/tok",
+                        "model": "Systran/faster-whisper-large-v3",
+                    },
+                    "secrets": {},
+                },
+                ctx=None,
+            )
+            self.assertFalse(res["empty"])
+            self.assertEqual(state["attempts"], 2)
+            self.assertEqual(
+                calls[1],
+                (
+                    "POST_EMPTY",
+                    "http://127.0.0.1:41234/tok/v1/models/Systran/faster-whisper-large-v3",
+                ),
+            )
+
+    def test_http_client_cancels_stalled_response_body_promptly(self):
+        import socket
+        import threading
+        import time
+
+        ready = threading.Event()
+        release = threading.Event()
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.bind(("127.0.0.1", 0))
+        port = srv.getsockname()[1]
+        srv.listen(1)
+
+        def _serve():
+            ready.set()
+            conn, _ = srv.accept()
+            try:
+                conn.recv(4096)
+                conn.sendall(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5000\r\n\r\n1\n"
+                )
+                release.wait(timeout=5.0)
+            finally:
+                conn.close()
+                srv.close()
+
+        t = threading.Thread(target=_serve, daemon=True)
+        t.start()
+        ready.wait(timeout=2.0)
+
+        class _Ctx:
+            cancelled = False
+
+        ctx = _Ctx()
+        threading.Timer(0.15, lambda: setattr(ctx, "cancelled", True)).start()
+        client = self.mod.WhisperHttpClient(f"http://127.0.0.1:{port}")
+        started = time.monotonic()
+        try:
+            with self.assertRaises(self.mod.PluginError) as err:
+                client.get(f"http://127.0.0.1:{port}/v1/models", timeout=5, ctx=ctx)
+            self.assertEqual(err.exception.code, self.mod.CANCELLED)
+            self.assertLess(time.monotonic() - started, 2.0)
+        finally:
+            release.set()
+            t.join(timeout=2.0)
 
 
 if __name__ == "__main__":

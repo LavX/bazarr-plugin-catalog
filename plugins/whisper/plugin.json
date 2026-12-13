@@ -1,5 +1,5 @@
 {
-  "bundle_sha256": "146fae7b628f161e034c2eb0b1f7f4cc240b084664e112797cfaf21f44bb1da6",
+  "bundle_sha256": "81087b0e949dc8587a1383ba4a33f32323212adbd8c9e5616cd6aa4f9e837451",
   "dependencies": {
     "requirements": [
       {
@@ -123,7 +123,7 @@
   "entry_class": "WhisperPlugin",
   "entry_module": "whisper",
   "files": {
-    "whisper.py": "467b049e09f1ee7ec04b51d3e7b85f222a23bfd412c4550c8a8b062f5042e370"
+    "whisper.py": "a96bf7ecb2d00fbe0a434c73e853b7b28ee6f15b9a586e9b307b2dbdb532510e"
   },
   "id": "whisper",
   "kind": "transcriber",
@@ -165,6 +165,10 @@
           {
             "label": "Built-in Parakeet TDT v3 (sherpa-onnx, Fastest CPU, 25 European languages)",
             "value": "local_parakeet"
+          },
+          {
+            "label": "Managed GPU Container (NVIDIA CUDA / AMD & Intel Vulkan via Plugin Hub)",
+            "value": "managed_gpu"
           },
           {
             "label": "External Whisper ASR Webservice / Subgen (GPU / Remote)",
@@ -333,5 +337,5 @@
     "repo": "LavX/bazarr-plugin-catalog",
     "type": "github"
   },
-  "version": "2.2.0"
+  "version": "2.3.0"
 }

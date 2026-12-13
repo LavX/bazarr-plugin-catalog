@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
 import ipaddress
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -42,13 +44,26 @@ DETECT_SAMPLE_SECONDS = 30
 
 API_MODE_LOCAL = "local"
 API_MODE_LOCAL_PARAKEET = "local_parakeet"
+API_MODE_MANAGED_GPU = "managed_gpu"
 API_MODE_WHISPER_ASR = "whisper_asr"
 API_MODE_OPENAI = "openai_compatible"
 VALID_API_MODES = frozenset(
-    {API_MODE_LOCAL, API_MODE_LOCAL_PARAKEET, API_MODE_WHISPER_ASR, API_MODE_OPENAI}
+    {
+        API_MODE_LOCAL,
+        API_MODE_LOCAL_PARAKEET,
+        API_MODE_MANAGED_GPU,
+        API_MODE_WHISPER_ASR,
+        API_MODE_OPENAI,
+    }
 )
 DEFAULT_LOCAL_WHISPER_MODEL = "large-v3-turbo-q5_0"
 DEFAULT_LOCAL_PARAKEET_MODEL = "parakeet-tdt-0.6b-v3-int8"
+DEFAULT_GPU_CUDA_MODEL = "deepdml/faster-whisper-large-v3-turbo-ct2"
+DEFAULT_GPU_VULKAN_MODEL = "handy-computer/whisper-large-v3-turbo-gguf"
+_MAX_RESPONSE_BYTES = 64 * 1024 * 1024
+_SRT_TIMECODE_RE = re.compile(
+    r"\d{1,2}:\d{2}:\d{2}[,.]\d{1,3}\s*-->\s*\d{1,2}:\d{2}:\d{2}[,.]\d{1,3}"
+)
 
 SILERO_VAD_MODEL_ID = "silero-vad"
 SILERO_VAD_FILENAME = "ggml-silero-v5.1.2.bin"
@@ -228,6 +243,40 @@ LOCAL_MODEL_NAMES: frozenset[str] = frozenset(
         "large-v3",
         "large-v3-turbo",
     }
+)
+
+CURATED_GPU_CUDA_MODELS: tuple[dict[str, str], ...] = (
+    {
+        "value": DEFAULT_GPU_CUDA_MODEL,
+        "label": "Faster-Whisper Large-v3-Turbo (CUDA, recommended, 99 languages)",
+    },
+    {
+        "value": "Systran/faster-whisper-large-v3",
+        "label": "Faster-Whisper Large-v3 (CUDA, highest accuracy & translate)",
+    },
+    {
+        "value": "Systran/faster-whisper-medium",
+        "label": "Faster-Whisper Medium (CUDA, lower VRAM)",
+    },
+    {
+        "value": "Systran/faster-whisper-small",
+        "label": "Faster-Whisper Small (CUDA, minimal VRAM)",
+    },
+)
+
+CURATED_GPU_VULKAN_MODELS: tuple[dict[str, str], ...] = (
+    {
+        "value": DEFAULT_GPU_VULKAN_MODEL,
+        "label": "Whisper Large-v3-Turbo GGUF (Vulkan, recommended, 99 languages)",
+    },
+    {
+        "value": "handy-computer/parakeet-tdt-0.6b-v3",
+        "label": "Parakeet TDT 0.6B v3 (Vulkan, fastest, 25 European languages)",
+    },
+    {
+        "value": "handy-computer/whisper-large-v3-gguf",
+        "label": "Whisper Large-v3 GGUF (Vulkan, highest accuracy & translate)",
+    },
 )
 
 CURATED_REMOTE_MODELS: tuple[dict[str, str], ...] = (
@@ -557,25 +606,31 @@ def normalize_config(raw: dict[str, Any] | None) -> dict[str, Any]:
             INVALID_CONFIG,
             f"Unsupported Whisper mode: {api_mode}",
             field_errors={
-                "api_mode": "Must be local, local_parakeet, whisper_asr, or openai_compatible."
+                "api_mode": (
+                    "Must be local, local_parakeet, managed_gpu, "
+                    "whisper_asr, or openai_compatible."
+                )
             },
         )
     endpoint = str(config.get("endpoint") or "").strip().rstrip("/")
+    gpu_service_id = str(config.get("gpu_service_id") or "").strip()
     is_local_mode = api_mode in (API_MODE_LOCAL, API_MODE_LOCAL_PARAKEET)
+    is_managed_gpu = api_mode == API_MODE_MANAGED_GPU
     if not is_local_mode:
-        if not endpoint:
+        if not endpoint and not is_managed_gpu:
             raise PluginError(
                 INVALID_CONFIG,
                 "Whisper endpoint URL is required for external server modes.",
                 field_errors={"endpoint": "Enter the external Whisper server URL."},
             )
-        parsed = urllib.parse.urlsplit(endpoint)
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            raise PluginError(
-                INVALID_CONFIG,
-                "Whisper endpoint must be a valid http:// or https:// URL.",
-                field_errors={"endpoint": "Must start with http:// or https://."},
-            )
+        if endpoint:
+            parsed = urllib.parse.urlsplit(endpoint)
+            if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+                raise PluginError(
+                    INVALID_CONFIG,
+                    "Whisper endpoint must be a valid http:// or https:// URL.",
+                    field_errors={"endpoint": "Must start with http:// or https://."},
+                )
     ffmpeg_path = str(config.get("ffmpeg_path") or "ffmpeg").strip() or "ffmpeg"
     audio_format = str(config.get("audio_format") or "flac").strip().lower()
     if audio_format not in AUDIO_FORMAT_SPECS:
@@ -584,6 +639,12 @@ def normalize_config(raw: dict[str, Any] | None) -> dict[str, Any]:
         default_model = DEFAULT_LOCAL_WHISPER_MODEL
     elif api_mode == API_MODE_LOCAL_PARAKEET:
         default_model = DEFAULT_LOCAL_PARAKEET_MODEL
+    elif is_managed_gpu:
+        default_model = (
+            DEFAULT_GPU_VULKAN_MODEL
+            if gpu_service_id == "whisper_gpu_vulkan"
+            else DEFAULT_GPU_CUDA_MODEL
+        )
     else:
         default_model = ""
     model = str(config.get("model") or default_model).strip()
@@ -601,7 +662,6 @@ def normalize_config(raw: dict[str, Any] | None) -> dict[str, Any]:
         model = DEFAULT_LOCAL_PARAKEET_MODEL
     initial_prompt = str(config.get("initial_prompt") or "").strip()
     temperature = _as_optional_float(config.get("temperature"), 0.0, 1.0)
-    gpu_service_id = str(config.get("gpu_service_id") or "").strip()
     return {
         "api_mode": api_mode,
         "gpu_service_id": gpu_service_id,
@@ -1215,28 +1275,209 @@ def _multipart_body(
     return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
 
 
+class _TrackingHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, lock: threading.Lock, holder: dict[str, Any]) -> None:
+        super().__init__()
+        self._lock = lock
+        self._holder = holder
+
+    def http_open(self, req: urllib.request.Request):
+        def _factory(*args: Any, **kwargs: Any) -> http.client.HTTPConnection:
+            conn = http.client.HTTPConnection(*args, **kwargs)
+            with self._lock:
+                self._holder["conn"] = conn
+            return conn
+
+        return self.do_open(_factory, req)
+
+
+class _TrackingHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, lock: threading.Lock, holder: dict[str, Any]) -> None:
+        super().__init__()
+        self._lock = lock
+        self._holder = holder
+
+    def https_open(self, req: urllib.request.Request):
+        def _factory(*args: Any, **kwargs: Any) -> http.client.HTTPSConnection:
+            conn = http.client.HTTPSConnection(*args, **kwargs)
+            with self._lock:
+                self._holder["conn"] = conn
+            return conn
+
+        return self.do_open(_factory, req)
+
+
+def _response_socket(resp: Any) -> Any:
+    raw = getattr(getattr(resp, "fp", None), "raw", None)
+    return getattr(raw, "_sock", None)
+
+
+def _abort_http_holder(conn_lock: threading.Lock, holder: dict[str, Any]) -> None:
+    """Force-abort any in-flight HTTP connect/send/read without blocking on BufferedReader."""
+    with conn_lock:
+        conn = holder.get("conn")
+        resp = holder.get("resp")
+    sockets: list[Any] = []
+    seen: set[int] = set()
+    for sock in (
+        getattr(conn, "sock", None),
+        _response_socket(getattr(conn, "_HTTPConnection__response", None)),
+        _response_socket(resp),
+    ):
+        if sock is not None and id(sock) not in seen:
+            seen.add(id(sock))
+            sockets.append(sock)
+    for sock in sockets:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except Exception:
+            pass
+        try:
+            sock.close()
+        except Exception:
+            pass
+    for target in (conn, resp):
+        if target is not None:
+            try:
+                target.close()
+            except Exception:
+                pass
+
+
+def _read_bounded_response(resp: Any, max_bytes: int = _MAX_RESPONSE_BYTES) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = resp.read(65536)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise PluginError(
+                INTERNAL,
+                f"Whisper server response exceeded {max_bytes // (1024 * 1024)} MB limit.",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _reject_unsupported_translate_model(task: str, model: str) -> None:
+    if task != "translate":
+        return
+    if "parakeet" in (model or "").lower():
+        raise PluginError(
+            INVALID_CONFIG,
+            "Parakeet models support same-language transcription only and cannot translate "
+            "audio directly to English. Select a Whisper model (such as Whisper Large-v3-Turbo "
+            "or Large-v3) for direct translation, or transcribe in the source language and "
+            "translate with AI Subtitle Translator.",
+        )
+
+
+def _validate_srt_response(content: bytes) -> None:
+    text = (content or b"").decode("utf-8", errors="replace").strip()
+    if not text:
+        return
+    if _SRT_TIMECODE_RE.search(text):
+        return
+    preview = text[:160].replace("\n", " ")
+    raise PluginError(
+        DEPENDENCY_UNAVAILABLE,
+        f"Whisper server returned non-SRT output: {preview}",
+    )
+
+
 class WhisperHttpClient:
     def __init__(self, base_url: str, api_key: str | None = None):
         self.base_url = base_url.rstrip("/")
         self.api_key = (api_key or "").strip()
 
     def _headers(self, extra: dict[str, str] | None = None) -> dict[str, str]:
-        headers = {"User-Agent": "BazarrPluginHub/WhisperAI/2.0"}
+        headers = {"User-Agent": "BazarrPluginHub/WhisperAI/2.3"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         if extra:
             headers.update(extra)
         return headers
 
-    def get(self, url: str, timeout: int) -> tuple[int, bytes, str]:
-        request = urllib.request.Request(url, headers=self._headers(), method="GET")
-        try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
+    def _open_request(
+        self,
+        request: urllib.request.Request,
+        *,
+        timeout: int,
+        ctx: Any = None,
+    ) -> tuple[int, bytes, str]:
+        host = (urllib.parse.urlsplit(request.full_url).hostname or "").lower()
+        is_loopback = host in {"127.0.0.1", "localhost", "::1"}
+        if ctx is None:
+            opener = (
+                urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                if is_loopback
+                else urllib.request.build_opener()
+            )
+            with opener.open(request, timeout=timeout) as response:  # noqa: S310
                 return (
                     int(response.status),
-                    response.read(),
+                    _read_bounded_response(response),
                     response.headers.get("Content-Type", ""),
                 )
+
+        conn_lock = threading.Lock()
+        holder: dict[str, Any] = {}
+        done = threading.Event()
+        cancelled_flag = threading.Event()
+        result_box: dict[str, Any] = {}
+        handlers: list[Any] = [
+            _TrackingHTTPHandler(conn_lock, holder),
+            _TrackingHTTPSHandler(conn_lock, holder),
+        ]
+        if is_loopback:
+            handlers.insert(0, urllib.request.ProxyHandler({}))
+        opener = urllib.request.build_opener(*handlers)
+
+        def _run() -> None:
+            try:
+                resp = opener.open(request, timeout=timeout)
+                with conn_lock:
+                    holder["resp"] = resp
+                try:
+                    result_box["value"] = (
+                        int(resp.status),
+                        _read_bounded_response(resp),
+                        resp.headers.get("Content-Type", ""),
+                    )
+                finally:
+                    try:
+                        resp.close()
+                    except Exception:
+                        pass
+            except BaseException as exc:
+                result_box["error"] = exc
+            finally:
+                done.set()
+
+        worker = threading.Thread(
+            target=_run, name="whisper-http-request", daemon=True
+        )
+        worker.start()
+        while not done.wait(timeout=0.25):
+            if getattr(ctx, "cancelled", False):
+                cancelled_flag.set()
+                _abort_http_holder(conn_lock, holder)
+                break
+        done.wait(timeout=2.0)
+        if cancelled_flag.is_set() or getattr(ctx, "cancelled", False):
+            raise PluginError(CANCELLED, "WhisperAI request cancelled.")
+        if "error" in result_box:
+            raise result_box["error"]
+        return result_box["value"]
+
+    def get(
+        self, url: str, timeout: int, *, ctx: Any = None
+    ) -> tuple[int, bytes, str]:
+        request = urllib.request.Request(url, headers=self._headers(), method="GET")
+        try:
+            return self._open_request(request, timeout=timeout, ctx=ctx)
         except urllib.error.HTTPError as exc:
             body = exc.read() if hasattr(exc, "read") else b""
             return (
@@ -1244,6 +1485,35 @@ class WhisperHttpClient:
                 body,
                 exc.headers.get("Content-Type", "") if exc.headers else "",
             )
+
+    def post_empty(
+        self, url: str, *, timeout: int, ctx: Any = None
+    ) -> tuple[int, bytes, str]:
+        request = urllib.request.Request(
+            url, data=b"", headers=self._headers(), method="POST"
+        )
+        try:
+            return self._open_request(request, timeout=timeout, ctx=ctx)
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            try:
+                raw = exc.read().decode("utf-8", errors="replace").strip()
+                if raw:
+                    detail = raw[:400]
+            except Exception:
+                detail = ""
+            raise PluginError(
+                DEPENDENCY_UNAVAILABLE if exc.code >= 500 or exc.code == 404 else INTERNAL,
+                f"Whisper server returned HTTP {exc.code}"
+                + (f": {detail}" if detail else "."),
+            ) from exc
+        except PluginError:
+            raise
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise PluginError(
+                DEPENDENCY_UNAVAILABLE,
+                _friendly_connection_error(self.base_url, exc),
+            ) from exc
 
     def post_multipart(
         self,
@@ -1253,6 +1523,7 @@ class WhisperHttpClient:
         fields: dict[str, str] | None = None,
         files: dict[str, tuple[str, bytes, str]],
         timeout: int,
+        ctx: Any = None,
     ) -> tuple[bytes, str]:
         full_url = url
         if query:
@@ -1267,8 +1538,10 @@ class WhisperHttpClient:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
-                return response.read(), response.headers.get("Content-Type", "")
+            _status, payload, resp_ct = self._open_request(
+                request, timeout=timeout, ctx=ctx
+            )
+            return payload, resp_ct
         except urllib.error.HTTPError as exc:
             detail = ""
             try:
@@ -1287,6 +1560,8 @@ class WhisperHttpClient:
                 f"Whisper server returned HTTP {exc.code}"
                 + (f": {detail}" if detail else "."),
             ) from exc
+        except PluginError:
+            raise
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise PluginError(
                 DEPENDENCY_UNAVAILABLE,
@@ -2302,6 +2577,7 @@ class WhisperPlugin(TranscriberPlugin):
             "api_modes": [
                 API_MODE_LOCAL,
                 API_MODE_LOCAL_PARAKEET,
+                API_MODE_MANAGED_GPU,
                 API_MODE_WHISPER_ASR,
                 API_MODE_OPENAI,
             ],
@@ -2309,6 +2585,7 @@ class WhisperPlugin(TranscriberPlugin):
             "languages": sorted(ALPHA3_TO_ALPHA2),
             "parakeet_languages": sorted(PARAKEET_V3_LANGUAGES),
             "supports_local_engine": True,
+            "supports_managed_gpu": True,
             "supports_model_discovery": True,
             "supports_model_download": True,
             "supports_language_detection": True,
@@ -2389,7 +2666,6 @@ class WhisperPlugin(TranscriberPlugin):
         secrets: dict[str, Any],
         ctx: Any = None,
     ) -> list[dict[str, Any]]:
-        del ctx
         if field != "model":
             return []
         api_mode = str((config or {}).get("api_mode") or API_MODE_LOCAL).strip().lower()
@@ -2400,22 +2676,25 @@ class WhisperPlugin(TranscriberPlugin):
 
         discovered: list[dict[str, str]] = []
         endpoint = str((config or {}).get("endpoint") or "").strip().rstrip("/")
+        gpu_service_id = str((config or {}).get("gpu_service_id") or "").strip()
         timeout = _as_int((config or {}).get("response_timeout_seconds"), 15, 1, 120)
         if endpoint and urllib.parse.urlsplit(endpoint).scheme in {"http", "https"}:
             client = self._client({"endpoint": endpoint}, secrets)
             models_url = f"{_openai_v1_base(endpoint)}/models"
             try:
-                status, body, _ = client.get(models_url, timeout=timeout)
+                status, body, _ = client.get(models_url, timeout=timeout, ctx=ctx)
                 if status == 200 and body:
                     discovered = _extract_models_from_openai_payload(
                         json.loads(body.decode("utf-8", errors="replace"))
                     )
+            except PluginError:
+                raise
             except Exception:
                 discovered = []
-            if not discovered:
+            if not discovered and api_mode != API_MODE_MANAGED_GPU:
                 try:
                     status, body, _ = client.get(
-                        f"{endpoint}/openapi.json", timeout=timeout
+                        f"{endpoint}/openapi.json", timeout=timeout, ctx=ctx
                     )
                     if status == 200 and body:
                         spec = json.loads(body.decode("utf-8", errors="replace"))
@@ -2430,12 +2709,23 @@ class WhisperPlugin(TranscriberPlugin):
                                         discovered.append(
                                             {"value": item.strip(), "label": item.strip()}
                                         )
+                except PluginError:
+                    raise
                 except Exception:
                     pass
 
+        if api_mode == API_MODE_MANAGED_GPU:
+            presets = (
+                CURATED_GPU_VULKAN_MODELS
+                if gpu_service_id == "whisper_gpu_vulkan"
+                else CURATED_GPU_CUDA_MODELS
+            )
+        else:
+            presets = CURATED_REMOTE_MODELS
+
         seen = {item["value"] for item in discovered}
         combined = list(discovered)
-        for preset in CURATED_REMOTE_MODELS:
+        for preset in presets:
             if preset["value"] not in seen:
                 combined.append(dict(preset))
                 seen.add(preset["value"])
@@ -2447,7 +2737,6 @@ class WhisperPlugin(TranscriberPlugin):
         secrets: dict[str, Any],
         ctx: Any = None,
     ) -> dict[str, Any]:
-        del ctx
         cfg = normalize_config(config)
         ffmpeg_version = self.ffmpeg_prober(cfg["ffmpeg_path"])
         started = time.monotonic()
@@ -2545,6 +2834,81 @@ class WhisperPlugin(TranscriberPlugin):
 
         client = self._client(cfg, secrets)
         timeout = cfg["response_timeout_seconds"]
+
+        if cfg["api_mode"] == API_MODE_MANAGED_GPU:
+            if not cfg["endpoint"]:
+                raise PluginError(
+                    DEPENDENCY_UNAVAILABLE,
+                    "No managed GPU container endpoint was supplied by Bazarr+.",
+                )
+            service_id = cfg["gpu_service_id"] or "whisper_gpu"
+            v1 = _openai_v1_base(cfg["endpoint"])
+            health_ok = False
+            models: list[dict[str, str]] = []
+            try:
+                h_status, _, _ = client.get(
+                    f"{cfg['endpoint']}/health", timeout=timeout, ctx=ctx
+                )
+                health_ok = h_status == 200
+            except PluginError:
+                raise
+            except (urllib.error.URLError, TimeoutError, OSError):
+                health_ok = False
+            try:
+                status, body, _ = client.get(
+                    f"{v1}/models", timeout=timeout, ctx=ctx
+                )
+            except PluginError:
+                raise
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                if not health_ok:
+                    raise PluginError(
+                        DEPENDENCY_UNAVAILABLE,
+                        _friendly_connection_error(cfg["endpoint"], exc),
+                    ) from exc
+                status, body = 0, b""
+            latency_ms = int((time.monotonic() - started) * 1000)
+            if status in (401, 403):
+                raise PluginError(
+                    AUTH_REQUIRED,
+                    f"Managed GPU container rejected request (HTTP {status}).",
+                )
+            if status == 200 and body:
+                try:
+                    models = _extract_models_from_openai_payload(
+                        json.loads(body.decode("utf-8", errors="replace"))
+                    )
+                except Exception:
+                    models = []
+            elif not health_ok:
+                raise PluginError(
+                    DEPENDENCY_UNAVAILABLE,
+                    f"Managed GPU container responded with HTTP {status} on {v1}/models.",
+                )
+            model_names = [m["value"] for m in models]
+            selected = cfg["model"]
+            ffmpeg_ok = bool(ffmpeg_version)
+            base_msg = (
+                f"Connected to Managed GPU Container ({service_id}) ({len(models)} models available)."
+                if models
+                else f"Connected to Managed GPU Container ({service_id})."
+            )
+            if not ffmpeg_ok:
+                base_msg = (
+                    f"{base_msg} However, ffmpeg was not found at {cfg['ffmpeg_path']!r}."
+                )
+            return {
+                "ok": ffmpeg_ok,
+                "api_mode": API_MODE_MANAGED_GPU,
+                "server": f"Managed GPU Container ({service_id})",
+                "version": f"{len(models)} models listed" if models else "Ready",
+                "latency_ms": latency_ms,
+                "ffmpeg_available": ffmpeg_ok,
+                "ffmpeg_version": ffmpeg_version,
+                "models_count": len(models),
+                "model_matched": bool(selected and selected in model_names),
+                "message": base_msg,
+            }
 
         if cfg["api_mode"] == API_MODE_OPENAI:
             v1 = _openai_v1_base(cfg["endpoint"])
@@ -2728,7 +3092,11 @@ class WhisperPlugin(TranscriberPlugin):
         path = str(request.get("video_path") or "").strip()
         if not path or not self.path_exists(path):
             raise PluginError(INVALID_CONFIG, f"Video file not found: {path}")
-        if cfg["api_mode"] in (API_MODE_OPENAI, API_MODE_LOCAL_PARAKEET):
+        if cfg["api_mode"] in (
+            API_MODE_OPENAI,
+            API_MODE_MANAGED_GPU,
+            API_MODE_LOCAL_PARAKEET,
+        ):
             return {"language": None, "supported": False}
 
         audio = self.audio_runner(
@@ -2910,7 +3278,24 @@ class WhisperPlugin(TranscriberPlugin):
                 vad_filter=cfg["vad_filter"],
                 ctx=ctx,
             )
-        elif cfg["api_mode"] == API_MODE_OPENAI:
+        elif cfg["api_mode"] in (API_MODE_OPENAI, API_MODE_MANAGED_GPU):
+            is_managed_gpu = cfg["api_mode"] == API_MODE_MANAGED_GPU
+            if is_managed_gpu and not cfg["endpoint"]:
+                raise PluginError(
+                    DEPENDENCY_UNAVAILABLE,
+                    "No managed GPU container endpoint was supplied by Bazarr+.",
+                )
+            default_remote_model = (
+                (
+                    DEFAULT_GPU_VULKAN_MODEL
+                    if cfg["gpu_service_id"] == "whisper_gpu_vulkan"
+                    else DEFAULT_GPU_CUDA_MODEL
+                )
+                if is_managed_gpu
+                else "whisper-1"
+            )
+            selected_model = cfg["model"] or default_remote_model
+            _reject_unsupported_translate_model(plan["task"], selected_model)
             audio_format = cfg["audio_format"]
             filename, mime_type, _ = AUDIO_FORMAT_SPECS[audio_format]
             audio = self.audio_runner(
@@ -2930,29 +3315,68 @@ class WhisperPlugin(TranscriberPlugin):
                 else "/audio/transcriptions"
             )
             endpoint_host = (urllib.parse.urlsplit(cfg["endpoint"]).hostname or "").lower()
-            is_groq = endpoint_host == "api.groq.com"
+            is_groq = not is_managed_gpu and endpoint_host == "api.groq.com"
             fields: dict[str, str] = {
-                "model": cfg["model"] or "whisper-1",
+                "model": selected_model,
                 "response_format": "verbose_json" if is_groq else "srt",
             }
             if plan["task"] == "transcribe":
                 lang_code = alpha3_to_alpha2(plan["input_language"])
                 if lang_code:
                     fields["language"] = lang_code
-            if endpoint_host not in {"api.openai.com", "api.groq.com"}:
+            if is_managed_gpu or endpoint_host not in {"api.openai.com", "api.groq.com"}:
                 fields["vad_filter"] = "true" if cfg["vad_filter"] else "false"
             if cfg["initial_prompt"]:
                 fields["prompt"] = cfg["initial_prompt"]
             if cfg["temperature"] is not None:
                 fields["temperature"] = str(cfg["temperature"])
-            body, _ = self._client(cfg, secrets).post_multipart(
-                f"{v1}{route}",
-                fields=fields,
-                files={"file": (filename, audio, mime_type)},
-                timeout=cfg["transcription_timeout_seconds"],
-            )
+            client = self._client(cfg, secrets)
+            try:
+                body, _ = client.post_multipart(
+                    f"{v1}{route}",
+                    fields=fields,
+                    files={"file": (filename, audio, mime_type)},
+                    timeout=cfg["transcription_timeout_seconds"],
+                    ctx=ctx,
+                )
+            except PluginError as exc:
+                msg_lower = str(exc).lower()
+                if (
+                    is_managed_gpu
+                    and "http 404" in msg_lower
+                    and (
+                        "not installed locally" in msg_lower
+                        or "post /v1/models" in msg_lower
+                    )
+                ):
+                    _check_cancelled(ctx)
+                    _report_progress(
+                        ctx, 3, 4, f"Downloading GPU model ({selected_model})..."
+                    )
+                    install_url = (
+                        f"{v1}/models/{urllib.parse.quote(selected_model, safe='/')}"
+                    )
+                    client.post_empty(
+                        install_url,
+                        timeout=cfg["transcription_timeout_seconds"],
+                        ctx=ctx,
+                    )
+                    _check_cancelled(ctx)
+                    _report_progress(
+                        ctx, 3, 4, f"Transcribing on GPU ({selected_model})"
+                    )
+                    body, _ = client.post_multipart(
+                        f"{v1}{route}",
+                        fields=fields,
+                        files={"file": (filename, audio, mime_type)},
+                        timeout=cfg["transcription_timeout_seconds"],
+                        ctx=ctx,
+                    )
+                else:
+                    raise
             if is_groq:
                 body = _verbose_json_to_srt(body)
+            _validate_srt_response(body)
         else:
             audio = self.audio_runner(
                 path,

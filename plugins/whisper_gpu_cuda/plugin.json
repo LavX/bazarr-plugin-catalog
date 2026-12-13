@@ -3,8 +3,12 @@
   "dependencies": {
     "requirements": []
   },
-  "description": "Runs Faster-Whisper (Large-v3-Turbo and Large-v3) with Silero VAD on NVIDIA GPUs (CUDA) inside an isolated managed container (~8.6 GB image; models auto-download into persistent cache).",
+  "description": "Extends WhisperAI with GPU acceleration via Faster-Whisper (Large-v3-Turbo and Large-v3) and Silero VAD on NVIDIA GPUs (CUDA) inside an isolated managed container (~8.6 GB image; models auto-download into persistent cache).",
   "endpoints": [],
+  "extends": {
+    "capability": "whisper.transcriber.v1",
+    "id": "whisper"
+  },
   "files": {
     "README.md": "719b26427bfd7d069bbf4ed054dbaa382e07fcaa826442c843443ef090934294"
   },
@@ -40,5 +44,5 @@
     "repo": "LavX/bazarr-plugin-catalog",
     "type": "github"
   },
-  "version": "0.8.3"
+  "version": "0.9.0"
 }

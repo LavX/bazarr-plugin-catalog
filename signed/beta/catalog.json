@@ -1,8 +1,8 @@
 {
   "channel": "beta",
-  "expires": "2027-03-12T15:38:11Z",
+  "expires": "2027-03-13T08:38:01Z",
   "name": "Bazarr+ Plugin Catalog",
-  "not_before": "2026-12-12T15:38:11Z",
+  "not_before": "2026-12-13T08:38:01Z",
   "plugins": [
     {
       "manifest": {
@@ -112,10 +112,10 @@
             },
             {
               "hashes": [
-                "sha256:443bf89e75fe32e1fa869b6b0163a7a989d41ab982749452ce75564a29892ebf"
+                "sha256:8926327225756b6852bd915c121fc5c5dbf9bc7668049c4f2234ac2feb4fde8a"
               ],
               "name": "lavx-ai-subtitle-translator",
-              "version": "2.4.0rc1"
+              "version": "2.4.0"
             },
             {
               "hashes": [
@@ -1439,7 +1439,7 @@
           "repo": "LavX/bazarr-plugin-catalog",
           "type": "github"
         },
-        "version": "2.4.0-rc.1"
+        "version": "2.4.0"
       }
     },
     {
@@ -2047,6 +2047,6 @@
   ],
   "providers": [],
   "schema_version": 2,
-  "signed_version": 1797089891,
-  "source_commit": "ee4612e1df72824a64e5b5d9de91f577311523ab"
+  "signed_version": 1797151081,
+  "source_commit": "9d5f1531edce7bcf12d79cdb7da5d10f63a12989"
 }

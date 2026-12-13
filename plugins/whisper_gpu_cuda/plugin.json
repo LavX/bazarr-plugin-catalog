@@ -1,0 +1,44 @@
+{
+  "bundle_sha256": "e7721b32fb82a641dbe1a163dbe6f9ce487d307bad2446d8ccaea55c25c1a05a",
+  "dependencies": {
+    "requirements": []
+  },
+  "description": "Runs Faster-Whisper (Large-v3-Turbo and Large-v3) with Silero VAD on NVIDIA GPUs (CUDA) inside an isolated managed container (~8.6 GB image; models auto-download into persistent cache).",
+  "endpoints": [],
+  "files": {
+    "README.md": "719b26427bfd7d069bbf4ed054dbaa382e07fcaa826442c843443ef090934294"
+  },
+  "id": "whisper_gpu_cuda",
+  "kind": "service",
+  "kind_api": "bazarr.service.v1",
+  "min_host_version": "2.8.1",
+  "name": "Whisper GPU (NVIDIA CUDA)",
+  "permissions": [
+    "docker",
+    "network"
+  ],
+  "platforms": [
+    "linux-x86_64",
+    "linux-aarch64"
+  ],
+  "provides": [
+    "whisper_gpu.v1",
+    "whisper_gpu_cuda.v1"
+  ],
+  "requires": [],
+  "runtime": {
+    "artifact": "oci",
+    "image": "ghcr.io/speaches-ai/speaches",
+    "index_digest": "sha256:6ec12ebf890a17e0d4b242a8ba9e0eb1fb836e60e8a3c857aea9838d541579ac",
+    "process": "daemon"
+  },
+  "schema_version": 2,
+  "source": {
+    "commit": "0000000000000000000000000000000000000000",
+    "path": "plugins/whisper_gpu_cuda",
+    "ref": "main",
+    "repo": "LavX/bazarr-plugin-catalog",
+    "type": "github"
+  },
+  "version": "0.8.3"
+}

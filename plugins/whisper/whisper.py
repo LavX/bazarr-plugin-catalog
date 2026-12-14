@@ -2722,13 +2722,23 @@ class WhisperPlugin(TranscriberPlugin):
             )
         else:
             presets = CURATED_REMOTE_MODELS
+        # One option per mode carries recommended=True so a settings form can swap it in when the
+        # previous mode's model is not offered here. Whisper ASR servers pick their own default.
+        if api_mode == API_MODE_MANAGED_GPU:
+            recommended = presets[0]["value"]
+        elif api_mode == API_MODE_OPENAI:
+            recommended = "whisper-1"
+        else:
+            recommended = ""
 
         seen = {item["value"] for item in discovered}
-        combined = list(discovered)
+        combined: list[dict[str, Any]] = [dict(item) for item in discovered]
         for preset in presets:
             if preset["value"] not in seen:
                 combined.append(dict(preset))
                 seen.add(preset["value"])
+        for item in combined:
+            item["recommended"] = bool(recommended) and item["value"] == recommended
         return combined
 
     def test(

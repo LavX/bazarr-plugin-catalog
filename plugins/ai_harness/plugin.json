@@ -32,6 +32,29 @@
     "process": "daemon"
   },
   "schema_version": 2,
+  "service_spec": {
+    "env": {
+      "DISABLE_AUTOUPDATER": "1",
+      "HARNESS_PORT": "8195",
+      "OPENCODE_DISABLE_AUTOUPDATE": "1"
+    },
+    "gpu_profile": "none",
+    "health_path": "/health",
+    "health_start_period_seconds": 20,
+    "idle_timeout_seconds": 600,
+    "memory_mb": 1536,
+    "pids_limit": 256,
+    "port": 8195,
+    "pull_deadline_seconds": 900,
+    "pull_idle_timeout_seconds": 120,
+    "read_only_rootfs": true,
+    "route_profile": "ai_harness",
+    "shm_mb": 64,
+    "startup_timeout_seconds": 300,
+    "tmpfs": {
+      "/tmp": "512m"
+    }
+  },
   "source": {
     "commit": "0000000000000000000000000000000000000000",
     "path": "plugins/ai_harness",
@@ -39,5 +62,5 @@
     "repo": "LavX/bazarr-plugin-catalog",
     "type": "github"
   },
-  "version": "0.1.0"
+  "version": "0.1.1"
 }

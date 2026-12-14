@@ -34,6 +34,29 @@
     "process": "daemon"
   },
   "schema_version": 2,
+  "service_spec": {
+    "env": {
+      "CAPTCHA_SOLVER": "none",
+      "LOG_HTML": "false",
+      "LOG_LEVEL": "warning"
+    },
+    "gpu_profile": "none",
+    "health_path": "/health",
+    "health_start_period_seconds": 20,
+    "idle_timeout_seconds": 600,
+    "memory_mb": 1536,
+    "pids_limit": 512,
+    "port": 8191,
+    "pull_deadline_seconds": 900,
+    "pull_idle_timeout_seconds": 120,
+    "read_only_rootfs": false,
+    "route_profile": "flaresolverr",
+    "shm_mb": 256,
+    "startup_timeout_seconds": 120,
+    "tmpfs": {
+      "/tmp": "256m"
+    }
+  },
   "source": {
     "commit": "0000000000000000000000000000000000000000",
     "path": "plugins/flaresolverr",
@@ -41,5 +64,5 @@
     "repo": "LavX/bazarr-plugin-catalog",
     "type": "github"
   },
-  "version": "3.5.2"
+  "version": "3.5.2.1"
 }

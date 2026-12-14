@@ -36,6 +36,31 @@
     "process": "daemon"
   },
   "schema_version": 2,
+  "service_spec": {
+    "cache_volume": "/home/ubuntu/.cache/huggingface",
+    "env": {
+      "TRANSCRIBE_BACKEND": "vulkan",
+      "UVICORN_HOST": "0.0.0.0",
+      "UVICORN_PORT": "8000"
+    },
+    "gpu_help": "The Docker host needs an AMD or Intel GPU exposing /dev/dri render nodes with Vulkan drivers installed.",
+    "gpu_profile": "vulkan",
+    "health_path": "/health",
+    "health_start_period_seconds": 30,
+    "idle_timeout_seconds": 600,
+    "memory_mb": 6144,
+    "pids_limit": 512,
+    "port": 8000,
+    "pull_deadline_seconds": 3600,
+    "pull_idle_timeout_seconds": 300,
+    "read_only_rootfs": false,
+    "route_profile": "openai_audio",
+    "shm_mb": 256,
+    "startup_timeout_seconds": 3600,
+    "tmpfs": {
+      "/tmp": "1024m"
+    }
+  },
   "source": {
     "commit": "0000000000000000000000000000000000000000",
     "path": "plugins/whisper_gpu_vulkan",
@@ -43,5 +68,5 @@
     "repo": "LavX/bazarr-plugin-catalog",
     "type": "github"
   },
-  "version": "0.10.0"
+  "version": "0.10.1"
 }

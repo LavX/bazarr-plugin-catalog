@@ -11,8 +11,8 @@ Official catalog of translator and managed service plugins for the **[Bazarr+](h
 | --- | --- | --- | --- |
 | [`ai_translator`](plugins/ai_translator/) | `translator` | 2.3.0 | AI subtitle translation using Claude (Anthropic), OpenRouter, Google Gemini, OpenAI-compatible endpoints, or managed AI CLI harnesses. |
 | [`google_translate`](plugins/google_translate/) | `translator` | 0.1.1 | Free translation through Google's public translation page with baked wheels. |
-| [`flaresolverr`](plugins/flaresolverr/) | `service` | 3.5.2 | Managed FlareSolverr container service pinned by multi-arch OCI index digest. |
-| [`ai_harness`](plugins/ai_harness/) | `service` | 0.1.0 | Managed AI Harness container service running Claude Code, Codex CLI, and OpenCode translators, pinned by multi-arch OCI index digest. |
+| [`flaresolverr`](plugins/flaresolverr/) | `service` | 3.5.2.1 | Managed FlareSolverr container service pinned by multi-arch OCI index digest. |
+| [`ai_harness`](plugins/ai_harness/) | `service` | 0.1.1 | Managed AI Harness container service running Claude Code, Codex CLI, and OpenCode translators, pinned by multi-arch OCI index digest. |
 
 ## Verification
 

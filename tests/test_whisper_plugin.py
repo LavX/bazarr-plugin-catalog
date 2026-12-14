@@ -1628,6 +1628,49 @@ class WhisperPluginBehaviorTests(unittest.TestCase):
             release.set()
             t.join(timeout=2.0)
 
+    def test_http_client_does_not_treat_sdk_asyncio_event_cancelled_as_truthy(self):
+        import asyncio
+        import socket
+        import threading
+
+        ready = threading.Event()
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.bind(("127.0.0.1", 0))
+        port = srv.getsockname()[1]
+        srv.listen(1)
+
+        def _serve():
+            ready.set()
+            conn, _ = srv.accept()
+            try:
+                conn.recv(4096)
+                conn.sendall(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"data\":[]}"
+                )
+            finally:
+                conn.close()
+                srv.close()
+
+        t = threading.Thread(target=_serve, daemon=True)
+        t.start()
+        ready.wait(timeout=2.0)
+
+        class _SdkLikeCtx:
+            def __init__(self):
+                self.cancelled = asyncio.Event()
+                self.is_cancelled = False
+
+        ctx = _SdkLikeCtx()
+        client = self.mod.WhisperHttpClient(f"http://127.0.0.1:{port}")
+        try:
+            status, body, _ = client.get(
+                f"http://127.0.0.1:{port}/v1/models", timeout=5, ctx=ctx
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(body, b'{"data":[]}')
+        finally:
+            t.join(timeout=2.0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,8 +1,8 @@
 {
   "channel": "beta",
-  "expires": "2027-03-14T11:09:29Z",
+  "expires": "2027-03-14T13:23:00Z",
   "name": "Bazarr+ Plugin Catalog",
-  "not_before": "2026-12-14T11:09:29Z",
+  "not_before": "2026-12-14T13:23:00Z",
   "plugins": [
     {
       "manifest": {
@@ -1662,7 +1662,7 @@
     },
     {
       "manifest": {
-        "bundle_sha256": "e659016139944c40b3e7ec7f087fd5060c4254518285e7d4324907eac3c150be",
+        "bundle_sha256": "8ae8f18e81db1939394ec2e2923579dae00e17584ca08703f404a09f253e349e",
         "dependencies": {
           "requirements": [
             {
@@ -1786,7 +1786,7 @@
         "entry_class": "WhisperPlugin",
         "entry_module": "whisper",
         "files": {
-          "whisper.py": "1f4ab342b0b8ce5484d75cbc133297bdf319932442d8bf6ca7957afc94cc3c78"
+          "whisper.py": "69014b75776a9799877e3807d713f1e86f5b8fe793b72641115f935ab0ca019f"
         },
         "id": "whisper",
         "kind": "transcriber",
@@ -2457,7 +2457,7 @@
           "repo": "LavX/bazarr-plugin-catalog",
           "type": "github"
         },
-        "version": "2.4.0"
+        "version": "2.4.1"
       }
     },
     {
@@ -2612,6 +2612,6 @@
   ],
   "providers": [],
   "schema_version": 2,
-  "signed_version": 1797246569,
-  "source_commit": "9b4cf9af5f56367a094b28595c69d89e831e5bd4"
+  "signed_version": 1797254580,
+  "source_commit": "bbb7b2ad27d0e5a074b2d2490f21e8b5d11a94a3"
 }

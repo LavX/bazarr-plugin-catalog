@@ -1461,12 +1461,12 @@ class WhisperHttpClient:
         )
         worker.start()
         while not done.wait(timeout=0.25):
-            if getattr(ctx, "cancelled", False):
+            if _ctx_is_cancelled(ctx):
                 cancelled_flag.set()
                 _abort_http_holder(conn_lock, holder)
                 break
         done.wait(timeout=2.0)
-        if cancelled_flag.is_set() or getattr(ctx, "cancelled", False):
+        if cancelled_flag.is_set() or _ctx_is_cancelled(ctx):
             raise PluginError(CANCELLED, "WhisperAI request cancelled.")
         if "error" in result_box:
             raise result_box["error"]
@@ -1830,8 +1830,21 @@ def plan_transcription(
     }
 
 
+def _ctx_is_cancelled(ctx: Any) -> bool:
+    if ctx is None:
+        return False
+    is_cancelled = getattr(ctx, "is_cancelled", None)
+    if is_cancelled is not None:
+        return bool(is_cancelled() if callable(is_cancelled) else is_cancelled)
+    cancelled = getattr(ctx, "cancelled", False)
+    is_set = getattr(cancelled, "is_set", None)
+    if callable(is_set):
+        return bool(is_set())
+    return bool(cancelled)
+
+
 def _check_cancelled(ctx: Any) -> None:
-    if ctx is not None and getattr(ctx, "is_cancelled", False):
+    if _ctx_is_cancelled(ctx):
         raise PluginError(CANCELLED, "Whisper transcription was cancelled.")
 
 

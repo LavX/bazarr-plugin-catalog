@@ -26,6 +26,10 @@ class AutoBumpTests(unittest.TestCase):
     def test_bump_ai_harness_updates_digest_and_increments_patch(self):
         root = self.make_root()
         new_digest = "sha256:" + "1" * 64
+        major, minor, patch = json.loads(
+            (root / "plugins/ai_harness/plugin.json").read_text(encoding="utf-8")
+        )["version"].split(".")
+        expected = f"{major}.{minor}.{int(patch) + 1}"
         result = auto_bump.apply_event(
             root,
             "service-image-release",
@@ -37,10 +41,11 @@ class AutoBumpTests(unittest.TestCase):
             },
         )
         self.assertTrue(result["changed"])
-        self.assertEqual(result["version"], "0.1.1")
+        self.assertEqual(result["version"], expected)
         manifest = json.loads((root / "plugins/ai_harness/plugin.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["runtime"]["index_digest"], new_digest)
-        self.assertEqual(manifest["version"], "0.1.1")
+        self.assertEqual(manifest["version"], expected)
+        self.assertIn("service_spec", manifest)
         cli.validate_catalog(root)
 
     def test_bump_ai_harness_same_digest_is_noop(self):

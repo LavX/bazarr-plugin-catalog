@@ -3,8 +3,12 @@
   "dependencies": {
     "requirements": []
   },
-  "description": "Runs Faster-Whisper (Large-v3-Turbo and Large-v3) with Silero VAD on NVIDIA GPUs (CUDA) inside an isolated managed container (~8.6 GB image; models auto-download into persistent cache).",
+  "description": "Extends WhisperAI with GPU acceleration via Faster-Whisper (Large-v3-Turbo and Large-v3) and Silero VAD on NVIDIA GPUs (CUDA) inside an isolated managed container (~8.6 GB image; models auto-download into persistent cache).",
   "endpoints": [],
+  "extends": {
+    "capability": "whisper.transcriber.v1",
+    "id": "whisper"
+  },
   "files": {
     "README.md": "719b26427bfd7d069bbf4ed054dbaa382e07fcaa826442c843443ef090934294"
   },
@@ -33,6 +37,31 @@
     "process": "daemon"
   },
   "schema_version": 2,
+  "service_spec": {
+    "cache_volume": "/home/ubuntu/.cache/huggingface",
+    "env": {
+      "UVICORN_HOST": "0.0.0.0",
+      "UVICORN_PORT": "8000",
+      "WHISPER__INFERENCE_DEVICE": "cuda"
+    },
+    "gpu_help": "Install the NVIDIA Container Toolkit on the Docker host, register the nvidia runtime with Docker, then restart Docker.",
+    "gpu_profile": "cuda",
+    "health_path": "/health",
+    "health_start_period_seconds": 30,
+    "idle_timeout_seconds": 600,
+    "memory_mb": 8192,
+    "pids_limit": 512,
+    "port": 8000,
+    "pull_deadline_seconds": 3600,
+    "pull_idle_timeout_seconds": 300,
+    "read_only_rootfs": false,
+    "route_profile": "openai_audio",
+    "shm_mb": 512,
+    "startup_timeout_seconds": 3600,
+    "tmpfs": {
+      "/tmp": "1024m"
+    }
+  },
   "source": {
     "commit": "0000000000000000000000000000000000000000",
     "path": "plugins/whisper_gpu_cuda",
@@ -40,5 +69,5 @@
     "repo": "LavX/bazarr-plugin-catalog",
     "type": "github"
   },
-  "version": "0.8.3"
+  "version": "0.9.1"
 }

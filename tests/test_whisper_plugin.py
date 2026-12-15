@@ -1671,6 +1671,26 @@ class WhisperPluginBehaviorTests(unittest.TestCase):
         finally:
             t.join(timeout=2.0)
 
+    def test_parakeet_files_pin_immutable_revision_and_valid_sha256(self):
+        import re
+
+        rev = self.mod.PARAKEET_MODEL_REVISION
+        self.assertRegex(rev, r"^[0-9a-f]{40}$")
+        spec = self.mod.PARAKEET_MODELS[self.mod.DEFAULT_LOCAL_PARAKEET_MODEL]
+        by_name = {fname: (url, digest) for fname, url, digest in spec["files"]}
+        self.assertEqual(
+            set(by_name),
+            {"encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"},
+        )
+        for fname, (url, digest) in by_name.items():
+            self.assertNotIn("/resolve/main/", url)
+            self.assertIn(f"/resolve/{rev}/{fname}", url)
+            self.assertIsNotNone(re.fullmatch(r"[0-9a-f]{64}", digest))
+        self.assertEqual(
+            by_name["encoder.int8.onnx"][1],
+            "269c3819b33395c9a85b68afa6378d76cb52ccb2f38cb9e657285c23e0a1ebe8",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

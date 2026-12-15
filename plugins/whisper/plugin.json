@@ -1,5 +1,5 @@
 {
-  "bundle_sha256": "4d217cf6c0036a0ad9bdc42c895a7a6e658254f5dad82f0e90a532feff95ccea",
+  "bundle_sha256": "1d67402eb831ce809e9839227fcc0159deca76d27eb08a3a603bbc171ae300ed",
   "dependencies": {
     "requirements": [
       {
@@ -123,7 +123,7 @@
   "entry_class": "WhisperPlugin",
   "entry_module": "whisper",
   "files": {
-    "whisper.py": "ab088343c48a4449a2c96170cfdf8b975f3d805064ada6e22c6bb43a5036909b"
+    "whisper.py": "9ff721fbfe8faacdedfe209633d67023284f08a9d4699c4d0b69fdf9fa5e728e"
   },
   "id": "whisper",
   "kind": "transcriber",
@@ -794,5 +794,5 @@
     "repo": "LavX/bazarr-plugin-catalog",
     "type": "github"
   },
-  "version": "2.4.2"
+  "version": "2.5.0"
 }

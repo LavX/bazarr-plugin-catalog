@@ -10,6 +10,7 @@ Subgen and OpenAI-compatible Audio API servers for GPU or remote hosting.
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import http.client
 import ipaddress
@@ -39,8 +40,27 @@ from bazarr_plugin_sdk.errors import (
 from bazarr_plugin_sdk.transcriber.v1 import KIND_API, TranscriberPlugin
 
 PLUGIN_ID = "whisper"
+PLUGIN_VERSION = "2.5.0"
+USER_AGENT = f"BazarrPluginHub/WhisperAI/{PLUGIN_VERSION}"
 PCM_MIME_TYPE = "application/octet-stream"
 DETECT_SAMPLE_SECONDS = 30
+
+_PROGRESS_TOTAL = 1000
+_PROGRESS_DETECT_START = 10
+_PROGRESS_EXTRACT_START = 30
+_PROGRESS_EXTRACT_END = 180
+_PROGRESS_VAD_START = 180
+_PROGRESS_VAD_END = 280
+_PROGRESS_TRANSCRIBE_START = 220
+_PROGRESS_REMOTE_START = 240
+_PROGRESS_TRANSCRIBE_END = 950
+_PROGRESS_POSTPROCESS = 960
+_REMOTE_PROGRESS_INTERVAL = 1.0
+
+_FFMPEG_DURATION_RE = re.compile(
+    r"Duration:\s*(\d{1,3}):(\d{2}):(\d{2}(?:\.\d+)?)"
+)
+_FFMPEG_TIME_RE = re.compile(r"time=(\d{1,3}):(\d{2}):(\d{2}(?:\.\d+)?)")
 
 API_MODE_LOCAL = "local"
 API_MODE_LOCAL_PARAKEET = "local_parakeet"
@@ -952,6 +972,7 @@ def _download_file_verified(
     timeout: int = 300,
     ctx: Any = None,
     validate_ggml_magic: bool = False,
+    progress_label: str | None = None,
 ) -> int:
     _validate_download_url(url)
     if destination.is_symlink():
@@ -966,7 +987,7 @@ def _download_file_verified(
     written = 0
     request = urllib.request.Request(
         url,
-        headers={"User-Agent": "BazarrPluginHub/WhisperAI/2.2"},
+        headers={"User-Agent": USER_AGENT},
         method="GET",
     )
     opener = urllib.request.build_opener(_SafeHttpsRedirectHandler())
@@ -983,6 +1004,7 @@ def _download_file_verified(
                     f"Model download returned unexpected HTTP status {status}.",
                 )
             raw_len = response.headers.get("Content-Length") if getattr(response, "headers", None) else None
+            declared_bytes: int | None = None
             if raw_len is not None:
                 try:
                     declared_bytes = int(str(raw_len).strip())
@@ -994,6 +1016,7 @@ def _download_file_verified(
                         "Downloaded model exceeds the 8 GiB safety limit.",
                     )
             magic_checked = False
+            last_reported_pct = -1
             while True:
                 _check_cancelled(ctx)
                 chunk = response.read(1024 * 1024)
@@ -1018,6 +1041,16 @@ def _download_file_verified(
                 handle.write(chunk)
                 if expected_sha256:
                     hasher.update(chunk)
+                if progress_label and declared_bytes and declared_bytes > 0:
+                    pct = min(99, round((written * 100.0) / declared_bytes))
+                    if pct != last_reported_pct:
+                        last_reported_pct = pct
+                        _report_progress(
+                            ctx,
+                            min(written, declared_bytes),
+                            declared_bytes,
+                            f"{progress_label} ({pct}%)",
+                        )
         if written == 0:
             raise PluginError(DEPENDENCY_UNAVAILABLE, "Downloaded model file was empty.")
         if validate_ggml_magic and (len(header) < 4 or bytes(header[:4]) not in VALID_GGML_MAGICS):
@@ -1399,7 +1432,7 @@ class WhisperHttpClient:
         self.api_key = (api_key or "").strip()
 
     def _headers(self, extra: dict[str, str] | None = None) -> dict[str, str]:
-        headers = {"User-Agent": "BazarrPluginHub/WhisperAI/2.3"}
+        headers = {"User-Agent": USER_AGENT}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         if extra:
@@ -1661,6 +1694,68 @@ def _terminate_process(proc: subprocess.Popen[bytes]) -> None:
             pass
 
 
+def _format_clock(seconds: float) -> str:
+    total = max(0, round(float(seconds)))
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours > 0:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes:02d}:{secs:02d}"
+
+
+def _parse_ffmpeg_hms(match: re.Match[str]) -> float:
+    return (
+        int(match.group(1)) * 3600.0
+        + int(match.group(2)) * 60.0
+        + float(match.group(3))
+    )
+
+
+def _read_pipe_chunk(pipe: Any, size: int) -> bytes:
+    read1 = getattr(pipe, "read1", None)
+    if callable(read1):
+        return read1(size)
+    return pipe.read(size)
+
+
+def _emit_extract_progress(
+    ctx: Any,
+    elapsed_sec: float,
+    duration_sec: float | None,
+    meta: dict[str, float | None],
+) -> None:
+    if duration_sec is not None and duration_sec > 0:
+        meta["duration_sec"] = duration_sec
+    effective_duration = meta.get("duration_sec")
+    span = _PROGRESS_EXTRACT_END - _PROGRESS_EXTRACT_START
+    if effective_duration and effective_duration > 0:
+        ratio = max(0.0, min(1.0, elapsed_sec / effective_duration))
+        pct = round(ratio * 100)
+        done = _PROGRESS_EXTRACT_START + round(ratio * span)
+        _report_progress(
+            ctx,
+            done,
+            _PROGRESS_TOTAL,
+            f"Extracting audio with ffmpeg ({pct}%)",
+        )
+    elif elapsed_sec > 0:
+        ratio = elapsed_sec / (elapsed_sec + 300.0)
+        done = _PROGRESS_EXTRACT_START + round(ratio * max(1, span - 10))
+        _report_progress(
+            ctx,
+            done,
+            _PROGRESS_TOTAL,
+            f"Extracting audio with ffmpeg ({_format_clock(elapsed_sec)})",
+        )
+
+
+def _safe_extract_callback(
+    callback: Any, elapsed_sec: float, duration_sec: float | None
+) -> None:
+    with contextlib.suppress(Exception):
+        callback(elapsed_sec, duration_sec)
+
+
 def extract_audio(
     path: str,
     ffmpeg_path: str,
@@ -1670,6 +1765,7 @@ def extract_audio(
     max_duration_seconds: int | None = None,
     output_format: str = "pcm",
     ctx: Any = None,
+    on_progress: Any = None,
 ) -> bytes:
     _check_cancelled(ctx)
     command = [str(ffmpeg_path), "-nostdin", "-i", str(path)]
@@ -1709,31 +1805,86 @@ def extract_audio(
 
     stdout_chunks: list[bytes] = []
     stderr_chunks: list[bytes] = []
+    progress_lock = threading.Lock()
+    progress_state: dict[str, float | None] = {
+        "duration_sec": None,
+        "last_elapsed": -1.0,
+        "last_ts": 0.0,
+    }
 
-    def _drain(pipe: Any, sink: list[bytes], max_bytes: int | None = None) -> None:
+    def _maybe_report(elapsed_sec: float, duration_sec: float | None) -> None:
+        if on_progress is None:
+            return
+        now = time.monotonic()
+        with progress_lock:
+            if duration_sec is not None and duration_sec > 0:
+                if max_duration_seconds:
+                    duration_sec = min(duration_sec, float(max_duration_seconds))
+                progress_state["duration_sec"] = duration_sec
+            known_dur = progress_state["duration_sec"]
+            last_elapsed = float(progress_state["last_elapsed"] or -1.0)
+            last_ts = float(progress_state["last_ts"] or 0.0)
+            if elapsed_sec <= last_elapsed:
+                return
+            if now - last_ts < 0.15 and (known_dur is None or elapsed_sec < known_dur):
+                return
+            progress_state["last_elapsed"] = elapsed_sec
+            progress_state["last_ts"] = now
+        _safe_extract_callback(on_progress, elapsed_sec, known_dur)
+
+    def _drain_stdout(pipe: Any) -> None:
         total = 0
         try:
-            while True:
-                chunk = pipe.read(65536)
-                if not chunk:
-                    break
-                if max_bytes is None:
-                    sink.append(chunk)
-                elif total < max_bytes:
-                    sink.append(chunk[: max_bytes - total])
-                total += len(chunk)
-        except Exception:
-            pass
+            with contextlib.suppress(OSError, ValueError):
+                while True:
+                    chunk = pipe.read(65536)
+                    if not chunk:
+                        break
+                    stdout_chunks.append(chunk)
+                    total += len(chunk)
+                    if output_format == "pcm" and on_progress is not None:
+                        _maybe_report(total / 32000.0, None)
         finally:
-            try:
+            with contextlib.suppress(OSError, ValueError):
                 pipe.close()
-            except Exception:
-                pass
 
-    t_out = threading.Thread(target=_drain, args=(proc.stdout, stdout_chunks, None), daemon=True)
-    t_err = threading.Thread(
-        target=_drain, args=(proc.stderr, stderr_chunks, 1024 * 1024), daemon=True
-    )
+    def _drain_stderr(pipe: Any) -> None:
+        total = 0
+        max_bytes = 1024 * 1024
+        tail = ""
+        try:
+            with contextlib.suppress(OSError, ValueError):
+                while True:
+                    chunk = _read_pipe_chunk(pipe, 4096)
+                    if not chunk:
+                        break
+                    if total < max_bytes:
+                        stderr_chunks.append(chunk[: max_bytes - total])
+                    total += len(chunk)
+                    if on_progress is not None:
+                        tail = (tail + chunk.decode("utf-8", errors="replace"))[-4096:]
+                        dur_val: float | None = None
+                        if progress_state["duration_sec"] is None:
+                            dur_match = _FFMPEG_DURATION_RE.search(tail)
+                            if dur_match is not None:
+                                dur_val = _parse_ffmpeg_hms(dur_match)
+                        last_time_match = None
+                        for match in _FFMPEG_TIME_RE.finditer(tail):
+                            last_time_match = match
+                        if last_time_match is not None:
+                            _maybe_report(_parse_ffmpeg_hms(last_time_match), dur_val)
+                        elif dur_val is not None:
+                            with progress_lock:
+                                if max_duration_seconds:
+                                    dur_val = min(dur_val, float(max_duration_seconds))
+                                progress_state["duration_sec"] = dur_val
+                        tail = tail[-256:]
+        finally:
+            with contextlib.suppress(OSError, ValueError):
+                pipe.close()
+
+    t_out = threading.Thread(target=_drain_stdout, args=(proc.stdout,), daemon=True)
+    t_err = threading.Thread(target=_drain_stderr, args=(proc.stderr,), daemon=True)
     t_out.start()
     t_err.start()
 
@@ -1768,6 +1919,12 @@ def extract_audio(
         raise PluginError(INTERNAL, message or "ffmpeg failed to extract audio.")
     output = b"".join(stdout_chunks)
     stdout_chunks.clear()
+    if on_progress is not None:
+        final_dur = progress_state["duration_sec"]
+        if final_dur is None and output_format == "pcm" and output:
+            final_dur = len(output) / 32000.0
+        if final_dur and final_dur > 0:
+            _safe_extract_callback(on_progress, final_dur, final_dur)
     return output
 
 
@@ -1862,6 +2019,82 @@ def _report_progress(ctx: Any, done: int, total: int, message: str) -> None:
             ctx.progress(done, total)
 
 
+def _report_heartbeat(ctx: Any) -> None:
+    if ctx is not None and hasattr(ctx, "heartbeat"):
+        with contextlib.suppress(Exception):
+            ctx.heartbeat()
+
+
+class _RemoteProgressTicker:
+    """Emit bounded elapsed progress updates while waiting on a remote/GPU HTTP request."""
+
+    def __init__(
+        self,
+        ctx: Any,
+        *,
+        label: str,
+        start_done: int = _PROGRESS_REMOTE_START,
+        end_done: int = 900,
+        duration_sec: float | None = None,
+        expected_rtf: float = 10.0,
+        interval: float | None = None,
+    ) -> None:
+        self._ctx = ctx
+        self._label = label
+        self._start_done = start_done
+        self._end_done = end_done
+        self._duration_sec = (
+            float(duration_sec) if (duration_sec and duration_sec > 0) else None
+        )
+        self._expected_rtf = max(1.0, float(expected_rtf))
+        self._interval = max(
+            0.01,
+            float(_REMOTE_PROGRESS_INTERVAL if interval is None else interval),
+        )
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def _expected_seconds(self) -> float:
+        if self._duration_sec is not None:
+            return max(5.0, self._duration_sec / self._expected_rtf)
+        return 45.0
+
+    def _tick_loop(self) -> None:
+        started = time.monotonic()
+        expected = self._expected_seconds()
+        span = max(1, self._end_done - self._start_done)
+        while not self._stop.wait(timeout=self._interval):
+            if _ctx_is_cancelled(self._ctx):
+                return
+            elapsed = max(1, round(time.monotonic() - started))
+            ratio = min(0.95, elapsed / (elapsed + expected))
+            done = self._start_done + round(ratio * span)
+            pct = round(ratio * 100)
+            if self._duration_sec is not None:
+                msg = (
+                    f"{self._label} ({pct}%, {elapsed}s elapsed, "
+                    f"{_format_clock(self._duration_sec)} audio)"
+                )
+            else:
+                msg = f"{self._label} ({elapsed}s elapsed)"
+            _report_progress(self._ctx, done, _PROGRESS_TOTAL, msg)
+
+    def __enter__(self):
+        if self._ctx is not None and hasattr(self._ctx, "progress"):
+            self._thread = threading.Thread(
+                target=self._tick_loop,
+                name="whisper-remote-progress",
+                daemon=True,
+            )
+            self._thread.start()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+
+
 def _extract_models_from_openai_payload(payload: Any) -> list[dict[str, str]]:
     items = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(items, list):
@@ -1940,6 +2173,7 @@ class LocalWhisperEngine:
             timeout=120,
             ctx=ctx,
             validate_ggml_magic=True,
+            progress_label="Downloading Silero VAD model",
         )
         _report_progress(ctx, 2, 2, "Silero VAD model ready")
         return path
@@ -2049,6 +2283,7 @@ class LocalWhisperEngine:
                 timeout=1800,
                 ctx=ctx,
                 validate_ggml_magic=True,
+                progress_label=f"Downloading custom GGML model {stem}",
             )
             self._clear_model_cache()
             _report_progress(ctx, 2, 2, f"Custom model {stem} ready")
@@ -2073,6 +2308,7 @@ class LocalWhisperEngine:
                 timeout=1800,
                 ctx=ctx,
                 validate_ggml_magic=True,
+                progress_label=f"Downloading Whisper model {cleaned}",
             )
             self._clear_model_cache()
         size_bytes = target.stat().st_size if _is_safe_managed_file(target, self.models_dir) else 0
@@ -2214,9 +2450,16 @@ class LocalWhisperEngine:
         if audio.size == 0:
             return b""
         audio /= 32768.0
+        total_seconds = max(0.0, audio.size / 16000.0)
         vad_path: Path | None = None
         if vad_filter:
             vad_path = self.ensure_vad_model(ctx=ctx)
+            _report_progress(
+                ctx,
+                _PROGRESS_VAD_START + 20,
+                _PROGRESS_TOTAL,
+                "Running Silero VAD speech segmentation",
+            )
         model = self._load_model(
             model_name,
             threads,
@@ -2224,15 +2467,45 @@ class LocalWhisperEngine:
             custom_model_path=custom_model_path,
             ctx=ctx,
         )
+        seg_state: dict[str, Any] = {"count": 0, "last_hb": time.monotonic()}
+
+        def _on_new_segment(segment: Any) -> None:
+            with contextlib.suppress(Exception):
+                seg_state["count"] += 1
+                seg_state["last_hb"] = time.monotonic()
+                seg_end_sec = max(0.0, float(getattr(segment, "t1", 0) or 0) / 100.0)
+                if total_seconds > 0:
+                    ratio = max(0.0, min(1.0, seg_end_sec / total_seconds))
+                    pct = round(ratio * 100)
+                    done = _PROGRESS_TRANSCRIBE_START + round(
+                        ratio * (_PROGRESS_TRANSCRIBE_END - _PROGRESS_TRANSCRIBE_START)
+                    )
+                    msg = (
+                        f"Transcribing segment {seg_state['count']} "
+                        f"({_format_clock(seg_end_sec)} / {_format_clock(total_seconds)}, {pct}%)"
+                    )
+                else:
+                    done = _PROGRESS_TRANSCRIBE_START
+                    msg = f"Transcribing segment {seg_state['count']}"
+                _report_progress(ctx, done, _PROGRESS_TOTAL, msg)
+
+        def _abort_callback() -> bool:
+            if _ctx_is_cancelled(ctx):
+                return True
+            now = time.monotonic()
+            if now - seg_state["last_hb"] >= 10.0:
+                seg_state["last_hb"] = now
+                _report_heartbeat(ctx)
+            return False
+
         kwargs: dict[str, Any] = {
             "n_threads": threads,
             "translate": bool(translate),
             "print_progress": False,
             "token_timestamps": bool(word_timestamps),
             "vad": vad_path is not None,
-            "abort_callback": lambda: bool(
-                ctx is not None and getattr(ctx, "is_cancelled", False)
-            ),
+            "new_segment_callback": _on_new_segment,
+            "abort_callback": _abort_callback,
         }
         if int(beam_size) > 1:
             kwargs["beam_search"] = {
@@ -2253,6 +2526,9 @@ class LocalWhisperEngine:
             kwargs["vad_model_path"] = str(vad_path)
         segments = model.transcribe(audio, **kwargs)
         _check_cancelled(ctx)
+        _report_progress(
+            ctx, _PROGRESS_POSTPROCESS, _PROGRESS_TOTAL, "Formatting SRT subtitles"
+        )
         return _segments_to_srt(segments)
 
 
@@ -2329,6 +2605,7 @@ class LocalParakeetEngine:
             expected_sha256=SILERO_VAD_ONNX_SHA256,
             timeout=120,
             ctx=ctx,
+            progress_label="Downloading Silero VAD ONNX model",
         )
         _report_progress(ctx, 2, 2, "Silero VAD ONNX model ready")
         return path
@@ -2390,6 +2667,7 @@ class LocalParakeetEngine:
                 expected_sha256=expected_sha,
                 timeout=1800,
                 ctx=ctx,
+                progress_label=f"Downloading Parakeet file {filename} ({idx}/{total_steps})",
             )
         return {
             "model": cleaned,
@@ -2454,7 +2732,15 @@ class LocalParakeetEngine:
             return
 
         vad_path = self.ensure_vad_model(ctx=ctx)
+        import numpy as np
         import sherpa_onnx
+
+        _report_progress(
+            ctx,
+            _PROGRESS_VAD_START,
+            _PROGRESS_TOTAL,
+            "Running Silero VAD speech segmentation",
+        )
 
         vad_config = sherpa_onnx.VadModelConfig()
         vad_config.silero_vad.model = str(vad_path)
@@ -2470,6 +2756,8 @@ class LocalParakeetEngine:
         offset = 0
         total = len(audio)
         window_count = 0
+        last_vad_pct = -1
+        vad_span = _PROGRESS_VAD_END - _PROGRESS_VAD_START - 5
         while offset < total:
             if window_count % 32 == 0:
                 _check_cancelled(ctx)
@@ -2479,11 +2767,23 @@ class LocalParakeetEngine:
             vad.accept_waveform(chunk)
             offset += window_size
             window_count += 1
+            if total > 0 and window_count % 128 == 0:
+                vad_ratio = min(1.0, offset / float(total))
+                vad_pct = round(vad_ratio * 100)
+                if vad_pct != last_vad_pct:
+                    last_vad_pct = vad_pct
+                    done = _PROGRESS_VAD_START + round(vad_ratio * vad_span)
+                    _report_progress(
+                        ctx,
+                        done,
+                        _PROGRESS_TOTAL,
+                        f"Running Silero VAD speech segmentation ({vad_pct}%)",
+                    )
             while not vad.empty():
                 _check_cancelled(ctx)
                 seg = vad.front
                 start_sec = seg.start / sample_rate
-                seg_samples = seg.samples
+                seg_samples = np.asarray(seg.samples, dtype=np.float32)
                 vad.pop()
                 yield (start_sec, seg_samples)
         _check_cancelled(ctx)
@@ -2492,7 +2792,7 @@ class LocalParakeetEngine:
             _check_cancelled(ctx)
             seg = vad.front
             start_sec = seg.start / sample_rate
-            seg_samples = seg.samples
+            seg_samples = np.asarray(seg.samples, dtype=np.float32)
             vad.pop()
             yield (start_sec, seg_samples)
 
@@ -2513,16 +2813,41 @@ class LocalParakeetEngine:
         if audio.size == 0:
             return b""
         audio /= 32768.0
-        total_seconds = max(1, int(round(audio.size / float(sample_rate))))
         recognizer = self._create_recognizer(model_name, threads, ctx=ctx)
 
+        segments: list[Any] = list(
+            self._segment_audio(
+                audio, sample_rate=sample_rate, vad_filter=vad_filter, ctx=ctx
+            )
+        )
+        del audio
+        total_segments = len(segments)
+        if vad_filter:
+            _report_progress(
+                ctx,
+                _PROGRESS_VAD_END,
+                _PROGRESS_TOTAL,
+                f"Silero VAD detected {total_segments} speech segments",
+            )
+        if total_segments == 0:
+            return b""
+
+        transcribe_start = (
+            _PROGRESS_VAD_END if vad_filter else _PROGRESS_TRANSCRIBE_START
+        )
+        transcribe_span = _PROGRESS_TRANSCRIBE_END - transcribe_start
+        _report_progress(
+            ctx,
+            transcribe_start,
+            _PROGRESS_TOTAL,
+            f"Transcribing segment 0/{total_segments} (0%)",
+        )
+
         all_cues: list[tuple[float, float, str]] = []
-        seg_count = 0
-        for start_sec, seg_samples in self._segment_audio(
-            audio, sample_rate=sample_rate, vad_filter=vad_filter, ctx=ctx
-        ):
+        for idx in range(total_segments):
             _check_cancelled(ctx)
-            seg_count += 1
+            start_sec, seg_samples = segments[idx]
+            segments[idx] = None
             stream = recognizer.create_stream()
             stream.accept_waveform(sample_rate, seg_samples)
             recognizer.decode_stream(stream)
@@ -2538,21 +2863,20 @@ class LocalParakeetEngine:
                 fallback_duration=seg_duration,
             )
             all_cues.extend(cues)
-            if seg_count % 10 == 0:
-                done_seconds = min(total_seconds, max(1, int(round(start_sec + seg_duration))))
-                _report_progress(
-                    ctx,
-                    done_seconds,
-                    total_seconds,
-                    f"Parakeet transcribed {seg_count} speech segments",
-                )
+            seg_num = idx + 1
+            seg_ratio = seg_num / float(total_segments)
+            seg_pct = round(seg_ratio * 100)
+            done = transcribe_start + round(seg_ratio * transcribe_span)
+            _report_progress(
+                ctx,
+                done,
+                _PROGRESS_TOTAL,
+                f"Transcribing segment {seg_num}/{total_segments} ({seg_pct}%)",
+            )
         if not all_cues:
             return b""
         _report_progress(
-            ctx,
-            total_seconds,
-            total_seconds,
-            f"Parakeet transcribed {seg_count} speech segments",
+            ctx, _PROGRESS_POSTPROCESS, _PROGRESS_TOTAL, "Formatting SRT subtitles"
         )
         return _cues_to_srt(all_cues)
 
@@ -3191,7 +3515,12 @@ class WhisperPlugin(TranscriberPlugin):
             API_MODE_LOCAL,
             API_MODE_WHISPER_ASR,
         ):
-            _report_progress(ctx, 1, 4, "Detecting spoken audio language")
+            _report_progress(
+                ctx,
+                _PROGRESS_DETECT_START,
+                _PROGRESS_TOTAL,
+                "Detecting spoken audio language",
+            )
             try:
                 det_result = self.detect_language(
                     {"video_path": path, "config": cfg, "secrets": secrets}, ctx=ctx
@@ -3219,7 +3548,18 @@ class WhisperPlugin(TranscriberPlugin):
                 plan["output_language"] = plan["input_language"]
 
         _check_cancelled(ctx)
-        _report_progress(ctx, 2, 4, "Extracting audio with ffmpeg")
+        _report_progress(
+            ctx,
+            _PROGRESS_EXTRACT_START,
+            _PROGRESS_TOTAL,
+            "Extracting audio with ffmpeg",
+        )
+        extract_meta: dict[str, float | None] = {"duration_sec": None}
+
+        def _on_extract_progress(
+            elapsed_sec: float, duration_sec: float | None
+        ) -> None:
+            _emit_extract_progress(ctx, elapsed_sec, duration_sec, extract_meta)
 
         if cfg["api_mode"] == API_MODE_LOCAL:
             selected_model = cfg["model"] or DEFAULT_LOCAL_WHISPER_MODEL
@@ -3241,14 +3581,22 @@ class WhisperPlugin(TranscriberPlugin):
                 timeout_seconds=cfg["transcription_timeout_seconds"],
                 output_format="pcm",
                 ctx=ctx,
+                on_progress=_on_extract_progress,
             )
             _check_cancelled(ctx)
             _report_progress(
                 ctx,
-                3,
-                4,
-                f"Transcribing locally with Whisper ({cfg['custom_model_path'] or selected_model})",
+                _PROGRESS_EXTRACT_END,
+                _PROGRESS_TOTAL,
+                "Audio extraction complete",
             )
+            if not cfg["vad_filter"]:
+                _report_progress(
+                    ctx,
+                    _PROGRESS_TRANSCRIBE_START,
+                    _PROGRESS_TOTAL,
+                    f"Transcribing locally with Whisper ({cfg['custom_model_path'] or selected_model})",
+                )
             audio_buf = [audio]
             del audio
             body = self._local().transcribe(
@@ -3289,15 +3637,23 @@ class WhisperPlugin(TranscriberPlugin):
                 timeout_seconds=cfg["transcription_timeout_seconds"],
                 output_format="pcm",
                 ctx=ctx,
+                on_progress=_on_extract_progress,
             )
             _check_cancelled(ctx)
-            selected_model = cfg["model"] or DEFAULT_LOCAL_PARAKEET_MODEL
             _report_progress(
                 ctx,
-                3,
-                4,
-                f"Transcribing locally with Parakeet TDT v3 ({selected_model})",
+                _PROGRESS_EXTRACT_END,
+                _PROGRESS_TOTAL,
+                "Audio extraction complete",
             )
+            selected_model = cfg["model"] or DEFAULT_LOCAL_PARAKEET_MODEL
+            if not cfg["vad_filter"]:
+                _report_progress(
+                    ctx,
+                    _PROGRESS_TRANSCRIBE_START,
+                    _PROGRESS_TOTAL,
+                    f"Transcribing locally with Parakeet TDT v3 ({selected_model})",
+                )
             audio_buf = [audio]
             del audio
             body = self._parakeet().transcribe(
@@ -3334,9 +3690,15 @@ class WhisperPlugin(TranscriberPlugin):
                 timeout_seconds=cfg["transcription_timeout_seconds"],
                 output_format=audio_format,
                 ctx=ctx,
+                on_progress=_on_extract_progress,
             )
             _check_cancelled(ctx)
-            _report_progress(ctx, 3, 4, "Transcribing audio with WhisperAI")
+            _report_progress(
+                ctx,
+                _PROGRESS_EXTRACT_END,
+                _PROGRESS_TOTAL,
+                "Audio extraction complete",
+            )
             v1 = _openai_v1_base(cfg["endpoint"])
             route = (
                 "/audio/translations"
@@ -3345,6 +3707,9 @@ class WhisperPlugin(TranscriberPlugin):
             )
             endpoint_host = (urllib.parse.urlsplit(cfg["endpoint"]).hostname or "").lower()
             is_groq = not is_managed_gpu and endpoint_host == "api.groq.com"
+            send_vad = bool(cfg["vad_filter"]) and (
+                is_managed_gpu or endpoint_host not in {"api.openai.com", "api.groq.com"}
+            )
             fields: dict[str, str] = {
                 "model": selected_model,
                 "response_format": "verbose_json" if is_groq else "srt",
@@ -3359,15 +3724,47 @@ class WhisperPlugin(TranscriberPlugin):
                 fields["prompt"] = cfg["initial_prompt"]
             if cfg["temperature"] is not None:
                 fields["temperature"] = str(cfg["temperature"])
+            if send_vad:
+                prep_target = "GPU" if is_managed_gpu else "Whisper endpoint"
+                _report_progress(
+                    ctx,
+                    210,
+                    _PROGRESS_TOTAL,
+                    f"Preparing {prep_target} transcription with Silero VAD ({selected_model})",
+                )
+            if is_managed_gpu:
+                stage_label = (
+                    f"Transcribing on GPU ({selected_model}, Silero VAD)"
+                    if send_vad
+                    else f"Transcribing on GPU ({selected_model})"
+                )
+            else:
+                stage_label = (
+                    f"Transcribing on Whisper endpoint ({selected_model}, Silero VAD)"
+                    if send_vad
+                    else f"Transcribing on Whisper endpoint ({selected_model})"
+                )
+            _report_progress(
+                ctx, _PROGRESS_REMOTE_START, _PROGRESS_TOTAL, stage_label
+            )
+            expected_rtf = 15.0 if is_managed_gpu else 8.0
             client = self._client(cfg, secrets)
             try:
-                body, _ = client.post_multipart(
-                    f"{v1}{route}",
-                    fields=fields,
-                    files={"file": (filename, audio, mime_type)},
-                    timeout=cfg["transcription_timeout_seconds"],
-                    ctx=ctx,
-                )
+                with _RemoteProgressTicker(
+                    ctx,
+                    label=stage_label,
+                    start_done=_PROGRESS_REMOTE_START,
+                    end_done=900,
+                    duration_sec=extract_meta["duration_sec"],
+                    expected_rtf=expected_rtf,
+                ):
+                    body, _ = client.post_multipart(
+                        f"{v1}{route}",
+                        fields=fields,
+                        files={"file": (filename, audio, mime_type)},
+                        timeout=cfg["transcription_timeout_seconds"],
+                        ctx=ctx,
+                    )
             except PluginError as exc:
                 msg_lower = str(exc).lower()
                 if (
@@ -3380,7 +3777,10 @@ class WhisperPlugin(TranscriberPlugin):
                 ):
                     _check_cancelled(ctx)
                     _report_progress(
-                        ctx, 3, 4, f"Downloading GPU model ({selected_model})..."
+                        ctx,
+                        210,
+                        _PROGRESS_TOTAL,
+                        f"Downloading GPU model ({selected_model})",
                     )
                     install_url = (
                         f"{v1}/models/{urllib.parse.quote(selected_model, safe='/')}"
@@ -3392,17 +3792,28 @@ class WhisperPlugin(TranscriberPlugin):
                     )
                     _check_cancelled(ctx)
                     _report_progress(
-                        ctx, 3, 4, f"Transcribing on GPU ({selected_model})"
+                        ctx, _PROGRESS_REMOTE_START, _PROGRESS_TOTAL, stage_label
                     )
-                    body, _ = client.post_multipart(
-                        f"{v1}{route}",
-                        fields=fields,
-                        files={"file": (filename, audio, mime_type)},
-                        timeout=cfg["transcription_timeout_seconds"],
-                        ctx=ctx,
-                    )
+                    with _RemoteProgressTicker(
+                        ctx,
+                        label=stage_label,
+                        start_done=_PROGRESS_REMOTE_START,
+                        end_done=900,
+                        duration_sec=extract_meta["duration_sec"],
+                        expected_rtf=expected_rtf,
+                    ):
+                        body, _ = client.post_multipart(
+                            f"{v1}{route}",
+                            fields=fields,
+                            files={"file": (filename, audio, mime_type)},
+                            timeout=cfg["transcription_timeout_seconds"],
+                            ctx=ctx,
+                        )
                 else:
                     raise
+            _report_progress(
+                ctx, _PROGRESS_POSTPROCESS, _PROGRESS_TOTAL, "Formatting SRT subtitles"
+            )
             if is_groq:
                 body = _verbose_json_to_srt(body)
             _validate_srt_response(body)
@@ -3414,9 +3825,32 @@ class WhisperPlugin(TranscriberPlugin):
                 timeout_seconds=cfg["transcription_timeout_seconds"],
                 output_format="pcm",
                 ctx=ctx,
+                on_progress=_on_extract_progress,
             )
             _check_cancelled(ctx)
-            _report_progress(ctx, 3, 4, "Transcribing audio with WhisperAI")
+            if extract_meta["duration_sec"] is None and audio:
+                extract_meta["duration_sec"] = len(audio) / 32000.0
+            _report_progress(
+                ctx,
+                _PROGRESS_EXTRACT_END,
+                _PROGRESS_TOTAL,
+                "Audio extraction complete",
+            )
+            if cfg["vad_filter"]:
+                _report_progress(
+                    ctx,
+                    210,
+                    _PROGRESS_TOTAL,
+                    "Preparing Whisper ASR transcription with Silero VAD",
+                )
+            stage_label = (
+                "Transcribing on Whisper ASR server (Silero VAD)"
+                if cfg["vad_filter"]
+                else "Transcribing on Whisper ASR server"
+            )
+            _report_progress(
+                ctx, _PROGRESS_REMOTE_START, _PROGRESS_TOTAL, stage_label
+            )
             query: dict[str, str] = {
                 "task": plan["task"],
                 "language": alpha3_to_alpha2(plan["input_language"]) or "en",
@@ -3432,15 +3866,29 @@ class WhisperPlugin(TranscriberPlugin):
                 query["initial_prompt"] = cfg["initial_prompt"]
             if cfg["pass_video_name"]:
                 query["video_file"] = path
-            body, _ = self._client(cfg, secrets).post_multipart(
-                f"{cfg['endpoint']}/asr",
-                query=query,
-                files={"audio_file": ("audio.raw", audio, PCM_MIME_TYPE)},
-                timeout=cfg["transcription_timeout_seconds"],
+            with _RemoteProgressTicker(
+                ctx,
+                label=stage_label,
+                start_done=_PROGRESS_REMOTE_START,
+                end_done=900,
+                duration_sec=extract_meta["duration_sec"],
+                expected_rtf=8.0,
+            ):
+                body, _ = self._client(cfg, secrets).post_multipart(
+                    f"{cfg['endpoint']}/asr",
+                    query=query,
+                    files={"audio_file": ("audio.raw", audio, PCM_MIME_TYPE)},
+                    timeout=cfg["transcription_timeout_seconds"],
+                    ctx=ctx,
+                )
+            _report_progress(
+                ctx, _PROGRESS_POSTPROCESS, _PROGRESS_TOTAL, "Formatting SRT subtitles"
             )
 
         _check_cancelled(ctx)
-        _report_progress(ctx, 4, 4, "Transcription complete")
+        _report_progress(
+            ctx, _PROGRESS_TOTAL, _PROGRESS_TOTAL, "Transcription complete"
+        )
         content = body or b""
         return {
             "content_b64": base64.b64encode(content).decode("ascii") if content else "",

@@ -1691,6 +1691,357 @@ class WhisperPluginBehaviorTests(unittest.TestCase):
             "269c3819b33395c9a85b68afa6378d76cb52ccb2f38cb9e657285c23e0a1ebe8",
         )
 
+    def test_extract_audio_streams_ffmpeg_stderr_progress(self):
+        import io
+        from unittest import mock
+
+        stderr_lines = (
+            b"Input #0, matroska, from '/media/ep.mkv':\n"
+            b"  Duration: 00:01:40.00, start: 0.000000, bitrate: 1500 kb/s\n"
+            b"size= 640kB time=00:00:25.00 bitrate= 256.0kbits/s\r"
+            b"size= 1280kB time=00:00:50.00 bitrate= 256.0kbits/s\r"
+            b"size= 2560kB time=00:01:40.00 bitrate= 256.0kbits/s\r"
+        )
+
+        class _ChunkPipe:
+            def __init__(self, chunks):
+                self._chunks = list(chunks)
+
+            def read1(self, _size=-1):
+                return self._chunks.pop(0) if self._chunks else b""
+
+            def read(self, _size=-1):
+                return self.read1()
+
+            def close(self):
+                pass
+
+        class _FakeProc:
+            returncode = 0
+
+            def __init__(self):
+                self.stdout = io.BytesIO(b"\x00\x01" * 1600)
+                self.stderr = _ChunkPipe(
+                    [
+                        stderr_lines[:110],
+                        stderr_lines[110:170],
+                        stderr_lines[170:],
+                    ]
+                )
+
+            def poll(self):
+                return 0
+
+            def wait(self, timeout=None):
+                del timeout
+                return 0
+
+        seen = []
+        with mock.patch("subprocess.Popen", return_value=_FakeProc()):
+            data = self.mod.extract_audio(
+                "/media/ep.mkv",
+                "ffmpeg",
+                output_format="flac",
+                on_progress=lambda elapsed, dur: seen.append((elapsed, dur)),
+            )
+        self.assertGreater(len(data), 0)
+        self.assertTrue(seen)
+        self.assertTrue(any(dur == 100.0 for _, dur in seen))
+        self.assertEqual(seen[-1], (100.0, 100.0))
+
+    def test_local_whisper_streams_vad_and_segment_timestamp_progress(self):
+        import tempfile
+        from types import SimpleNamespace
+        from unittest import mock
+
+        class _RecordingCtx:
+            is_cancelled = False
+
+            def __init__(self):
+                self.events = []
+                self.heartbeats = 0
+
+            def progress(self, done, total, message=""):
+                self.events.append((done, total, message))
+
+            def heartbeat(self):
+                self.heartbeats += 1
+
+        with tempfile.TemporaryDirectory() as tmp:
+            models_dir = Path(tmp) / "models"
+            models_dir.mkdir()
+            (models_dir / "ggml-large-v3-turbo-q5_0.bin").write_bytes(b"lmgg" + b"\x00" * 128)
+            vad_dir = models_dir / "vad"
+            vad_dir.mkdir()
+            (vad_dir / self.mod.SILERO_VAD_FILENAME).write_bytes(b"lmgg" + b"\x00" * 128)
+
+            engine = self.mod.LocalWhisperEngine(models_dir=models_dir)
+
+            class _FakeModel:
+                def transcribe(self, _audio, **kwargs):
+                    cb = kwargs.get("new_segment_callback")
+                    self.assert_cb = cb
+                    segs = [
+                        SimpleNamespace(t0=0, t1=250, text="First line"),
+                        SimpleNamespace(t0=250, t1=750, text="Second line"),
+                        SimpleNamespace(t0=750, t1=1000, text="Third line"),
+                    ]
+                    if cb:
+                        for seg in segs:
+                            cb(seg)
+                    return segs
+
+            def _fake_audio(_path, _ffmpeg, *, on_progress=None, **_kw):
+                if on_progress:
+                    on_progress(5.0, 10.0)
+                    on_progress(10.0, 10.0)
+                return b"\x00\x01" * (16000 * 10)  # 10s of 16kHz s16le PCM
+
+            ctx = _RecordingCtx()
+            with mock.patch.object(engine, "_load_model", return_value=_FakeModel()):
+                plugin = self.mod.WhisperPlugin(
+                    audio_runner=_fake_audio,
+                    path_exists=lambda _p: True,
+                    local_engine=engine,
+                )
+                out = plugin.transcribe(
+                    {
+                        "video_path": "/media/clip.mkv",
+                        "language": "eng",
+                        "audio_languages": ["eng"],
+                        "config": {"api_mode": "local", "vad_filter": True},
+                        "secrets": {},
+                    },
+                    ctx=ctx,
+                )
+
+            self.assertFalse(out["empty"])
+            messages = [msg for _, _, msg in ctx.events]
+            self.assertTrue(any("Extracting audio with ffmpeg (50%)" in m for m in messages))
+            self.assertTrue(any("Running Silero VAD speech segmentation" in m for m in messages))
+            self.assertTrue(any("Transcribing segment 1 (" in m and "25%" in m for m in messages))
+            self.assertTrue(any("Transcribing segment 2 (" in m and "75%" in m for m in messages))
+            self.assertTrue(any("Transcribing segment 3 (" in m and "100%" in m for m in messages))
+            self.assertTrue(any("Formatting SRT subtitles" in m for m in messages))
+            self.assertEqual(ctx.events[-1][0], ctx.events[-1][1])
+            self.assertEqual(ctx.events[-1][2], "Transcription complete")
+            dones = [done for done, _, _ in ctx.events]
+            self.assertEqual(dones, sorted(dones))
+
+    def test_local_parakeet_streams_vad_and_chunk_segment_progress(self):
+        import tempfile
+        from types import SimpleNamespace
+        from unittest import mock
+
+        class _RecordingCtx:
+            is_cancelled = False
+
+            def __init__(self):
+                self.events = []
+
+            def progress(self, done, total, message=""):
+                self.events.append((done, total, message))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            models_dir = Path(tmp) / "models"
+            vad_dir = models_dir / "vad"
+            vad_dir.mkdir(parents=True)
+            (vad_dir / self.mod.SILERO_VAD_ONNX_FILENAME).write_bytes(b"onnx-vad")
+
+            parakeet = self.mod.LocalParakeetEngine(models_dir=models_dir)
+
+            class _FakeStream:
+                def __init__(self, idx):
+                    self.result = SimpleNamespace(
+                        text=f"Line {idx}",
+                        tokens=[f"\u2581Line{idx}"],
+                        timestamps=[0.1],
+                        durations=[0.4],
+                    )
+
+                def accept_waveform(self, _sr, _samples):
+                    pass
+
+            class _FakeRecognizer:
+                def __init__(self):
+                    self.counter = 0
+
+                def create_stream(self):
+                    self.counter += 1
+                    return _FakeStream(self.counter)
+
+                def decode_stream(self, _stream):
+                    pass
+
+            class _FakeVad:
+                def __init__(self, _cfg, buffer_size_in_seconds=60):
+                    del buffer_size_in_seconds
+                    self._emitted = []
+                    self._count = 0
+
+                def accept_waveform(self, _chunk):
+                    self._count += 1
+                    if self._count in (64, 128):
+                        self._emitted.append(
+                            SimpleNamespace(start=self._count * 512, samples=[0.0] * 1600)
+                        )
+
+                def flush(self):
+                    self._emitted.append(SimpleNamespace(start=200 * 512, samples=[0.0] * 1600))
+
+                def empty(self):
+                    return not self._emitted
+
+                @property
+                def front(self):
+                    return self._emitted[0]
+
+                def pop(self):
+                    self._emitted.pop(0)
+
+            fake_sherpa = types.SimpleNamespace(
+                VadModelConfig=lambda: SimpleNamespace(
+                    silero_vad=SimpleNamespace(), sample_rate=16000
+                ),
+                VoiceActivityDetector=_FakeVad,
+            )
+
+            ctx = _RecordingCtx()
+            with (
+                _patch_sys_modules({"sherpa_onnx": fake_sherpa}),
+                mock.patch.object(parakeet, "_create_recognizer", return_value=_FakeRecognizer()),
+            ):
+                plugin = self.mod.WhisperPlugin(
+                    audio_runner=lambda *_a, on_progress=None, **_kw: (
+                        on_progress(5.0, 5.0) if on_progress else None,
+                        b"\x00\x01" * (512 * 260),
+                    )[1],
+                    path_exists=lambda _p: True,
+                    parakeet_engine=parakeet,
+                )
+                out = plugin.transcribe(
+                    {
+                        "video_path": "/media/film.mkv",
+                        "language": "eng",
+                        "audio_languages": ["eng"],
+                        "config": {"api_mode": "local_parakeet", "vad_filter": True},
+                        "secrets": {},
+                    },
+                    ctx=ctx,
+                )
+
+            self.assertFalse(out["empty"])
+            messages = [msg for _, _, msg in ctx.events]
+            self.assertTrue(any("Running Silero VAD speech segmentation" in m for m in messages))
+            self.assertTrue(any("Silero VAD detected 3 speech segments" in m for m in messages))
+            self.assertTrue(any("Transcribing segment 1/3 (33%)" in m for m in messages))
+            self.assertTrue(any("Transcribing segment 2/3 (67%)" in m for m in messages))
+            self.assertTrue(any("Transcribing segment 3/3 (100%)" in m for m in messages))
+            self.assertTrue(any("Formatting SRT subtitles" in m for m in messages))
+            self.assertEqual(ctx.events[-1][2], "Transcription complete")
+            dones = [done for done, _, _ in ctx.events]
+            self.assertEqual(dones, sorted(dones))
+
+    def test_managed_gpu_and_external_endpoints_stream_live_stage_and_elapsed_progress(self):
+        import time
+        from unittest import mock
+
+        class _RecordingCtx:
+            is_cancelled = False
+
+            def __init__(self):
+                self.events = []
+
+            def progress(self, done, total, message=""):
+                self.events.append((done, total, message))
+
+        class _SlowClient:
+            def __init__(self):
+                self.seen_ctx = []
+
+            def post_multipart(
+                self, _url, *, query=None, fields=None, files=None, timeout=30, ctx=None
+            ):
+                del query, fields, files, timeout
+                self.seen_ctx.append(ctx)
+                time.sleep(0.06)
+                return (b"1\n00:00:00,000 --> 00:00:02,000\nGPU hello\n", "text/plain")
+
+        for mode, cfg in (
+            (
+                "managed_gpu",
+                {
+                    "api_mode": "managed_gpu",
+                    "gpu_service_id": "whisper_gpu_cuda",
+                    "endpoint": "http://127.0.0.1:41234/tok",
+                    "model": "deepdml/faster-whisper-large-v3-turbo-ct2",
+                    "vad_filter": True,
+                },
+            ),
+            (
+                "whisper_asr",
+                {
+                    "api_mode": "whisper_asr",
+                    "endpoint": "http://whisper:9000",
+                    "vad_filter": True,
+                },
+            ),
+            (
+                "openai_compatible",
+                {
+                    "api_mode": "openai_compatible",
+                    "endpoint": "http://speaches:8000",
+                    "model": "whisper-large-v3-turbo",
+                    "vad_filter": True,
+                },
+            ),
+        ):
+            with self.subTest(api_mode=mode):
+                client = _SlowClient()
+                ctx = _RecordingCtx()
+
+                def _fake_audio(_path, _ffmpeg, *, on_progress=None, **_kw):
+                    if on_progress:
+                        on_progress(60.0, 120.0)
+                        on_progress(120.0, 120.0)
+                    return b"fLaC\x00\x00"
+
+                with mock.patch.object(self.mod, "_REMOTE_PROGRESS_INTERVAL", 0.015):
+                    plugin = self.mod.WhisperPlugin(
+                        audio_runner=_fake_audio,
+                        http_client_factory=lambda _base, api_key=None, _c=client: _c,
+                        path_exists=lambda _p: True,
+                    )
+                    out = plugin.transcribe(
+                        {
+                            "video_path": "/media/movie.mkv",
+                            "language": "eng",
+                            "audio_languages": ["eng"],
+                            "config": cfg,
+                            "secrets": {},
+                        },
+                        ctx=ctx,
+                    )
+                self.assertFalse(out["empty"])
+                self.assertEqual(client.seen_ctx, [ctx])
+                messages = [msg for _, _, msg in ctx.events]
+                self.assertTrue(any("Extracting audio with ffmpeg (50%)" in m for m in messages))
+                self.assertTrue(any("Silero VAD" in m for m in messages))
+                self.assertTrue(any("elapsed" in m for m in messages))
+                self.assertTrue(any("Formatting SRT subtitles" in m for m in messages))
+                self.assertEqual(ctx.events[-1][2], "Transcription complete")
+                dones = [done for done, _, _ in ctx.events]
+                self.assertEqual(dones, sorted(dones))
+
+    def test_user_agent_uses_bazarr_plugin_hub_only(self):
+        self.assertTrue(self.mod.USER_AGENT.startswith("BazarrPluginHub/WhisperAI/"))
+        client = self.mod.WhisperHttpClient("http://127.0.0.1:9000")
+        ua = client._headers()["User-Agent"]
+        self.assertEqual(ua, self.mod.USER_AGENT)
+        self.assertNotIn("Bazarr/", ua)
+        self.assertNotIn("Sub-Zero", ua)
+        self.assertNotIn("Subliminal", ua)
+
 
 if __name__ == "__main__":
     unittest.main()

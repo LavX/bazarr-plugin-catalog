@@ -1016,6 +1016,7 @@ def _download_file_verified(
                         "Downloaded model exceeds the 8 GiB safety limit.",
                     )
             magic_checked = False
+            last_reported_pct = -1
             while True:
                 _check_cancelled(ctx)
                 chunk = response.read(1024 * 1024)
@@ -1042,12 +1043,14 @@ def _download_file_verified(
                     hasher.update(chunk)
                 if progress_label and declared_bytes and declared_bytes > 0:
                     pct = min(99, round((written * 100.0) / declared_bytes))
-                    _report_progress(
-                        ctx,
-                        min(written, declared_bytes),
-                        declared_bytes,
-                        f"{progress_label} ({pct}%)",
-                    )
+                    if pct != last_reported_pct:
+                        last_reported_pct = pct
+                        _report_progress(
+                            ctx,
+                            min(written, declared_bytes),
+                            declared_bytes,
+                            f"{progress_label} ({pct}%)",
+                        )
         if written == 0:
             raise PluginError(DEPENDENCY_UNAVAILABLE, "Downloaded model file was empty.")
         if validate_ggml_magic and (len(header) < 4 or bytes(header[:4]) not in VALID_GGML_MAGICS):

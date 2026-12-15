@@ -2042,6 +2042,71 @@ class WhisperPluginBehaviorTests(unittest.TestCase):
         self.assertNotIn("Sub-Zero", ua)
         self.assertNotIn("Subliminal", ua)
 
+    def test_download_file_verified_throttles_duplicate_percentage_frames(self):
+        import tempfile
+        from unittest import mock
+
+        class _RecordingCtx:
+            is_cancelled = False
+
+            def __init__(self):
+                self.events = []
+
+            def progress(self, done, total, message=""):
+                self.events.append((done, total, message))
+
+        # 20 chunks of 100 bytes out of 10000 declared bytes -> every chunk is 1%
+        # Plus 10 tiny chunks of 10 bytes inside the same integer percent
+        chunks = [b"lmgg" + b"a" * 6] + [b"b" * 10] * 9 + [b"c" * 5000] + [b"d" * 4900] + [b""]
+
+        class _FakeResponse:
+            status = 200
+            headers = {"Content-Length": "10000"}
+
+            def __init__(self):
+                self._chunks = list(chunks)
+
+            def read(self, _size=-1):
+                return self._chunks.pop(0) if self._chunks else b""
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+        class _FakeOpener:
+            def open(self, _req, timeout=300):
+                del timeout
+                return _FakeResponse()
+
+        ctx = _RecordingCtx()
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "ggml-demo.bin"
+            with (
+                mock.patch.object(self.mod, "_validate_download_url", return_value=None),
+                mock.patch("urllib.request.build_opener", return_value=_FakeOpener()),
+            ):
+                written = self.mod._download_file_verified(
+                    "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-demo.bin",
+                    dest,
+                    ctx=ctx,
+                    validate_ggml_magic=True,
+                    progress_label="Downloading Whisper model demo",
+                )
+        self.assertEqual(written, 10000)
+        # 12 non-empty chunks produced only 4 distinct integer percentages (0%, 1%, 51%, 99%)
+        self.assertEqual(len(ctx.events), 4)
+        self.assertEqual(
+            [msg for _, _, msg in ctx.events],
+            [
+                "Downloading Whisper model demo (0%)",
+                "Downloading Whisper model demo (1%)",
+                "Downloading Whisper model demo (51%)",
+                "Downloading Whisper model demo (99%)",
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

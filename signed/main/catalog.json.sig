@@ -4,7 +4,7 @@
     {
       "algorithm": "ed25519",
       "key_id": "96475610df303c6d",
-      "signature": "yCiMKOAGSXBIk1dSsKYb0gtc1zLFIhuIqKSxenL7XEKXfX+O6yNxXVjZUEF8TrVSlbtIbuMP3mdLy3SLslbCDg=="
+      "signature": "julhQFwS20KKrc3n8JuJlheCm/Rp/fZfCdUQIyn2ZMI0lvpCINWDGr6BWXX76kBRUJ/HWrWXBLQNDdHX2Tr9Dw=="
     }
   ]
 }

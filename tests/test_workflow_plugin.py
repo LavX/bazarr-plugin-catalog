@@ -1271,6 +1271,62 @@ class WorkflowPluginTests(unittest.TestCase):
         )
         self.assertIn("process", passed)
 
+    def test_run_upgrade_refusal_uses_declined_and_step_preserves_not_found(self):
+        import asyncio
+        import threading
+        from bazarr_plugin_sdk import PluginContext
+        from bazarr_plugin_sdk.errors import DECLINED, NOT_FOUND, PluginError
+
+        class _Op:
+            op = "run"
+            deadline_ms = None
+
+            def __init__(self, handler):
+                self._h = handler
+                self.cancelled = threading.Event()
+
+            def call(self, name, params, **_kw):
+                return self._h(name, params)
+
+            def progress(self, *_a, **_kw):
+                pass
+
+        cfg = {
+            "workflows_json": json.dumps(
+                [
+                    {
+                        "id": "wf_nf",
+                        "name": "NF",
+                        "enabled": True,
+                        "modes": ["manual", "provider"],
+                        "allow_upgrades": False,
+                        "match": {"media_types": ["movie"], "target_languages": ["*"], "requires_existing_subtitle": False},
+                        "steps": [{"id": "s1", "kind": "provider_search", "target": {"providers": ["all"]}, "on_error": "fail"}],
+                    }
+                ]
+            )
+        }
+        plugin = self.wf_mod.WorkflowPlugin()
+        ctx = PluginContext(_Op(lambda _n, _p: {"candidates": []}), kind_api="bazarr.workflow.v1", heartbeat_interval=15)
+        with self.assertRaises(PluginError) as up_exc:
+            asyncio.run(
+                plugin.run(
+                    {"config": cfg, "workflow_id": "wf_nf", "target": {"media_type": "movie", "id": 1}, "target_language": "en", "is_upgrade": True},
+                    ctx,
+                )
+            )
+        self.assertEqual(up_exc.exception.code, DECLINED)
+        self.assertEqual(up_exc.exception.reason, "denied")
+
+        with self.assertRaises(PluginError) as nf_exc:
+            asyncio.run(
+                plugin.run(
+                    {"config": cfg, "workflow_id": "wf_nf", "target": {"media_type": "movie", "id": 1}, "target_language": "en", "write": False},
+                    ctx,
+                )
+            )
+        self.assertEqual(nf_exc.exception.code, NOT_FOUND)
+
 
 if __name__ == "__main__":
     unittest.main()

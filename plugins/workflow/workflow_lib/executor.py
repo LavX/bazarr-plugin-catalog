@@ -11,10 +11,13 @@ from bazarr_plugin_sdk import PluginContext
 from bazarr_plugin_sdk.errors import (
     BUDGET_EXCEEDED,
     CANCELLED,
+    CONFLICT,
     DECLINED,
     DEPENDENCY_UNAVAILABLE,
+    INVALID_CONFIG,
     NOT_FOUND,
     QUOTA_EXHAUSTED,
+    RATE_LIMITED,
     TIMEOUT,
     PluginError,
 )
@@ -22,6 +25,14 @@ from bazarr_plugin_sdk.errors import (
 from .schema import normalize_lang, parse_lang_tag, topological_order
 
 MAX_SUBTITLE_BYTES = 16 * 1024 * 1024
+_PRESERVED_STEP_CODES = frozenset({
+    CONFLICT,
+    DEPENDENCY_UNAVAILABLE,
+    INVALID_CONFIG,
+    NOT_FOUND,
+    RATE_LIMITED,
+    TIMEOUT,
+})
 
 
 def is_abort_error(exc: PluginError) -> str | None:
@@ -601,7 +612,9 @@ async def execute_workflow(
                 await _run_branch(fb_id, step_num=step_num, is_fallback=True)
                 return
             step_trace.append({"id": step_id, "kind": step["kind"], "status": "failed", "error": exc.message or str(exc)})
-            raise PluginError(DECLINED, f"Step '{step_id}' failed: {exc.message or exc}", reason=exc.reason or "step_failed") from exc
+            out_code = exc.code if exc.code in _PRESERVED_STEP_CODES else DECLINED
+            out_reason = exc.reason or (exc.code if exc.code != DECLINED else "step_failed")
+            raise PluginError(out_code, f"Step '{step_id}' failed: {exc.message or exc}", reason=out_reason) from exc
 
         step_trace.append({"id": step_id, "kind": step["kind"], "status": "ok", "fallback": is_fallback})
         state["prev_step_status"] = "ok"

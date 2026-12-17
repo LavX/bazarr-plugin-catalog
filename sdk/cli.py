@@ -502,7 +502,10 @@ def _validate_plugin_settings(where, manifest):
     settings_version = manifest.get("settings_version")
     if settings is None:
         if settings_version is not None:
-            raise CatalogError(f"{where} settings_version is set but there are no settings")
+            if manifest.get("settings_page") is None:
+                raise CatalogError(f"{where} settings_version is set but there are no settings")
+            if isinstance(settings_version, bool) or not isinstance(settings_version, int) or settings_version < 1:
+                raise CatalogError(f"{where} settings_version must be a positive integer")
         return
     if not isinstance(settings, dict):
         raise CatalogError(f"{where} settings must be an object")
@@ -723,7 +726,11 @@ def _load_kind_api_tables():
     getter = getattr(sdk_kinds, "get_kind", None)
     if not callable(known) or not callable(getter):
         return methods, params
-    for kind_api in known():
+    try:
+        kind_apis = list(known())
+    except Exception:
+        return methods, params
+    for kind_api in kind_apis:
         try:
             spec = getter(kind_api)
         except Exception:
@@ -866,7 +873,7 @@ def validate_service_spec(where, manifest):
 def _page_text(where, value, field, *, limit=SETTINGS_PAGE_TEXT_MAX, optional=False):
     if value is None and optional:
         return None
-    if not isinstance(value, str) or not value.strip() or len(value) > limit:
+    if not isinstance(value, str) or not value.strip() or len(value) > limit or "\x00" in value:
         raise CatalogError(f"{where} settings_page {field} must be non-empty text of at most {limit} characters")
     return value
 
@@ -933,7 +940,7 @@ def _page_field_default(where, item):
     elif ftype == "object_list":
         ok = isinstance(default, list) and all(isinstance(row, dict) for row in default)
     else:
-        ok = isinstance(default, str)
+        ok = isinstance(default, str) and "\x00" not in default
     if not ok:
         raise CatalogError(f"{where} settings_page {name} does not match the {ftype} type")
     if ftype in ("integer", "number"):
@@ -941,12 +948,13 @@ def _page_field_default(where, item):
             raise CatalogError(f"{where} settings_page {name} lies outside min and max")
     if ftype == "choice":
         options = item.get("options") or []
+        option_values = {option["value"] for option in options}
         is_dynamic = bool(item.get("options_op")) or item.get("free_text") is True
-        if options and default not in {option["value"] for option in options} and not is_dynamic:
+        if options and default not in option_values and not is_dynamic:
             raise CatalogError(f"{where} settings_page {name} is not one of its options")
-        if is_dynamic:
+        if is_dynamic and default not in option_values:
             limit = item.get("max_length", SETTINGS_PAGE_TEXT_MAX)
-            if len(default) > limit:
+            if len(default.strip()) > limit:
                 raise CatalogError(f"{where} settings_page {name} exceeds max_length of {limit}")
     if ftype == "object_list":
         min_items = item.get("min_items", 0)
@@ -1052,7 +1060,7 @@ def _page_field(where, item, index, *, allow_object_list=True):
         raise CatalogError(f"{where} settings_page field {key} dynamic options are not allowed inside object_list")
     if "options" in item or (ftype == "choice" and not item.get("options_op")):
         options = item.get("options")
-        if ftype != "choice" or not isinstance(options, list) or not options:
+        if ftype != "choice" or not isinstance(options, list) or (not options and not item.get("options_op")):
             raise CatalogError(f"{where} settings_page field {key} options must be a non-empty list on a choice field")
         values = set()
         for option in options:
@@ -1126,7 +1134,7 @@ def _page_field(where, item, index, *, allow_object_list=True):
                 raise CatalogError(
                     f"{where} settings_page field {key} item_label_field must name a declared sub-field"
                 )
-        if "add_label" in item:
+        if "add_label" in item and item["add_label"] != "":
             _page_text(where, item["add_label"], f"field {key} add_label", limit=SETTINGS_PAGE_LABEL_MAX, optional=True)
     else:
         for ol_key in object_list_keys:
@@ -1368,7 +1376,8 @@ def validate_settings_page(where, manifest):
         capability = page["service_capability"]
         if not isinstance(capability, str) or not _CAPABILITY_RE.match(capability) or capability.startswith("host."):
             raise CatalogError(f"{where} settings_page service_capability must look like name.v1")
-        controller = fields.get(page["service_mode_field"])
+        mode_key = page["service_mode_field"]
+        controller = fields.get(mode_key) if isinstance(mode_key, str) else None
         if controller is None or controller["type"] != "choice":
             raise CatalogError(f"{where} settings_page service_mode_field must name a declared choice field")
         if page["service_mode_value"] not in {option["value"] for option in controller.get("options") or ()}:

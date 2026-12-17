@@ -442,6 +442,71 @@ class SdkKindAndFieldTests(unittest.TestCase):
             ["sha256:0b6fe0f4616be9280a2a8df89fa8afd2f996e6ed736421457d89168ac6f4b50b"],
         )
 
+    def test_settings_page_parity_review_fixes(self):
+        # settings_page-only manifest may declare positive-int settings_version.
+        cli._validate_plugin_settings("p", {"settings_version": 2, "settings_page": {"title": "P", "sections": []}})
+        with self.assertRaises(cli.CatalogError):
+            cli._validate_plugin_settings("p", {"settings_version": 2})
+        # Empty options list allowed when options_op is set; empty add_label allowed; NUL rejected.
+        cli.validate_settings_page(
+            "p",
+            {
+                "kind_api": "bazarr.extension.v1",
+                "settings_page": {
+                    "title": "P",
+                    "sections": [
+                        {
+                            "id": "s",
+                            "title": "S",
+                            "fields": [
+                                {"key": "c", "type": "choice", "label": "C", "options_op": "options", "options": []},
+                                {
+                                    "key": "items",
+                                    "type": "object_list",
+                                    "label": "Items",
+                                    "add_label": "",
+                                    "fields": [{"key": "a", "type": "text", "label": "A"}],
+                                },
+                            ],
+                        }
+                    ],
+                },
+            },
+        )
+        with self.assertRaises(cli.CatalogError):
+            cli.validate_settings_page(
+                "p",
+                {
+                    "kind_api": "bazarr.extension.v1",
+                    "settings_page": {
+                        "title": "P",
+                        "sections": [
+                            {
+                                "id": "s",
+                                "title": "S",
+                                "fields": [{"key": "t", "type": "text", "label": "T", "default": "a\x00b"}],
+                            }
+                        ],
+                    },
+                },
+            )
+        with self.assertRaises(cli.CatalogError):
+            cli.validate_settings_page(
+                "p",
+                {
+                    "kind_api": "bazarr.extension.v1",
+                    "settings_page": {
+                        "title": "P",
+                        "service_capability": "x.y.v1",
+                        "service_mode_field": ["bad"],
+                        "service_mode_value": "a",
+                        "sections": [
+                            {"id": "s", "title": "S", "fields": [{"key": "t", "type": "text", "label": "T"}]}
+                        ],
+                    },
+                },
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

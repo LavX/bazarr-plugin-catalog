@@ -13,7 +13,7 @@ import json
 from typing import Any, Mapping, Sequence
 
 from bazarr_plugin_sdk import PluginContext
-from bazarr_plugin_sdk.errors import CANCELLED, CONFLICT, DECLINED, DENIED, NOT_FOUND, RATE_LIMITED, PluginError
+from bazarr_plugin_sdk.errors import CANCELLED, CONFLICT, DECLINED, NOT_FOUND, RATE_LIMITED, PluginError
 from bazarr_plugin_sdk.workflow.v1 import WorkflowPlugin as BaseWorkflowPlugin
 
 from workflow_lib.executor import execute_workflow, is_abort_error, resolve_step_availability
@@ -381,19 +381,19 @@ class WorkflowPlugin(BaseWorkflowPlugin):
         provider_cfg = req.get("provider_config") if isinstance(req.get("provider_config"), Mapping) else {}
         is_upgrade = bool(search_ctx.get("is_upgrade", req.get("is_upgrade", False)))
         if is_upgrade and (provider_cfg.get("allow_upgrades") is False or not wf.get("allow_upgrades", False)):
-            raise PluginError(DENIED, f"Workflow '{wf_id}' is not allowed for subtitle upgrades.", reason="denied")
+            raise PluginError(DECLINED, f"Workflow '{wf_id}' is not allowed for subtitle upgrades.", reason="denied")
 
         raw_allowlist = req.get("workflow_ids") if "workflow_ids" in req else provider_cfg.get("workflow_ids")
         allowlist = _parse_allowlist(raw_allowlist)
         if allowlist and wf_id not in allowlist:
-            raise PluginError(DENIED, f"Workflow '{wf_id}' is not in the configured workflow allowlist.", reason="denied")
+            raise PluginError(DECLINED, f"Workflow '{wf_id}' is not in the configured workflow allowlist.", reason="denied")
 
         pin = search_ctx.get("pinned_workflow_id")
         if isinstance(pin, str) and pin.strip():
             pin_clean = pin.strip()
             expected = pin_clean.split(":", 1)[1] if pin_clean.startswith("workflow:") else pin_clean
             if (":" in pin_clean and not pin_clean.startswith("workflow:")) or wf_id != expected:
-                raise PluginError(DENIED, f"Workflow '{wf_id}' does not match pinned workflow.", reason="denied")
+                raise PluginError(DECLINED, f"Workflow '{wf_id}' does not match pinned workflow.", reason="denied")
 
         write = bool(req.get("write", True))
         return await execute_workflow(wf, req, ctx, write=write)

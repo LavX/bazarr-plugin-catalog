@@ -339,7 +339,7 @@ def _rethrow_host_error(exc: PluginError) -> None:
     if exc.code == BUDGET_EXCEEDED or exc.reason == "budget_exceeded":
         raise PluginError(BUDGET_EXCEEDED, exc.message or str(exc), reason="budget_exceeded") from exc
     if exc.code == QUOTA_EXHAUSTED:
-        raise PluginError(QUOTA_EXHAUSTED, exc.message or str(exc), reason=exc.reason or "budget_exceeded") from exc
+        raise PluginError(QUOTA_EXHAUSTED, exc.message or str(exc), reason=exc.reason or "quota_exhausted") from exc
     raise exc
 
 

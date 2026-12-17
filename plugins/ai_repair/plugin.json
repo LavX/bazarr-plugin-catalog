@@ -1,5 +1,5 @@
 {
-  "bundle_sha256": "f7fc343df94926c672c8bbfded2d5ab5c076a7fd87326885f8b39c6272d856f9",
+  "bundle_sha256": "5f2775a45aeec8bdab381c7b86056f2e2f9e90a13e1eae70ad2cda7efc4da4dd",
   "dependencies": {
     "requirements": [
       {
@@ -20,7 +20,7 @@
     "id": "ai_translator"
   },
   "files": {
-    "ai_repair.py": "10281e0d9b0e04581b337db4561bf24ef387d808267c19a6130354f09b41834a"
+    "ai_repair.py": "33a05fedb7ca1454fd528cf5e90c01d001810c37788337f213e10c1ce9ccea30"
   },
   "id": "ai_repair",
   "kind": "post_processor",

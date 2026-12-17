@@ -1,5 +1,5 @@
 {
-  "bundle_sha256": "0ac0037e69da3957181803ec043c71084512b439ce75b3001579fd4681d82f56",
+  "bundle_sha256": "cb7d70821f27c757a2a1e564bbf6c6dc1a148e28a6a4dbbd381940d3e2df8530",
   "dependencies": {
     "requirements": []
   },
@@ -8,9 +8,9 @@
   "entry_class": "WorkflowPlugin",
   "entry_module": "workflow",
   "files": {
-    "workflow.py": "71f0e5204eecdc74c613f6352443582d3baa3d1adb8f139f4e406e5b69d5759c",
+    "workflow.py": "fc60fe8c7cb18f36caab5451f3849d4d55c0e54bcedbe190d6be9e0c3ad1c751",
     "workflow_lib/__init__.py": "d0172475a3ad71a2b026be26b8b71427c50b3aee37a29c9630d88bf2afdc6d0c",
-    "workflow_lib/executor.py": "4dbf10d5c3aaff5b46439ad42dbac2140a6563796ba3a44d2b9e9ab150dac4af",
+    "workflow_lib/executor.py": "3b1f7e4691ddbd1f0e38e6163ad0afe33add8549fea20b8f8d231537cd224bc7",
     "workflow_lib/presets.py": "04568fb625625b9b533cdad8e610e191a3a88f54b3755da323d2df2b89bc92ad",
     "workflow_lib/schema.py": "f5880c696d034da34f7cf4e0b196d20ed04acde863ab7ebf357fe7d5bd1fe7a6",
     "workflow_lib/state.py": "9ff1bcc5072a75511809ba919c5ed89a42b2c10e18f328d9c94d6593843d066f"

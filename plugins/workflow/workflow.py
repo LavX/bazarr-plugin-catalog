@@ -328,15 +328,17 @@ class WorkflowPlugin(BaseWorkflowPlugin):
                 if not tri_matches(hi, m["hi"]) or not tri_matches(forced, m["forced"]):
                     continue
                 if m["requires_existing_subtitle"]:
-                    if explicit_has_existing is not None:
-                        has_sub = bool(explicit_has_existing)
-                    elif subtitles is not None:
+                    if subtitles is not None:
                         has_sub = any(
                             isinstance(s, Mapping)
                             and not s.get("embedded")
                             and normalize_lang(s.get("language")) == normalize_lang(code)
+                            and bool(s.get("hi", False)) == hi
+                            and bool(s.get("forced", False)) == forced
                             for s in subtitles
                         )
+                    elif explicit_has_existing is not None:
+                        has_sub = bool(explicit_has_existing)
                     else:
                         has_sub = False
                     if not has_sub:
@@ -376,6 +378,16 @@ class WorkflowPlugin(BaseWorkflowPlugin):
             raise PluginError(DECLINED, f"Workflow '{wf_id}' was not found or is disabled.", reason="not_found")
 
         search_ctx = req.get("search_context") if isinstance(req.get("search_context"), Mapping) else {}
+        provider_cfg = req.get("provider_config") if isinstance(req.get("provider_config"), Mapping) else {}
+        is_upgrade = bool(search_ctx.get("is_upgrade", req.get("is_upgrade", False)))
+        if is_upgrade and (provider_cfg.get("allow_upgrades") is False or not wf.get("allow_upgrades", False)):
+            raise PluginError(DECLINED, f"Workflow '{wf_id}' is not allowed for subtitle upgrades.", reason="denied")
+
+        raw_allowlist = req.get("workflow_ids") if "workflow_ids" in req else provider_cfg.get("workflow_ids")
+        allowlist = _parse_allowlist(raw_allowlist)
+        if allowlist and wf_id not in allowlist:
+            raise PluginError(DECLINED, f"Workflow '{wf_id}' is not in the configured workflow allowlist.", reason="denied")
+
         pin = search_ctx.get("pinned_workflow_id")
         if isinstance(pin, str) and pin.strip():
             pin_clean = pin.strip()

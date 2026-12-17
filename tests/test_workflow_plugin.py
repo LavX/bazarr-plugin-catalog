@@ -1118,6 +1118,157 @@ class WorkflowPluginTests(unittest.TestCase):
             with self.assertRaises(PluginError):
                 self.executor._decode_subtitle({"content_file": "nan.json"}, tdir)
 
+    def test_delta_review_match_subtitle_slot_translator_engine_and_run_guards(self):
+        from bazarr_plugin_sdk.errors import PluginError
+
+        # 1. match() checks subtitles (language, hi, forced, non-embedded) before has_existing_subtitle
+        wf_ex = _simple_workflow(
+            "wf_ex",
+            match={"media_types": ["movie"], "target_languages": ["*"], "requires_existing_subtitle": True},
+        )
+        ctx = _FakeCtx()
+        cfg_ex = _cfg([wf_ex])
+        base = {"config": cfg_ex, "target": {"media_type": "movie", "id": 1}}
+
+        # Host sets has_existing_subtitle=True because an unrelated 'en' non-HI subtitle exists,
+        # but requested 'fr' or 'en' HI must NOT match when subtitles list is provided.
+        r_wrong_lang = asyncio.run(
+            self.plugin.match(
+                {
+                    **base,
+                    "has_existing_subtitle": True,
+                    "subtitles": [{"language": "en", "hi": False, "forced": False, "embedded": False}],
+                    "languages": [{"alpha3": "fra", "hi": False, "forced": False}],
+                },
+                ctx,
+            )
+        )
+        self.assertEqual(r_wrong_lang["candidates"], [])
+
+        r_wrong_hi = asyncio.run(
+            self.plugin.match(
+                {
+                    **base,
+                    "has_existing_subtitle": True,
+                    "subtitles": [{"language": "en", "hi": False, "forced": False, "embedded": False}],
+                    "languages": [{"alpha3": "eng", "hi": True, "forced": False}],
+                },
+                ctx,
+            )
+        )
+        self.assertEqual(r_wrong_hi["candidates"], [])
+
+        r_wrong_forced = asyncio.run(
+            self.plugin.match(
+                {
+                    **base,
+                    "has_existing_subtitle": True,
+                    "subtitles": [{"language": "en", "hi": False, "forced": False, "embedded": False}],
+                    "languages": [{"alpha3": "eng", "hi": False, "forced": True}],
+                },
+                ctx,
+            )
+        )
+        self.assertEqual(r_wrong_forced["candidates"], [])
+
+        r_embedded = asyncio.run(
+            self.plugin.match(
+                {
+                    **base,
+                    "has_existing_subtitle": True,
+                    "subtitles": [{"language": "eng", "hi": False, "forced": False, "embedded": True}],
+                    "languages": [{"alpha3": "eng", "hi": False, "forced": False}],
+                },
+                ctx,
+            )
+        )
+        self.assertEqual(r_embedded["candidates"], [])
+
+        r_exact = asyncio.run(
+            self.plugin.match(
+                {
+                    **base,
+                    "has_existing_subtitle": False,
+                    "subtitles": [{"language": "eng", "hi": True, "forced": False, "embedded": False}],
+                    "languages": [{"alpha3": "en", "hi": True, "forced": False}],
+                },
+                ctx,
+            )
+        )
+        self.assertEqual(len(r_exact["candidates"]), 1)
+
+        # Falls back to explicit has_existing_subtitle when subtitles is None
+        r_fallback = asyncio.run(
+            self.plugin.match(
+                {**base, "has_existing_subtitle": True, "languages": [{"alpha3": "eng", "hi": False, "forced": False}]},
+                ctx,
+            )
+        )
+        self.assertEqual(len(r_fallback["candidates"]), 1)
+
+        # 2. translator step rejects non-default/auto target.engine values
+        wf_eng = _simple_workflow(
+            "wf_eng",
+            steps=[{"id": "tr_step", "kind": "translator", "target": {"engine": "deepl"}, "params": {"target_language": "hu"}}],
+        )
+        with self.assertRaises(PluginError) as cm:
+            asyncio.run(
+                self.plugin.run(
+                    {
+                        "config": _cfg([wf_eng]),
+                        "workflow_id": "wf_eng",
+                        "target": {"media_type": "movie", "id": 1},
+                        "target_language": "hu",
+                        "content_b64": _b64("hello"),
+                        "write": False,
+                    },
+                    ctx,
+                )
+            )
+        self.assertEqual(cm.exception.reason, "unsupported_target")
+
+        # 3. run() enforces is_upgrade (workflow & provider_config) and provider_config.workflow_ids allowlist
+        wf_no_up = _simple_workflow("wf_no_up", allow_upgrades=False)
+        wf_yes_up = _simple_workflow("wf_yes_up", allow_upgrades=True)
+        cfg_up = _cfg([wf_no_up, wf_yes_up])
+        ok_ctx = _FakeCtx(handlers={"host.subtitles.v1": lambda _p: {"content_b64": _b64("hi"), "format": "srt", "language": "en"}})
+
+        with self.assertRaises(PluginError) as cm:
+            asyncio.run(
+                self.plugin.run(
+                    {"config": cfg_up, "workflow_id": "wf_no_up", "target": {"media_type": "movie", "id": 1}, "target_language": "en", "search_context": {"is_upgrade": True}, "write": False},
+                    ok_ctx,
+                )
+            )
+        self.assertEqual(cm.exception.reason, "denied")
+
+        with self.assertRaises(PluginError) as cm:
+            asyncio.run(
+                self.plugin.run(
+                    {"config": cfg_up, "workflow_id": "wf_yes_up", "target": {"media_type": "movie", "id": 1}, "target_language": "en", "search_context": {"is_upgrade": True}, "provider_config": {"allow_upgrades": False}, "write": False},
+                    ok_ctx,
+                )
+            )
+        self.assertEqual(cm.exception.reason, "denied")
+
+        with self.assertRaises(PluginError) as cm:
+            asyncio.run(
+                self.plugin.run(
+                    {"config": cfg_up, "workflow_id": "wf_yes_up", "target": {"media_type": "movie", "id": 1}, "target_language": "en", "provider_config": {"workflow_ids": ["workflow:wf_no_up"]}, "write": False},
+                    ok_ctx,
+                )
+            )
+        self.assertEqual(cm.exception.reason, "denied")
+        self.assertEqual(ok_ctx.calls, [])
+
+        res_ok = asyncio.run(
+            self.plugin.run(
+                {"config": cfg_up, "workflow_id": "wf_yes_up", "target": {"media_type": "movie", "id": 1}, "target_language": "en", "search_context": {"is_upgrade": True}, "provider_config": {"allow_upgrades": True, "workflow_ids": ["workflow:wf_yes_up"]}, "write": False},
+                ok_ctx,
+            )
+        )
+        self.assertTrue(res_ok["ok"])
+
     @unittest.skipUnless(HAVE_SDK_V2, "requires bazarr-plugin-sdk 0.2.0")
     def test_sdk_conformance(self):
         from bazarr_plugin_sdk.testing import run_workflow_conformance

@@ -604,6 +604,13 @@ async def execute_workflow(
                 "source_language": src_lang,
                 "target_language": dst_lang,
             }
+            explicit_engine = str(step_target.get("engine") or "").strip()
+            if explicit_engine and explicit_engine.lower() not in ("default", "auto"):
+                raise PluginError(
+                    DECLINED,
+                    f"Translator engine '{explicit_engine}' is not supported by host translate (use 'default', 'auto', or connection_id).",
+                    reason="unsupported_target",
+                )
             raw_conn_id = step_target.get("connection_id")
             if raw_conn_id in (None, ""):
                 raw_conn_id = step_target.get("engine_id")

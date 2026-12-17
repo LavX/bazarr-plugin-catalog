@@ -1,0 +1,209 @@
+{
+  "bundle_sha256": "a6bec9d0597d37bd975b2d88c3bf105cd2cc96651034191345f99069372070d0",
+  "dependencies": {
+    "requirements": []
+  },
+  "description": "Define and run multi-step subtitle pipelines with conditional gates, fallback branches, scheduled sweeps, event triggers, and authenticated inbound webhooks.",
+  "endpoints": [],
+  "entry_class": "WorkflowPlugin",
+  "entry_module": "workflow",
+  "files": {
+    "workflow.py": "3ea568354b5f59b426eaa37dbb4b1e4ba31ee35c1e613cface5a4b9f24c16dc5",
+    "workflow_lib/__init__.py": "d0172475a3ad71a2b026be26b8b71427c50b3aee37a29c9630d88bf2afdc6d0c",
+    "workflow_lib/executor.py": "f46ed41dd78f1237faf6abb8d903d6819e69e4c64ddf1e938b6c02911d82e7df",
+    "workflow_lib/presets.py": "dad0cc03b136fdbc4f8c22bb66a40b512787ee5a39171481286a28f75b87e18b",
+    "workflow_lib/schema.py": "68ce82dd5f101ca6d0448efe0a7d255982ea165b9427d9d668bac34629c143b1",
+    "workflow_lib/state.py": "757109bb195f031eff0c8963d8c99aacebf633071852a447cf7757ff39be0f6c"
+  },
+  "id": "workflow",
+  "kind": "workflow",
+  "kind_api": "bazarr.workflow.v1",
+  "min_host_version": "2.8.3",
+  "name": "Subtitle Workflows",
+  "permissions": [
+    "data_dir"
+  ],
+  "platforms": [
+    "any"
+  ],
+  "provides": [
+    "workflow.v1"
+  ],
+  "python_tags": [
+    "py3"
+  ],
+  "requires": [
+    "host.media.v1",
+    "host.subtitles.v1",
+    "host.plugins.v1",
+    "host.jobs.v1"
+  ],
+  "runtime": {
+    "artifact": "python",
+    "process": "worker"
+  },
+  "schema_version": 2,
+  "settings": {
+    "fields": [
+      {
+        "default": "[]",
+        "description": "JSON array of workflow definitions.",
+        "key": "workflows_json",
+        "label": "Workflows (JSON)",
+        "type": "text"
+      },
+      {
+        "choices": [
+          {
+            "label": "Transcribe, Repair, and Translate",
+            "value": "transcribe_repair_translate"
+          },
+          {
+            "label": "Sync and Repair",
+            "value": "sync_repair"
+          },
+          {
+            "label": "Repair and Translate",
+            "value": "repair_translate"
+          },
+          {
+            "label": "Search (with Transcribe Fallback) and Repair",
+            "value": "search_repair"
+          }
+        ],
+        "default": "transcribe_repair_translate",
+        "description": "Built-in workflow template inserted by the Add Preset button.",
+        "key": "preset_to_add",
+        "label": "Preset Template",
+        "type": "choice"
+      },
+      {
+        "description": "Optional HMAC-SHA256 signing secret checked by Bazarr+ for webhook triggers with require_signature enabled. Never sent to the plugin worker.",
+        "key": "webhook_secret",
+        "label": "Webhook Signing Secret",
+        "required": false,
+        "secret": true,
+        "type": "secret"
+      }
+    ]
+  },
+  "settings_page": {
+    "actions": [
+      {
+        "description": "Append the selected preset template to the workflow definitions JSON.",
+        "heavy": false,
+        "id": "add_preset",
+        "label": "Add Preset",
+        "network": false,
+        "op": "run_action",
+        "params": {
+          "action": "add_preset"
+        },
+        "result_field": "workflows_json",
+        "section": "workflows"
+      },
+      {
+        "description": "Validate every workflow definition, DAG edge, schedule, and trigger without saving.",
+        "heavy": false,
+        "id": "validate_all",
+        "label": "Validate All",
+        "network": false,
+        "op": "run_action",
+        "params": {
+          "action": "validate_all"
+        },
+        "section": "workflows"
+      },
+      {
+        "description": "Show the resolved topological execution plan and check live plugin availability.",
+        "heavy": false,
+        "id": "dry_run_plan",
+        "label": "Dry Run Plan",
+        "network": false,
+        "op": "run_action",
+        "params": {
+          "action": "dry_run_plan"
+        },
+        "section": "workflows"
+      }
+    ],
+    "description": "Configure composable multi-step subtitle pipelines, scheduled sweeps, event triggers, and inbound webhooks.",
+    "sections": [
+      {
+        "description": "Store up to 32 workflow definitions with up to 12 steps and 8 triggers each.",
+        "fields": [
+          {
+            "default": "transcribe_repair_translate",
+            "description": "Choose a starter pipeline template and click Add Preset to append it below.",
+            "key": "preset_to_add",
+            "label": "Preset Template",
+            "options": [
+              {
+                "description": "Transcribe audio, run AI repair on the transcript, then translate when needed.",
+                "label": "Transcribe, Repair, and Translate",
+                "value": "transcribe_repair_translate"
+              },
+              {
+                "description": "Synchronize an existing subtitle to the video, then run formatting and timing repair.",
+                "label": "Sync and Repair",
+                "value": "sync_repair"
+              },
+              {
+                "description": "Repair an existing subtitle, then translate it to the requested language.",
+                "label": "Repair and Translate",
+                "value": "repair_translate"
+              },
+              {
+                "description": "Search regular subtitle providers, fall back to transcription if none match, then repair.",
+                "label": "Search (with Transcribe Fallback) and Repair",
+                "value": "search_repair"
+              }
+            ],
+            "type": "choice"
+          },
+          {
+            "default": "[]",
+            "description": "JSON array defining workflows, matching rules, steps, optional scheduled task, and triggers.",
+            "key": "workflows_json",
+            "label": "Workflows (JSON)",
+            "max_length": 65536,
+            "placeholder": "[]",
+            "type": "textarea"
+          }
+        ],
+        "id": "workflows",
+        "title": "Workflow Definitions"
+      },
+      {
+        "description": "Used by the host to verify X-Bazarr-Signature-256 HMAC signatures on inbound webhooks.",
+        "fields": [
+          {
+            "description": "Optional HMAC-SHA256 secret kept strictly inside Bazarr+. The workflow worker never reads or receives this value.",
+            "host_only": true,
+            "key": "webhook_secret",
+            "label": "Webhook Signing Secret (Optional)",
+            "placeholder": "Shared HMAC signing secret",
+            "type": "secret"
+          }
+        ],
+        "id": "webhooks",
+        "title": "Inbound Webhooks"
+      }
+    ],
+    "slug": "workflow",
+    "test_action": {
+      "label": "Test Workflows",
+      "op": "test"
+    },
+    "title": "Subtitle Workflows"
+  },
+  "settings_version": 1,
+  "source": {
+    "commit": "0000000000000000000000000000000000000000",
+    "path": "plugins/workflow",
+    "ref": "main",
+    "repo": "LavX/bazarr-plugin-catalog",
+    "type": "github"
+  },
+  "version": "0.1.0"
+}

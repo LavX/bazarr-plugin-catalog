@@ -9,10 +9,12 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from pathlib import Path
 from typing import Any, Callable
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_DIR = ROOT / "plugins" / "ai_repair"
@@ -25,7 +27,11 @@ def _has_module(name: str) -> bool:
 
 
 HAVE_PYSUBS2 = _has_module("pysubs2")
-HAVE_SDK_V2 = _has_module("bazarr_plugin_sdk.post_processor.v1")
+HAVE_SDK_V2 = (
+    _has_module("bazarr_plugin_sdk.post_processor.v1")
+    and _has_module("bazarr_plugin_sdk.contributions")
+    and _has_module("bazarr_plugin_sdk.spillover")
+)
 
 
 def _b64(text: str) -> str:
@@ -38,11 +44,13 @@ class _FakeCtx:
         *,
         temp_dir: Path | None = None,
         handlers: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] | None = None,
+        remaining_deadline: float | None = None,
     ) -> None:
         self.temp_dir = temp_dir
         self.data_dir = None
         self.artifacts_dir = None
         self.is_cancelled = False
+        self.remaining_deadline = remaining_deadline
         self.handlers = handlers or {}
         self.calls: list[tuple[str, dict[str, Any], float | None, bool]] = []
 
@@ -106,9 +114,14 @@ class AiRepairManifestTests(unittest.TestCase):
             ["sha256:4210ebedc54e8272e741fc5888a1721f74056bbd91b7aac7cc90b6559cd055b4"],
         )
 
-        page_keys = {f["key"] for s in manifest["settings_page"]["sections"] for f in s["fields"]}
-        settings_keys = {f["key"] for f in manifest["settings"]["fields"]}
-        self.assertEqual(page_keys, settings_keys)
+        page_fields = {f["key"]: f for s in manifest["settings_page"]["sections"] for f in s["fields"]}
+        settings_fields = {f["key"]: f for f in manifest["settings"]["fields"]}
+        self.assertEqual(set(page_fields), set(settings_fields))
+        for dyn_key in ("connection_id", "model_override"):
+            self.assertEqual(page_fields[dyn_key]["type"], "choice")
+            self.assertEqual(page_fields[dyn_key]["options_op"], "options")
+            self.assertNotIn("options", page_fields[dyn_key])
+            self.assertEqual(settings_fields[dyn_key]["type"], "options")
 
 
 @unittest.skipUnless(HAVE_PYSUBS2 and HAVE_SDK_V2, "requires pysubs2 and bazarr-plugin-sdk 0.2.0")
@@ -223,6 +236,8 @@ class AiRepairBehaviorTests(unittest.TestCase):
         self.assertEqual(self.mod.detect_repeat_loops([six_x, five_x]), {0})
 
     def test_spillover_over_512_kib(self):
+        from bazarr_plugin_sdk.context import ENV_TEMP_DIR, PluginContext
+
         big_line = "Hello world. " * 20  # 260 chars
         cues = []
         for i in range(1, 2400):
@@ -232,18 +247,29 @@ class AiRepairBehaviorTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             tdir = Path(tmp)
+            wire_calls: list[tuple[str, dict[str, Any]]] = []
 
-            def handler(params: dict[str, Any]) -> dict[str, Any]:
-                self.assertEqual(params.get("payload_file"), "transform_in.json")
-                self.assertNotIn("lines", params)
-                data = json.loads((tdir / "transform_in.json").read_text(encoding="utf-8"))
-                out = [line.replace("world", "bazarr", 1) for line in data["lines"]]
-                (tdir / "transform_out.json").write_text(json.dumps({"lines": out}), encoding="utf-8")
-                return {"result_file": "transform_out.json", "model": "big"}
+            class _FakeOp:
+                op = "process"
+                deadline_ms = None
+                cancelled = threading.Event()
 
-            ctx = _FakeCtx(temp_dir=tdir, handlers={"host.ai_transform.v1": handler})
-            res = asyncio.run(self.plugin.process({"content_b64": _b64(srt), "format": "srt", "language": "en"}, ctx))
-            self.assertEqual(len(ctx.calls), 1)
+                def call(self, name: str, params: dict[str, Any], *, timeout=None, cancellable=True):
+                    wire_calls.append((name, dict(params)))
+                    self.assert_name = name
+                    fname = params.get("payload_file")
+                    assert isinstance(fname, str) and fname.endswith(".json")
+                    assert "lines" not in params
+                    data = json.loads((tdir / fname).read_text(encoding="utf-8"))
+                    out = [line.replace("world", "bazarr", 1) for line in data["lines"]]
+                    (tdir / "transform_out.json").write_text(json.dumps({"lines": out}), encoding="utf-8")
+                    return {"result_file": "transform_out.json", "model": "big"}
+
+            with mock.patch.dict(os.environ, {ENV_TEMP_DIR: str(tdir)}):
+                ctx = PluginContext(_FakeOp(), kind_api="bazarr.post_processor.v1", heartbeat_interval=15.0)
+                res = asyncio.run(self.plugin.process({"content_b64": _b64(srt), "format": "srt", "language": "en"}, ctx))
+            self.assertEqual(len(wire_calls), 1)
+            self.assertEqual(wire_calls[0][0], "host.ai_transform.v1")
             self.assertEqual(res["stats"]["modified_cues"], 2399)
             self.assertIn("Hello bazarr.", res["content"])
 
@@ -307,7 +333,7 @@ class AiRepairBehaviorTests(unittest.TestCase):
         self.assertEqual(cm.exception.reason, "validation_failed")
 
     def test_integrity_gate_rejections(self):
-        from bazarr_plugin_sdk.errors import QUOTA_EXHAUSTED, PluginError
+        from bazarr_plugin_sdk.errors import BUDGET_EXCEEDED, TIMEOUT, PluginError
 
         srt_tag = "1\n00:00:01,000 --> 00:00:02,000\n<i>Hello world</i>\n"
         srt_en = "1\n00:00:01,000 --> 00:00:02,000\nHello wonderful world of testing\n"
@@ -333,15 +359,22 @@ class AiRepairBehaviorTests(unittest.TestCase):
         ctx_auto = _FakeCtx(handlers={"host.ai_transform.v1": lambda _p: {"lines": ["Привет замечательный мир тестирования"]}})
         asyncio.run(self.plugin.process({"content": srt_en, "format": "srt", "language": "auto"}, ctx_auto))
 
-        # budget_exceeded maps to quota_exhausted
+        # budget_exceeded maps to BUDGET_EXCEEDED
         def fail_budget(_p):
             raise PluginError("internal", "cap reached", reason="budget_exceeded")
 
         ctx_b = _FakeCtx(handlers={"host.ai_transform.v1": fail_budget})
         with self.assertRaises(PluginError) as cm:
             asyncio.run(self.plugin.process({"content": srt_en, "format": "srt"}, ctx_b))
-        self.assertEqual(cm.exception.code, QUOTA_EXHAUSTED)
+        self.assertEqual(cm.exception.code, BUDGET_EXCEEDED)
         self.assertEqual(cm.exception.reason, "budget_exceeded")
+
+        # Expired remaining_deadline raises TIMEOUT before calling host_call
+        ctx_dead = _FakeCtx(remaining_deadline=0.0)
+        with self.assertRaises(PluginError) as cm:
+            asyncio.run(self.plugin.process({"content": srt_en, "format": "srt"}, ctx_dead))
+        self.assertEqual(cm.exception.code, TIMEOUT)
+        self.assertEqual(ctx_dead.calls, [])
 
     def test_timing_cps_bounded_and_locked_by_default(self):
         srt = (
@@ -506,19 +539,21 @@ class AiRepairBehaviorTests(unittest.TestCase):
         res_lc = asyncio.run(self.plugin.process({"content": ass_lc, "format": "ass"}, ctx_copy))
         self.assertIn("[graphics]", res_lc["content"].lower())
 
-        # Spillover hardening: symlink and NaN rejected
+        # Spillover hardening is delegated to bazarr_plugin_sdk.spillover
+        from bazarr_plugin_sdk import spillover
+
         with tempfile.TemporaryDirectory() as tmp:
             tdir = Path(tmp)
             real = tdir / "real.json"
             real.write_text('{"content":"ok"}', encoding="utf-8")
             link = tdir / "link.json"
             os.symlink(real, link)
-            with self.assertRaises(PluginError):
-                self.mod._read_temp_json(tdir, "link.json", "content_file")
+            with self.assertRaises(spillover.SpilloverError):
+                spillover.read_json(tdir, "link.json", field="content_file")
             nan_file = tdir / "nan.json"
             nan_file.write_text('{"x": NaN}', encoding="utf-8")
-            with self.assertRaises(PluginError):
-                self.mod._read_temp_json(tdir, "nan.json", "content_file")
+            with self.assertRaises(spillover.SpilloverError):
+                spillover.read_json(tdir, "nan.json", field="content_file")
 
     def test_on_event_filtering_and_write_round_trip(self):
         srt = "1\n00:00:01,000 --> 00:00:02,000\nhello world\n"

@@ -9,25 +9,26 @@ from __future__ import annotations
 
 import base64
 import collections
-import contextlib
-import json
 import math
-import os
 import re
-import stat
 import unicodedata
-import uuid
-from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 import pysubs2
 from bazarr_plugin_sdk import PluginContext
-from bazarr_plugin_sdk.errors import CANCELLED, DECLINED, INVALID_CONFIG, QUOTA_EXHAUSTED, PluginError
+from bazarr_plugin_sdk.errors import (
+    BUDGET_EXCEEDED,
+    CANCELLED,
+    DECLINED,
+    INVALID_CONFIG,
+    QUOTA_EXHAUSTED,
+    TIMEOUT,
+    PluginError,
+)
 from bazarr_plugin_sdk.post_processor.v1 import PostProcessorPlugin
 
 SUPPORTED_FORMATS = ("srt", "ass", "ssa", "vtt")
 MEDIA_TYPES = frozenset({"episode", "movie", "sports", "source"})
-INLINE_LIMIT = 512 * 1024
 MAX_SUBTITLE_BYTES = 16 * 1024 * 1024
 ABSOLUTE_LENGTH_LIMIT = 5000
 MIN_LENGTH_LIMIT = 200
@@ -302,92 +303,9 @@ def _render_subtitle(subs: pysubs2.SSAFile, fmt: str) -> str:
     return subs.to_string(fmt)
 
 
-def _safe_temp_name(name: Any, field: str) -> str:
-    if (
-        not isinstance(name, str)
-        or not name
-        or len(name) > 128
-        or "/" in name
-        or "\\" in name
-        or "\x00" in name
-        or name in (".", "..")
-        or ".." in name
-    ):
-        raise PluginError(DECLINED, f"{field} must be a relative filename", reason="invalid_input")
-    return name
-
-
-def _reject_json_constant(token: str) -> Any:
-    raise ValueError(f"non-finite JSON constant: {token}")
-
-
-def _read_temp_json(temp_dir: Path | None, filename: str, field: str) -> Any:
-    if temp_dir is None:
-        raise PluginError(DECLINED, f"{field} requires a plugin temp directory", reason="invalid_input")
-    safe = _safe_temp_name(filename, field)
-    target = temp_dir / safe
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    try:
-        fd = os.open(target, flags)
-    except OSError as exc:
-        raise PluginError(DECLINED, f"{field} was not found as a regular file", reason="invalid_input") from exc
-    try:
-        with os.fdopen(fd, "rb") as handle:
-            st = os.fstat(handle.fileno())
-            if not stat.S_ISREG(st.st_mode):
-                raise PluginError(DECLINED, f"{field} was not found as a regular file", reason="invalid_input")
-            if st.st_size > MAX_SUBTITLE_BYTES:
-                raise PluginError(DECLINED, f"{field} exceeds 16 MiB", reason="invalid_input")
-            raw = handle.read(MAX_SUBTITLE_BYTES + 1)
-    except PluginError:
-        raise
-    except OSError as exc:
-        raise PluginError(DECLINED, f"{field} could not be read", reason="invalid_input") from exc
-    if len(raw) > MAX_SUBTITLE_BYTES:
-        raise PluginError(DECLINED, f"{field} exceeds 16 MiB", reason="invalid_input")
-    try:
-        return json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
-    except (UnicodeDecodeError, ValueError) as exc:
-        raise PluginError(DECLINED, f"{field} is not valid JSON", reason="invalid_input") from exc
-
-
-def _write_temp_json(temp_dir: Path, filename: str, data: Any) -> str:
-    safe = _safe_temp_name(filename, "payload_file")
-    raw = json.dumps(data, separators=(",", ":")).encode("utf-8")
-    if len(raw) > MAX_SUBTITLE_BYTES:
-        raise PluginError(DECLINED, "Spillover payload exceeds 16 MiB", reason="invalid_input")
-    tmp_path = temp_dir / f".{safe}.{uuid.uuid4().hex[:8]}.tmp"
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        fd = os.open(tmp_path, flags, 0o600)
-        try:
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(raw)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp_path)
-            raise
-        os.replace(tmp_path, temp_dir / safe)
-    except OSError as exc:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp_path)
-        raise PluginError(DECLINED, f"Could not write spillover file: {exc}", reason="invalid_input") from exc
-    return safe
-
-
-def _decode_subtitle_payload(payload: Mapping[str, Any], temp_dir: Path | None) -> bytes:
-    if payload.get("content_file") is not None:
-        data = _read_temp_json(temp_dir, payload["content_file"], "content_file")
-        if isinstance(data, Mapping) and isinstance(data.get("content_b64"), str):
-            raw_b64 = data["content_b64"]
-        elif isinstance(data, Mapping) and isinstance(data.get("content"), str):
-            raw = data["content"].encode("utf-8")
-            if len(raw) > MAX_SUBTITLE_BYTES:
-                raise PluginError(DECLINED, "Subtitle content exceeds 16 MiB", reason="invalid_input")
-            return raw
-        else:
-            raise PluginError(DECLINED, "content_file is missing subtitle content", reason="invalid_input")
-    elif isinstance(payload.get("content_b64"), str):
+def _decode_subtitle_payload(payload: Mapping[str, Any]) -> bytes:
+    """Decode inline subtitle bytes after SDK spillover unpacking."""
+    if isinstance(payload.get("content_b64"), str):
         raw_b64 = payload["content_b64"]
     elif isinstance(payload.get("content"), str):
         raw = payload["content"].encode("utf-8")
@@ -405,21 +323,23 @@ def _decode_subtitle_payload(payload: Mapping[str, Any], temp_dir: Path | None) 
     return raw
 
 
-def _encode_subtitle_field(raw: bytes, temp_dir: Path | None, prefix: str = "repair") -> dict[str, str]:
-    encoded = base64.b64encode(raw).decode("ascii")
-    if len(encoded) > INLINE_LIMIT and temp_dir is not None:
-        if len(encoded) + 64 > MAX_SUBTITLE_BYTES:
-            raise PluginError(DECLINED, "Encoded subtitle payload exceeds 16 MiB spillover limit", reason="invalid_input")
-        fname = _write_temp_json(temp_dir, f"{prefix}_{uuid.uuid4().hex[:8]}.json", {"content_b64": encoded})
-        return {"content_file": fname}
-    return {"content_b64": encoded}
+def _bounded_timeout(ctx: PluginContext, requested: float) -> float:
+    remaining = getattr(ctx, "remaining_deadline", None)
+    if remaining is None:
+        return requested
+    rem = float(remaining)
+    if not math.isfinite(rem) or rem <= 0.0:
+        raise PluginError(TIMEOUT, "Operation deadline expired before host call.", reason="timeout")
+    return min(requested, rem)
 
 
 def _rethrow_host_error(exc: PluginError) -> None:
     if exc.code == CANCELLED:
         raise PluginError(CANCELLED, str(exc), reason=exc.reason) from exc
-    if exc.code == QUOTA_EXHAUSTED or exc.reason == "budget_exceeded":
-        raise PluginError(QUOTA_EXHAUSTED, exc.message or str(exc), reason="budget_exceeded") from exc
+    if exc.code == BUDGET_EXCEEDED or exc.reason == "budget_exceeded":
+        raise PluginError(BUDGET_EXCEEDED, exc.message or str(exc), reason="budget_exceeded") from exc
+    if exc.code == QUOTA_EXHAUSTED:
+        raise PluginError(QUOTA_EXHAUSTED, exc.message or str(exc), reason=exc.reason or "budget_exceeded") from exc
     raise exc
 
 
@@ -965,7 +885,7 @@ class AiRepairPlugin(PostProcessorPlugin):
         if fmt not in SUPPORTED_FORMATS:
             raise PluginError(DECLINED, f"Unsupported subtitle format: {fmt}", reason="invalid_input")
 
-        raw_bytes = _decode_subtitle_payload(req, ctx.temp_dir)
+        raw_bytes = _decode_subtitle_payload(req)
         try:
             raw_text = raw_bytes.decode("utf-8-sig")
         except UnicodeDecodeError as exc:
@@ -1081,13 +1001,7 @@ class AiRepairPlugin(PostProcessorPlugin):
             if model_override is not None:
                 call_params["model_override"] = model_override
 
-            encoded_lines = json.dumps({"lines": shielded_lines}, separators=(",", ":")).encode("utf-8")
-            if len(encoded_lines) > INLINE_LIMIT and ctx.temp_dir is not None:
-                call_params["payload_file"] = _write_temp_json(
-                    ctx.temp_dir, "transform_in.json", {"lines": shielded_lines}
-                )
-            else:
-                call_params["lines"] = shielded_lines
+            call_params["lines"] = shielded_lines
 
             raw_timeout = req.get("timeout")
             if raw_timeout is None:
@@ -1098,6 +1012,7 @@ class AiRepairPlugin(PostProcessorPlugin):
                 call_timeout = float(raw_timeout)
                 if not math.isfinite(call_timeout) or call_timeout <= 0.0:
                     raise PluginError(DECLINED, "timeout must be a positive finite number.", reason="invalid_input")
+            call_timeout = _bounded_timeout(ctx, call_timeout)
             try:
                 reply = await ctx.host_call(
                     "host.ai_transform.v1",
@@ -1115,11 +1030,7 @@ class AiRepairPlugin(PostProcessorPlugin):
                     f"AI transform returned partial error: {reply['partial_error']}",
                     reason="validation_failed",
                 )
-            if "result_file" in reply:
-                spilled = _read_temp_json(ctx.temp_dir, reply["result_file"], "result_file")
-                out_lines = spilled.get("lines") if isinstance(spilled, Mapping) else spilled
-            else:
-                out_lines = reply.get("lines")
+            out_lines = reply.get("lines")
 
             if not isinstance(out_lines, list) or len(out_lines) != len(shielded_lines):
                 raise PluginError(
@@ -1448,10 +1359,10 @@ class AiRepairPlugin(PostProcessorPlugin):
         read_res = await ctx.host_call(
             "host.subtitles.v1",
             {"op": "read", "target": dict(target), "subtitle_ref": sub_ref},
-            timeout=60.0,
+            timeout=_bounded_timeout(ctx, 60.0),
             cancellable=True,
         )
-        raw_bytes = _decode_subtitle_payload(read_res, ctx.temp_dir)
+        raw_bytes = _decode_subtitle_payload(read_res)
         fmt = str(read_res.get("format") or "srt").strip().lstrip(".").lower()
         if fmt not in SUPPORTED_FORMATS:
             return {"handled": False, "reason": "unsupported_format"}
@@ -1470,11 +1381,12 @@ class AiRepairPlugin(PostProcessorPlugin):
         if not result.get("diff") or out_bytes == raw_bytes:
             return {"handled": True, "changed": False, "summary": result["summary"]}
 
-        encoded_out = _encode_subtitle_field(out_bytes, ctx.temp_dir, "repair_out")
+        if len(out_bytes) > MAX_SUBTITLE_BYTES:
+            raise PluginError(DECLINED, "Subtitle content exceeds 16 MiB", reason="invalid_input")
         write_payload: dict[str, Any] = {
             "op": "write",
             "target": dict(target),
-            **encoded_out,
+            "content_b64": base64.b64encode(out_bytes).decode("ascii"),
             "language": str(read_res.get("language") or sub_lang),
             "hi": bool(read_res.get("hi", sub.get("hi", False))),
             "forced": bool(read_res.get("forced", sub.get("forced", False))),
@@ -1486,7 +1398,7 @@ class AiRepairPlugin(PostProcessorPlugin):
         if str(cfg.get("default_output_mode") or "overwrite_with_backup").strip() == "keep_original_and_save_copy":
             write_payload["output_mode"] = "keep_original_and_save_copy"
             write_payload["output_suffix"] = "repaired"
-        await ctx.host_call("host.subtitles.v1", write_payload, timeout=60.0, cancellable=True)
+        await ctx.host_call("host.subtitles.v1", write_payload, timeout=_bounded_timeout(ctx, 60.0), cancellable=True)
         return {
             "handled": True,
             "changed": True,

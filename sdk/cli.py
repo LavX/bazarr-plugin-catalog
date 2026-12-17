@@ -610,10 +610,14 @@ SETTINGS_PAGE_FIELD_KEYS = frozenset({
     "key", "type", "label", "description", "default", "required", "options", "min", "max", "step", "placeholder",
     "visible_when", "options_op", "options_depends_on", "download_action", "delete_action", "grant", "executable_names",
     "companion_names", "extensions", "origin_bound_secret", "host_only", "free_text", "options_autoload", "pattern",
-    "url", "max_length",
+    "url", "max_length", "fields", "min_items", "max_items", "item_label_field", "add_label",
 })
 SETTINGS_PAGE_FIELD_TYPES = frozenset({
     "choice", "text", "secret", "integer", "number", "toggle", "textarea", "model_picker", "service_picker",
+    "object_list",
+})
+SETTINGS_PAGE_OBJECT_LIST_SUBFIELD_TYPES = frozenset({
+    "text", "textarea", "integer", "number", "toggle", "choice",
 })
 SETTINGS_PAGE_STRING_TYPES = frozenset({"text", "secret", "textarea", "model_picker", "service_picker"})
 SETTINGS_PAGE_ACTION_KEYS = frozenset({
@@ -630,21 +634,26 @@ SETTINGS_PAGE_MAX_SECTIONS = 32
 SETTINGS_PAGE_MAX_FIELDS = 64
 SETTINGS_PAGE_MAX_ACTIONS = 16
 SETTINGS_PAGE_MAX_ASSETS = 16
+SETTINGS_PAGE_MAX_OBJECT_LIST_FIELDS = 24
+SETTINGS_PAGE_MAX_OBJECT_LIST_ITEMS = 200
 SETTINGS_PAGE_TITLE_MAX = 80
+SETTINGS_PAGE_LABEL_MAX = 120
 SETTINGS_PAGE_TEXT_MAX = 2048
 _SETTINGS_PAGE_SLUG_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 _SETTINGS_PAGE_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _SETTINGS_PAGE_EXTENSION_RE = re.compile(r"^\.[a-z0-9]{1,16}$")
 _SETTINGS_PAGE_TEMPLATE_RE = re.compile(r"\{([^{}]*)\}")
-# The operations each known kind API's SDK spec offers. A settings page op outside its kind's set is refused
-# by the host, so it is refused here first. Kinds this catalog does not know are left to the host.
-KIND_API_METHODS = {
+# Fallback tables kept in sync with bazarr-plugin-sdk 0.2.0 for environments where the SDK is absent
+# or pinned to an older release. When bazarr_plugin_sdk.kinds is importable, each served kind API is
+# loaded directly from its KindSpec and merged on top of these fallbacks.
+_FALLBACK_KIND_API_METHODS = {
     "bazarr.extension.v1": frozenset({
-        "describe", "validate", "contributions", "options", "test", "run", "on_task", "on_event", "on_webhook",
-        "run_action",
+        "describe", "validate", "migrate", "contributions", "options", "test", "run", "on_task", "on_event",
+        "on_webhook", "run_action",
     }),
     "bazarr.post_processor.v1": frozenset({
-        "describe", "validate", "contributions", "options", "test", "process", "on_event", "run_action",
+        "describe", "validate", "migrate", "contributions", "options", "test", "process", "on_task", "on_event",
+        "on_webhook", "run_action",
     }),
     "bazarr.transcriber.v1": frozenset({
         "describe", "validate", "options", "test", "detect_language", "transcribe", "download_model",
@@ -652,15 +661,16 @@ KIND_API_METHODS = {
     }),
     "bazarr.translator.v1": frozenset({"describe", "validate", "migrate", "options", "test", "translate"}),
     "bazarr.workflow.v1": frozenset({
-        "describe", "validate", "contributions", "options", "test", "match", "run", "on_task", "on_event",
+        "describe", "validate", "migrate", "contributions", "options", "test", "match", "run", "on_task", "on_event",
         "on_webhook", "run_action",
     }),
 }
 # The wire parameters of the methods an action can call, per kind API. An action input or param may only reuse a
 # settings field name when it is one of these: anything else is merged into the config the worker receives and
 # could override a field that the host has granted, origin-bound or validated.
-KIND_API_METHOD_PARAMS = {
+_FALLBACK_KIND_API_METHOD_PARAMS = {
     "bazarr.extension.v1": {
+        "migrate": frozenset({"from_version", "settings"}),
         "options": frozenset({"field"}),
         "run": frozenset({"request"}),
         "on_task": frozenset({"task_id"}),
@@ -669,18 +679,28 @@ KIND_API_METHOD_PARAMS = {
         "run_action": frozenset({"action"}),
     },
     "bazarr.post_processor.v1": {
+        "migrate": frozenset({"from_version", "settings"}),
         "options": frozenset({"field"}),
         "process": frozenset({"request"}),
+        "on_task": frozenset({"task_id"}),
         "on_event": frozenset({"event"}),
+        "on_webhook": frozenset({"request"}),
         "run_action": frozenset({"action"}),
     },
     "bazarr.transcriber.v1": {
         "options": frozenset({"field"}),
+        "detect_language": frozenset({"request"}),
+        "transcribe": frozenset({"request"}),
         "download_model": frozenset({"model"}),
         "delete_model": frozenset({"model"}),
     },
-    "bazarr.translator.v1": {"options": frozenset({"field"})},
+    "bazarr.translator.v1": {
+        "migrate": frozenset({"from_version", "settings", "connections"}),
+        "options": frozenset({"field"}),
+        "translate": frozenset({"request"}),
+    },
     "bazarr.workflow.v1": {
+        "migrate": frozenset({"from_version", "settings"}),
         "options": frozenset({"field"}),
         "match": frozenset({"request"}),
         "run": frozenset({"request"}),
@@ -690,6 +710,39 @@ KIND_API_METHOD_PARAMS = {
         "run_action": frozenset({"action"}),
     },
 }
+
+
+def _load_kind_api_tables():
+    methods = dict(_FALLBACK_KIND_API_METHODS)
+    params = {api: dict(table) for api, table in _FALLBACK_KIND_API_METHOD_PARAMS.items()}
+    try:
+        from bazarr_plugin_sdk import kinds as sdk_kinds
+    except ImportError:
+        return methods, params
+    known = getattr(sdk_kinds, "known_kind_apis", None)
+    getter = getattr(sdk_kinds, "get_kind", None)
+    if not callable(known) or not callable(getter):
+        return methods, params
+    for kind_api in known():
+        try:
+            spec = getter(kind_api)
+        except Exception:
+            continue
+        spec_methods_map = getattr(spec, "methods", None)
+        if spec is None or not isinstance(spec_methods_map, dict):
+            continue
+        spec_methods = frozenset(spec_methods_map)
+        spec_params = {
+            name: frozenset(p for p in method.params if p != "config")
+            for name, method in spec_methods_map.items()
+            if any(p != "config" for p in method.params)
+        }
+        methods[kind_api] = spec_methods
+        params[kind_api] = spec_params
+    return methods, params
+
+
+KIND_API_METHODS, KIND_API_METHOD_PARAMS = _load_kind_api_tables()
 
 
 def _spec_int(where, spec, key):
@@ -877,6 +930,8 @@ def _page_field_default(where, item):
         ok = isinstance(default, int) and not isinstance(default, bool)
     elif ftype == "number":
         ok = isinstance(default, (int, float)) and not isinstance(default, bool)
+    elif ftype == "object_list":
+        ok = isinstance(default, list) and all(isinstance(row, dict) for row in default)
     else:
         ok = isinstance(default, str)
     if not ok:
@@ -884,15 +939,36 @@ def _page_field_default(where, item):
     if ftype in ("integer", "number"):
         if "min" in item and default < item["min"] or "max" in item and default > item["max"]:
             raise CatalogError(f"{where} settings_page {name} lies outside min and max")
-    if ftype == "choice" and default not in {option["value"] for option in item["options"]}:
-        raise CatalogError(f"{where} settings_page {name} is not one of its options")
+    if ftype == "choice":
+        options = item.get("options") or []
+        is_dynamic = bool(item.get("options_op")) or item.get("free_text") is True
+        if options and default not in {option["value"] for option in options} and not is_dynamic:
+            raise CatalogError(f"{where} settings_page {name} is not one of its options")
+        if is_dynamic:
+            limit = item.get("max_length", SETTINGS_PAGE_TEXT_MAX)
+            if len(default) > limit:
+                raise CatalogError(f"{where} settings_page {name} exceeds max_length of {limit}")
+    if ftype == "object_list":
+        min_items = item.get("min_items", 0)
+        max_items = item.get("max_items", SETTINGS_PAGE_MAX_OBJECT_LIST_ITEMS)
+        if not (min_items <= len(default) <= max_items):
+            raise CatalogError(
+                f"{where} settings_page {name} must contain between {min_items} and {max_items} items"
+            )
+        sub_by_key = {sub["key"]: sub for sub in item.get("fields") or () if isinstance(sub, dict)}
+        for row_idx, row in enumerate(default):
+            for sub_key, sub_val in row.items():
+                if sub_key in sub_by_key and sub_val is not None:
+                    sub_copy = dict(sub_by_key[sub_key])
+                    sub_copy["default"] = sub_val
+                    _page_field_default(f"{where} {name}[{row_idx}]", sub_copy)
     if ftype == "text" and item.get("grant") == "executable" and default:
         names = set(item["executable_names"])
         if default not in names and not (default.startswith("/") and PurePosixPath(default).name in names):
             raise CatalogError(f"{where} settings_page {name} must be one of executable_names or an absolute path to one")
 
 
-def _page_field(where, item, index):
+def _page_field(where, item, index, *, allow_object_list=True):
     if not isinstance(item, dict):
         raise CatalogError(f"{where} settings_page field {index} must be an object")
     _page_unknown(where, item, SETTINGS_PAGE_FIELD_KEYS, f"field {item.get('key', index)}")
@@ -902,6 +978,10 @@ def _page_field(where, item, index):
     ftype = item.get("type")
     if ftype not in SETTINGS_PAGE_FIELD_TYPES:
         raise CatalogError(f"{where} settings_page field {key} has an unsupported type {ftype!r}")
+    if not allow_object_list and ftype not in SETTINGS_PAGE_OBJECT_LIST_SUBFIELD_TYPES:
+        raise CatalogError(
+            f"{where} settings_page field {key} type {ftype!r} is not allowed inside an object_list field"
+        )
     _page_text(where, item.get("label"), f"field {key} label", limit=SETTINGS_PAGE_TITLE_MAX * 2)
     _page_text(where, item.get("description"), f"field {key} description", optional=True)
     _page_text(where, item.get("placeholder"), f"field {key} placeholder", optional=True)
@@ -921,7 +1001,10 @@ def _page_field(where, item, index):
         raise CatalogError(f"{where} settings_page field {key} step must be positive")
     if "max_length" in item:
         limit = item["max_length"]
-        if ftype not in SETTINGS_PAGE_STRING_TYPES or isinstance(limit, bool) or not isinstance(limit, int) or not (
+        allows_max_length = ftype in SETTINGS_PAGE_STRING_TYPES or (
+            ftype == "choice" and (bool(item.get("options_op")) or item.get("free_text") is True)
+        )
+        if not allows_max_length or isinstance(limit, bool) or not isinstance(limit, int) or not (
             1 <= limit <= 65536
         ):
             raise CatalogError(f"{where} settings_page field {key} max_length must be an integer from 1 to 65536")
@@ -963,7 +1046,11 @@ def _page_field(where, item, index):
             raise CatalogError(
                 f"{where} settings_page field {key} options_depends_on cannot reference itself"
             )
-    if "options" in item or ftype == "choice":
+    if not allow_object_list and any(
+        dyn_key in item for dyn_key in ("options_op", "options_depends_on", "options_autoload")
+    ):
+        raise CatalogError(f"{where} settings_page field {key} dynamic options are not allowed inside object_list")
+    if "options" in item or (ftype == "choice" and not item.get("options_op")):
         options = item.get("options")
         if ftype != "choice" or not isinstance(options, list) or not options:
             raise CatalogError(f"{where} settings_page field {key} options must be a non-empty list on a choice field")
@@ -979,6 +1066,8 @@ def _page_field(where, item, index):
             _page_text(where, option.get("description"), f"field {key} option {value} description", optional=True)
     grant = item.get("grant")
     if grant is not None:
+        if not allow_object_list:
+            raise CatalogError(f"{where} settings_page field {key} grants are not allowed inside object_list")
         if grant not in ("executable", "read_file") or ftype != "text":
             raise CatalogError(f"{where} settings_page field {key} grant must be executable or read_file on a text field")
     if grant == "executable":
@@ -993,6 +1082,56 @@ def _page_field(where, item, index):
             isinstance(ext, str) and _SETTINGS_PAGE_EXTENSION_RE.match(ext) for ext in extensions
         ):
             raise CatalogError(f"{where} settings_page field {key} extensions must list .ext names on a read_file field")
+    object_list_keys = ("fields", "min_items", "max_items", "item_label_field", "add_label")
+    if ftype == "object_list":
+        raw_sub = item.get("fields")
+        if not isinstance(raw_sub, list) or not 1 <= len(raw_sub) <= SETTINGS_PAGE_MAX_OBJECT_LIST_FIELDS:
+            raise CatalogError(
+                f"{where} settings_page field {key} fields must list 1 to {SETTINGS_PAGE_MAX_OBJECT_LIST_FIELDS} sub-fields"
+            )
+        sub_fields = {}
+        for sub_idx, raw_sf in enumerate(raw_sub):
+            sub_key = _page_field(where, raw_sf, sub_idx, allow_object_list=False)
+            if sub_key in sub_fields:
+                raise CatalogError(f"{where} settings_page field {key} fields declares duplicate sub-field {sub_key}")
+            sub_fields[sub_key] = raw_sf
+        for sub_key, raw_sf in sub_fields.items():
+            if "visible_when" in raw_sf:
+                _page_visible_when(where, raw_sf["visible_when"], sub_fields, f"field {key}.fields.{sub_key}")
+                if sub_key in raw_sf["visible_when"]:
+                    raise CatalogError(
+                        f"{where} settings_page field {key}.fields.{sub_key} visible_when cannot reference itself"
+                    )
+        min_items = item.get("min_items", 0)
+        if isinstance(min_items, bool) or not isinstance(min_items, int) or min_items < 0:
+            raise CatalogError(f"{where} settings_page field {key} min_items must be a non-negative integer")
+        max_items = item.get("max_items", SETTINGS_PAGE_MAX_OBJECT_LIST_ITEMS)
+        if (
+            isinstance(max_items, bool)
+            or not isinstance(max_items, int)
+            or not 1 <= max_items <= SETTINGS_PAGE_MAX_OBJECT_LIST_ITEMS
+        ):
+            raise CatalogError(
+                f"{where} settings_page field {key} max_items must be an integer from 1 to {SETTINGS_PAGE_MAX_OBJECT_LIST_ITEMS}"
+            )
+        if min_items > max_items:
+            raise CatalogError(f"{where} settings_page field {key} min_items must not exceed max_items")
+        if "item_label_field" in item:
+            label_field = item["item_label_field"]
+            if (
+                not isinstance(label_field, str)
+                or not _SETTING_KEY_RE.match(label_field)
+                or label_field not in sub_fields
+            ):
+                raise CatalogError(
+                    f"{where} settings_page field {key} item_label_field must name a declared sub-field"
+                )
+        if "add_label" in item:
+            _page_text(where, item["add_label"], f"field {key} add_label", limit=SETTINGS_PAGE_LABEL_MAX, optional=True)
+    else:
+        for ol_key in object_list_keys:
+            if ol_key in item:
+                raise CatalogError(f"{where} settings_page field {key} {ol_key} needs an object_list field")
     _page_field_default(where, item)
     return key
 
@@ -1004,14 +1143,20 @@ def _page_visible_when(where, condition, fields, label):
         controller = fields.get(key)
         if controller is None:
             raise CatalogError(f"{where} settings_page {label} visible_when names undeclared field {key!r}")
+        if controller["type"] == "object_list":
+            raise CatalogError(
+                f"{where} settings_page {label} visible_when cannot reference object_list field {key!r}"
+            )
         values = expected if isinstance(expected, list) else [expected]
         if not values or not all(_page_scalar(value) for value in values):
             raise CatalogError(f"{where} settings_page {label} visible_when.{key} must be a value or a list of values")
         if controller["type"] == "choice":
-            allowed = {option["value"] for option in controller["options"]}
-            stray = sorted(str(value) for value in values if value not in allowed)
-            if stray:
-                raise CatalogError(f"{where} settings_page {label} visible_when.{key} names unknown options {stray}")
+            options = controller.get("options") or []
+            if options and not (controller.get("options_op") or controller.get("free_text") is True):
+                allowed = {option["value"] for option in options}
+                stray = sorted(str(value) for value in values if value not in allowed)
+                if stray:
+                    raise CatalogError(f"{where} settings_page {label} visible_when.{key} names unknown options {stray}")
         if controller["type"] == "toggle" and not all(isinstance(value, bool) for value in values):
             raise CatalogError(f"{where} settings_page {label} visible_when.{key} must compare a toggle with true or false")
 
@@ -1226,7 +1371,7 @@ def validate_settings_page(where, manifest):
         controller = fields.get(page["service_mode_field"])
         if controller is None or controller["type"] != "choice":
             raise CatalogError(f"{where} settings_page service_mode_field must name a declared choice field")
-        if page["service_mode_value"] not in {option["value"] for option in controller["options"]}:
+        if page["service_mode_value"] not in {option["value"] for option in controller.get("options") or ()}:
             raise CatalogError(f"{where} settings_page service_mode_value must be one of its field's options")
     if "service_field" in page:
         if not present:

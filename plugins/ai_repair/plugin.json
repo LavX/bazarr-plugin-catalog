@@ -1,5 +1,5 @@
 {
-  "bundle_sha256": "19d86c4dd8da3e6191aab08c51c13e63d76006072c2b1582c3d142f285168569",
+  "bundle_sha256": "f7fc343df94926c672c8bbfded2d5ab5c076a7fd87326885f8b39c6272d856f9",
   "dependencies": {
     "requirements": [
       {
@@ -20,7 +20,7 @@
     "id": "ai_translator"
   },
   "files": {
-    "ai_repair.py": "fff4f7b16b66fb710be75918de60b041f415dc302b76c266774a9c2606d69a0b"
+    "ai_repair.py": "10281e0d9b0e04581b337db4561bf24ef387d808267c19a6130354f09b41834a"
   },
   "id": "ai_repair",
   "kind": "post_processor",
@@ -330,7 +330,7 @@
             "options_autoload": true,
             "options_op": "options",
             "placeholder": "Default (AI Subtitle Translator failover order)",
-            "type": "model_picker"
+            "type": "choice"
           },
           {
             "default": "",
@@ -343,7 +343,7 @@
             ],
             "options_op": "options",
             "placeholder": "Use connection default model",
-            "type": "model_picker"
+            "type": "choice"
           }
         ],
         "id": "backend",

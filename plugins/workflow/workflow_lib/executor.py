@@ -3,132 +3,51 @@
 from __future__ import annotations
 
 import base64
-import contextlib
-import json
 import math
-import os
-import stat
 import time
-import uuid
-from pathlib import Path
 from typing import Any, Mapping
 
 from bazarr_plugin_sdk import PluginContext
-from bazarr_plugin_sdk.errors import CANCELLED, DECLINED, QUOTA_EXHAUSTED, PluginError
+from bazarr_plugin_sdk.errors import (
+    BUDGET_EXCEEDED,
+    CANCELLED,
+    DECLINED,
+    DEPENDENCY_UNAVAILABLE,
+    NOT_FOUND,
+    QUOTA_EXHAUSTED,
+    TIMEOUT,
+    PluginError,
+)
 
 from .schema import normalize_lang, parse_lang_tag, topological_order
 
-INLINE_LIMIT = 512 * 1024
 MAX_SUBTITLE_BYTES = 16 * 1024 * 1024
-MAX_SPILLOVER_BYTES = 16 * 1024 * 1024
 
 
 def is_abort_error(exc: PluginError) -> str | None:
     """Return ``'cancelled'`` or ``'budget_exceeded'`` when an error must never be swallowed."""
     if exc.code == CANCELLED:
         return "cancelled"
-    if exc.code == QUOTA_EXHAUSTED or exc.reason == "budget_exceeded":
+    if exc.code in (BUDGET_EXCEEDED, QUOTA_EXHAUSTED) or exc.reason == "budget_exceeded":
         return "budget_exceeded"
     return None
 
 
-def _safe_temp_name(name: Any, field: str) -> str:
-    if (
-        not isinstance(name, str)
-        or not name
-        or len(name) > 128
-        or "/" in name
-        or "\\" in name
-        or "\x00" in name
-        or name in (".", "..")
-        or ".." in name
-    ):
-        raise PluginError(DECLINED, f"{field} must be a relative filename.", reason="invalid_input")
-    return name
+def _rethrow_budget_error(exc: PluginError) -> None:
+    code = BUDGET_EXCEEDED if (exc.code == BUDGET_EXCEEDED or exc.reason == "budget_exceeded") else QUOTA_EXHAUSTED
+    raise PluginError(code, exc.message or str(exc), reason="budget_exceeded") from exc
 
 
-def _reject_json_constant(token: str) -> Any:
-    raise ValueError(f"non-finite JSON constant: {token}")
-
-
-def _write_spillover_json(temp_dir: Path, filename: str, blob: bytes) -> None:
-    if len(blob) > MAX_SPILLOVER_BYTES:
-        raise PluginError(DECLINED, "Spillover payload exceeds 16 MiB.", reason="invalid_input")
-    tmp_path = temp_dir / f".{filename}.{uuid.uuid4().hex[:8]}.tmp"
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        fd = os.open(tmp_path, flags, 0o600)
-        try:
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(blob)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp_path)
-            raise
-        os.replace(tmp_path, temp_dir / filename)
-    except OSError as exc:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp_path)
-        raise PluginError(DECLINED, f"Could not write spillover file: {exc}", reason="invalid_input") from exc
-
-
-def _read_spillover_json(temp_dir: Path, safe: str, field: str) -> Any:
-    target = temp_dir / safe
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    try:
-        fd = os.open(target, flags)
-    except OSError as exc:
-        raise PluginError(DECLINED, f"{field} was not found as a regular file.", reason="invalid_input") from exc
-    try:
-        with os.fdopen(fd, "rb") as handle:
-            st = os.fstat(handle.fileno())
-            if not stat.S_ISREG(st.st_mode):
-                raise PluginError(DECLINED, f"{field} must be a regular file.", reason="invalid_input")
-            if st.st_size > MAX_SPILLOVER_BYTES:
-                raise PluginError(DECLINED, f"{field} exceeds 16 MiB.", reason="invalid_input")
-            raw = handle.read(MAX_SPILLOVER_BYTES + 1)
-    except PluginError:
-        raise
-    except OSError as exc:
-        raise PluginError(DECLINED, f"Could not read {field}.", reason="invalid_input") from exc
-    if len(raw) > MAX_SPILLOVER_BYTES:
-        raise PluginError(DECLINED, f"{field} exceeds 16 MiB.", reason="invalid_input")
-    try:
-        return json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
-    except (UnicodeDecodeError, ValueError) as exc:
-        raise PluginError(DECLINED, f"{field} is not valid JSON.", reason="invalid_input") from exc
-
-
-def _encode_subtitle(raw: bytes, temp_dir: Path | None, prefix: str) -> dict[str, str]:
+def _encode_subtitle(raw: bytes) -> dict[str, str]:
+    """Encode subtitle bytes inline; SDK spillover packs payloads above 512 KiB."""
     if len(raw) > MAX_SUBTITLE_BYTES:
         raise PluginError(DECLINED, "Subtitle payload exceeds 16 MiB.", reason="invalid_input")
-    encoded = base64.b64encode(raw).decode("ascii")
-    if len(encoded) > INLINE_LIMIT and temp_dir is not None:
-        if len(encoded) + 64 > MAX_SPILLOVER_BYTES:
-            raise PluginError(DECLINED, "Encoded subtitle payload exceeds 16 MiB spillover limit.", reason="invalid_input")
-        fname = f"{prefix}_{uuid.uuid4().hex[:8]}.json"
-        blob = json.dumps({"content_b64": encoded}, separators=(",", ":")).encode("utf-8")
-        _write_spillover_json(temp_dir, fname, blob)
-        return {"content_file": fname}
-    return {"content_b64": encoded}
+    return {"content_b64": base64.b64encode(raw).decode("ascii")}
 
 
-def _decode_subtitle(payload: Mapping[str, Any], temp_dir: Path | None) -> bytes:
-    if payload.get("content_file") is not None:
-        if temp_dir is None:
-            raise PluginError(DECLINED, "content_file requires BAZARR_PLUGIN_TEMP_DIR.", reason="invalid_input")
-        safe = _safe_temp_name(payload["content_file"], "content_file")
-        data = _read_spillover_json(temp_dir, safe, "content_file")
-        if isinstance(data, Mapping) and isinstance(data.get("content_b64"), str):
-            raw_b64 = data["content_b64"]
-        elif isinstance(data, Mapping) and isinstance(data.get("content"), str):
-            raw = data["content"].encode("utf-8")
-            if len(raw) > MAX_SUBTITLE_BYTES:
-                raise PluginError(DECLINED, "Subtitle content exceeds 16 MiB.", reason="invalid_input")
-            return raw
-        else:
-            raise PluginError(DECLINED, "content_file is missing subtitle data.", reason="invalid_input")
-    elif isinstance(payload.get("content_b64"), str):
+def _decode_subtitle(payload: Mapping[str, Any]) -> bytes:
+    """Decode inline subtitle bytes after SDK spillover unpacking."""
+    if isinstance(payload.get("content_b64"), str):
         raw_b64 = payload["content_b64"]
     elif isinstance(payload.get("srt_b64"), str):
         raw_b64 = payload["srt_b64"]
@@ -263,11 +182,9 @@ def resolve_step_availability(step: Mapping[str, Any], catalog: Mapping[str, Any
 
 
 def _host_remaining_deadline(ctx: PluginContext) -> float | None:
-    getter = getattr(ctx, "_remaining_deadline", None)
-    if callable(getter):
-        rem = getter()
-        if rem is not None:
-            return float(rem)
+    rem = getattr(ctx, "remaining_deadline", None)
+    if rem is not None:
+        return float(rem)
     return None
 
 
@@ -277,7 +194,7 @@ def _remaining_timeout(ctx: PluginContext, deadline: float, cap: float | None = 
     if host_rem is not None:
         rem = min(rem, host_rem)
     if not math.isfinite(rem) or rem <= 0.0:
-        raise PluginError(DECLINED, "Workflow execution exceeded its duration limit.", reason="timeout")
+        raise PluginError(TIMEOUT, "Workflow execution exceeded its duration limit.", reason="timeout")
     if cap is not None:
         if not math.isfinite(cap) or cap <= 0.0:
             raise PluginError(DECLINED, "Step timeout must be a positive finite number.", reason="invalid_input")
@@ -353,8 +270,8 @@ async def execute_workflow(
     expected_file_version = request.get("expected_file_version")
     read_slot: tuple[str, bool, bool] | None = None
 
-    if any(request.get(k) is not None for k in ("content_b64", "content_file", "content")):
-        content_bytes = _decode_subtitle(request, ctx.temp_dir)
+    if any(request.get(k) is not None for k in ("content_b64", "srt_b64", "content")):
+        content_bytes = _decode_subtitle(request)
         if not source_lang:
             source_lang = target_lang
         if expected_file_version is not None:
@@ -378,9 +295,9 @@ async def execute_workflow(
             if abort == "cancelled":
                 raise PluginError(CANCELLED, str(exc)) from exc
             if abort == "budget_exceeded":
-                raise PluginError(QUOTA_EXHAUSTED, exc.message or str(exc), reason="budget_exceeded") from exc
+                _rethrow_budget_error(exc)
             raise
-        content_bytes = _decode_subtitle(read_res, ctx.temp_dir)
+        content_bytes = _decode_subtitle(read_res)
         fmt = str(read_res.get("format") or fmt).strip().lstrip(".").lower() or "srt"
         read_lang = str(read_res.get("language") or ref.get("language") or target_lang).strip().lower()
         read_hi = bool(read_res.get("hi", ref.get("hi", hi)))
@@ -485,7 +402,7 @@ async def execute_workflow(
                 timeout=step_timeout,
                 cancellable=True,
             )
-            state["content"] = _decode_subtitle(res, ctx.temp_dir)
+            state["content"] = _decode_subtitle(res)
             state["format"] = str(res.get("format") or "srt").strip().lstrip(".").lower()
             if res.get("language"):
                 state["source_lang"] = str(res["language"]).strip().lower()
@@ -518,8 +435,8 @@ async def execute_workflow(
                 cancellable=True,
             )
             if not res.get("found"):
-                raise PluginError(DECLINED, "No matching subtitle found from regular providers.", reason="not_found")
-            state["content"] = _decode_subtitle(res, ctx.temp_dir)
+                raise PluginError(NOT_FOUND, "No matching subtitle found from regular providers.", reason="not_found")
+            state["content"] = _decode_subtitle(res)
             state["format"] = str(res.get("format") or "srt").strip().lstrip(".").lower()
             state["score"] = res.get("score")
             state["source_lang"] = str(payload["target_language"]).strip().lower()
@@ -541,14 +458,14 @@ async def execute_workflow(
             if tool in ("sync", "mods"):
                 if state["content"] is None:
                     raise PluginError(DECLINED, f"Tool '{tool}' requires subtitle content.", reason="missing_input")
-                payload.update(_encode_subtitle(state["content"], ctx.temp_dir, tool))
+                payload.update(_encode_subtitle(state["content"]))
             res = await ctx.host_call(
                 "host.subtitles.v1",
                 payload,
                 timeout=step_timeout,
                 cancellable=True,
             )
-            state["content"] = _decode_subtitle(res, ctx.temp_dir)
+            state["content"] = _decode_subtitle(res)
             state["format"] = str(res.get("format") or state["format"]).strip().lstrip(".").lower()
             if not state["source_lang"]:
                 state["source_lang"] = state["target_lang"]
@@ -562,11 +479,11 @@ async def execute_workflow(
             pid = _resolve_post_processor_id(step_target, catalog)
             if pid is None:
                 raise PluginError(
-                    DECLINED,
+                    DEPENDENCY_UNAVAILABLE,
                     f"No active post-processor plugin matches step '{step['id']}'.",
                     reason="dependency_unavailable",
                 )
-            encoded = _encode_subtitle(state["content"], ctx.temp_dir, "pp_in")
+            encoded = _encode_subtitle(state["content"])
             res = await ctx.host_call(
                 "host.plugins.v1",
                 {
@@ -586,7 +503,7 @@ async def execute_workflow(
                 timeout=step_timeout,
                 cancellable=True,
             )
-            state["content"] = _decode_subtitle(res, ctx.temp_dir)
+            state["content"] = _decode_subtitle(res)
             state["format"] = str(res.get("format") or state["format"]).strip().lstrip(".").lower()
             return
 
@@ -595,7 +512,7 @@ async def execute_workflow(
                 raise PluginError(DECLINED, f"Step '{step['id']}' requires subtitle content.", reason="missing_input")
             dst_lang = str(params.get("target_language") or state["target_lang"]).strip()
             src_lang = str(params.get("source_language") or state["source_lang"] or "auto").strip()
-            encoded = _encode_subtitle(state["content"], ctx.temp_dir, "tr_in")
+            encoded = _encode_subtitle(state["content"])
             tr_payload: dict[str, Any] = {
                 "op": "translate",
                 "target": target_dict,
@@ -634,7 +551,7 @@ async def execute_workflow(
                 timeout=step_timeout,
                 cancellable=True,
             )
-            state["content"] = _decode_subtitle(res, ctx.temp_dir)
+            state["content"] = _decode_subtitle(res)
             state["format"] = str(res.get("format") or state["format"]).strip().lstrip(".").lower()
             state["source_lang"] = dst_lang.lower()
             return
@@ -661,8 +578,8 @@ async def execute_workflow(
             if abort == "cancelled":
                 raise PluginError(CANCELLED, str(exc)) from exc
             if abort == "budget_exceeded":
-                raise PluginError(QUOTA_EXHAUSTED, exc.message or str(exc), reason="budget_exceeded") from exc
-            if exc.reason == "timeout":
+                _rethrow_budget_error(exc)
+            if exc.code == TIMEOUT or exc.reason == "timeout":
                 host_rem = _host_remaining_deadline(ctx)
                 if time.monotonic() >= workflow_deadline or (host_rem is not None and host_rem <= 0.0):
                     raise
@@ -700,7 +617,7 @@ async def execute_workflow(
     out_lang = state["source_lang"] or state["target_lang"] or "en"
     out_fmt = state["format"]
     if write:
-        encoded = _encode_subtitle(final_bytes, ctx.temp_dir, "wf_out")
+        encoded = _encode_subtitle(final_bytes)
         write_payload: dict[str, Any] = {
             "op": "write",
             "target": target_dict,

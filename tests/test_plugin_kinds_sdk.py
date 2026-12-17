@@ -19,7 +19,11 @@ def _has_module(name: str) -> bool:
         return False
 
 
-HAVE_SDK_V2 = _has_module("bazarr_plugin_sdk.workflow.v1")
+HAVE_SDK_V2 = (
+    _has_module("bazarr_plugin_sdk.workflow.v1")
+    and _has_module("bazarr_plugin_sdk.contributions")
+    and _has_module("bazarr_plugin_sdk.spillover")
+)
 
 
 def _base_manifest(kind: str, plugin_id: str) -> dict:
@@ -146,6 +150,221 @@ class SdkKindAndFieldTests(unittest.TestCase):
             cli.validate_plugin_envelope(WHERE, trailing_nl)
         self.assertIsNone(cli._SETTING_KEY_RE.match("conn\n"))
 
+    def test_dynamic_choice_without_static_options(self):
+        manifest = _base_manifest("post_processor", "sample_dyn")
+        manifest["settings_version"] = 1
+        manifest["settings"] = {
+            "fields": [
+                {"key": "conn", "type": "options", "label": "Connection", "default": ""},
+                {"key": "model", "type": "options", "label": "Model", "default": ""},
+                {"key": "extra", "type": "text", "label": "Extra", "default": ""},
+            ]
+        }
+        manifest["settings_page"] = {
+            "title": "Sample",
+            "sections": [
+                {
+                    "id": "main",
+                    "title": "Main",
+                    "fields": [
+                        {
+                            "key": "conn",
+                            "type": "choice",
+                            "label": "Connection",
+                            "default": "",
+                            "options_op": "options",
+                            "options_autoload": True,
+                            "max_length": 64,
+                        },
+                        {
+                            "key": "model",
+                            "type": "choice",
+                            "label": "Model",
+                            "default": "",
+                            "options_op": "options",
+                            "free_text": True,
+                            "options_depends_on": ["conn"],
+                            "max_length": 128,
+                        },
+                        {
+                            "key": "extra",
+                            "type": "text",
+                            "label": "Extra",
+                            "default": "",
+                            "visible_when": {"conn": "1"},
+                        },
+                    ],
+                }
+            ],
+        }
+        cli.validate_plugin_envelope(WHERE, manifest)
+
+        # Without options_op, static options remain required.
+        missing_opts = copy.deepcopy(manifest)
+        del missing_opts["settings_page"]["sections"][0]["fields"][0]["options_op"]
+        del missing_opts["settings_page"]["sections"][0]["fields"][0]["max_length"]
+        with self.assertRaisesRegex(cli.CatalogError, "non-empty list on a choice field"):
+            cli.validate_plugin_envelope(WHERE, missing_opts)
+
+        # Static choice rejects max_length without options_op or free_text.
+        static_max_len = copy.deepcopy(manifest)
+        del static_max_len["settings_page"]["sections"][0]["fields"][0]["options_op"]
+        static_max_len["settings_page"]["sections"][0]["fields"][0]["options"] = [{"value": "1", "label": "One"}]
+        static_max_len["settings_page"]["sections"][0]["fields"][0]["default"] = "1"
+        with self.assertRaisesRegex(cli.CatalogError, "max_length"):
+            cli.validate_plugin_envelope(WHERE, static_max_len)
+
+        # Default on dynamic choice must be a string within max_length.
+        bad_default_type = copy.deepcopy(manifest)
+        bad_default_type["settings_page"]["sections"][0]["fields"][0]["default"] = 42
+        with self.assertRaisesRegex(cli.CatalogError, "does not match the choice type"):
+            cli.validate_plugin_envelope(WHERE, bad_default_type)
+
+        too_long = copy.deepcopy(manifest)
+        too_long["settings_page"]["sections"][0]["fields"][0]["default"] = "x" * 65
+        with self.assertRaisesRegex(cli.CatalogError, "exceeds max_length"):
+            cli.validate_plugin_envelope(WHERE, too_long)
+
+    def test_object_list_validation(self):
+        manifest = _base_manifest("extension", "sample_ol")
+        manifest["settings_version"] = 1
+        manifest["settings"] = {
+            "fields": [
+                {"key": "rules", "type": "list", "label": "Rules", "default": []},
+                {"key": "flag", "type": "toggle", "label": "Flag", "default": False},
+                {"key": "mode", "type": "text", "label": "Mode", "default": "a"},
+                {"key": "origin", "type": "text", "label": "Origin", "default": ""},
+            ]
+        }
+        manifest["settings_page"] = {
+            "title": "Sample",
+            "sections": [
+                {
+                    "id": "main",
+                    "title": "Main",
+                    "fields": [
+                        {
+                            "key": "rules",
+                            "type": "object_list",
+                            "label": "Rules",
+                            "min_items": 0,
+                            "max_items": 5,
+                            "item_label_field": "name",
+                            "add_label": "Add Rule",
+                            "default": [{"name": "First", "enabled": True, "kind": "a", "limit": 3}],
+                            "fields": [
+                                {"key": "name", "type": "text", "label": "Name", "default": ""},
+                                {"key": "enabled", "type": "toggle", "label": "Enabled", "default": True},
+                                {
+                                    "key": "kind",
+                                    "type": "choice",
+                                    "label": "Kind",
+                                    "default": "a",
+                                    "options": [{"value": "a", "label": "A"}, {"value": "b", "label": "B"}],
+                                },
+                                {
+                                    "key": "limit",
+                                    "type": "integer",
+                                    "label": "Limit",
+                                    "min": 1,
+                                    "max": 10,
+                                    "default": 5,
+                                    "visible_when": {"enabled": True},
+                                },
+                            ],
+                        },
+                        {"key": "flag", "type": "toggle", "label": "Flag", "default": False},
+                        {"key": "mode", "type": "text", "label": "Mode", "default": "a"},
+                        {"key": "origin", "type": "text", "label": "Origin", "default": ""},
+                    ],
+                }
+            ],
+        }
+        cli.validate_plugin_envelope(WHERE, manifest)
+
+        def mutate_rules(fn):
+            bad = copy.deepcopy(manifest)
+            fn(bad, bad["settings_page"]["sections"][0]["fields"][0])
+            return bad
+
+        cases = [
+            ("empty fields", mutate_rules(lambda _m, f: f.__setitem__("fields", [])), "1 to 24"),
+            (
+                "nested object_list",
+                mutate_rules(lambda _m, f: f["fields"].append({"key": "sub", "type": "object_list", "label": "Sub", "fields": [{"key": "x", "type": "text", "label": "X"}]})),
+                "not allowed inside an object_list",
+            ),
+            (
+                "secret subfield",
+                mutate_rules(lambda _m, f: f["fields"].append({"key": "tok", "type": "secret", "label": "Tok"})),
+                "not allowed inside an object_list",
+            ),
+            (
+                "grant subfield",
+                mutate_rules(lambda _m, f: f["fields"].append({"key": "bin", "type": "text", "label": "Bin", "grant": "executable", "executable_names": ["x"]})),
+                "grants are not allowed inside object_list",
+            ),
+            (
+                "options_op subfield",
+                mutate_rules(lambda _m, f: f["fields"].append({"key": "dyn", "type": "choice", "label": "Dyn", "options_op": "options"})),
+                "dynamic options are not allowed inside object_list",
+            ),
+            (
+                "options_op on object_list",
+                mutate_rules(lambda _m, f: f.__setitem__("options_op", "options")),
+                "picker field",
+            ),
+            (
+                "download_action on object_list",
+                mutate_rules(lambda _m, f: f.__setitem__("download_action", "fetch")),
+                "model_picker field",
+            ),
+            (
+                "min_items above max_items",
+                mutate_rules(lambda _m, f: f.update({"min_items": 6, "max_items": 5})),
+                "min_items must not exceed max_items",
+            ),
+            (
+                "max_items over 200",
+                mutate_rules(lambda _m, f: f.__setitem__("max_items", 201)),
+                "1 to 200",
+            ),
+            (
+                "bad item_label_field",
+                mutate_rules(lambda _m, f: f.__setitem__("item_label_field", "nope")),
+                "declared sub-field",
+            ),
+            (
+                "self visible_when in subfield",
+                mutate_rules(lambda _m, f: f["fields"][0].__setitem__("visible_when", {"name": "x"})),
+                "cannot reference itself",
+            ),
+            (
+                "default violates min_items",
+                mutate_rules(lambda _m, f: f.update({"min_items": 2, "default": [{"name": "only_one"}]})),
+                "between 2 and 5",
+            ),
+            (
+                "object_list key on text field",
+                mutate_rules(lambda m, _f: m["settings_page"]["sections"][0]["fields"][2].__setitem__("add_label", "Add")),
+                "needs an object_list field",
+            ),
+            (
+                "visible_when references object_list",
+                mutate_rules(lambda m, _f: m["settings_page"]["sections"][0]["fields"][1].__setitem__("visible_when", {"rules": "x"})),
+                "cannot reference object_list",
+            ),
+            (
+                "service_mode_field references object_list",
+                mutate_rules(lambda m, _f: m["settings_page"].update({"service_capability": "svc.v1", "service_mode_field": "rules", "service_mode_value": "a"})),
+                "declared choice field",
+            ),
+        ]
+        for label, bad_manifest, pattern in cases:
+            with self.subTest(case=label):
+                with self.assertRaisesRegex(cli.CatalogError, pattern):
+                    cli.validate_plugin_envelope(WHERE, bad_manifest)
+
     def test_run_action_with_result_field_and_method_param_parity(self):
         manifest = _base_manifest("workflow", "sample_workflow")
         manifest["settings_page"] = {
@@ -181,21 +400,34 @@ class SdkKindAndFieldTests(unittest.TestCase):
         with self.assertRaisesRegex(cli.CatalogError, "result_field must name a declared field"):
             cli.validate_plugin_envelope(WHERE, bad_result)
 
+    def test_fallback_kind_api_tables_include_sdk_0_2_0_methods(self):
+        for api in ("bazarr.extension.v1", "bazarr.post_processor.v1", "bazarr.workflow.v1"):
+            self.assertIn("migrate", cli._FALLBACK_KIND_API_METHODS[api])
+            self.assertEqual(
+                cli._FALLBACK_KIND_API_METHOD_PARAMS[api]["migrate"],
+                frozenset({"from_version", "settings"}),
+            )
+            self.assertIn("on_task", cli._FALLBACK_KIND_API_METHODS[api])
+            self.assertIn("on_webhook", cli._FALLBACK_KIND_API_METHODS[api])
+            self.assertIn("migrate", cli.KIND_API_METHODS[api])
+
     @unittest.skipUnless(HAVE_SDK_V2, "requires bazarr-plugin-sdk 0.2.0")
     def test_kind_api_tables_match_sdk_0_2_0_specs(self):
-        from bazarr_plugin_sdk.extension.v1 import SPEC as ext_spec
-        from bazarr_plugin_sdk.post_processor.v1 import SPEC as pp_spec
-        from bazarr_plugin_sdk.workflow.v1 import SPEC as wf_spec
+        from bazarr_plugin_sdk import kinds as sdk_kinds
 
-        for spec in (ext_spec, pp_spec, wf_spec):
+        for kind_api in sdk_kinds.known_kind_apis():
+            spec = sdk_kinds.get_kind(kind_api)
+            assert spec is not None
             with self.subTest(kind_api=spec.kind_api):
                 self.assertEqual(cli.KIND_API_METHODS[spec.kind_api], frozenset(spec.methods))
+                self.assertEqual(cli._FALLBACK_KIND_API_METHODS[spec.kind_api], frozenset(spec.methods))
                 expected_params = {
                     name: frozenset(p for p in method.params if p != "config")
                     for name, method in spec.methods.items()
                     if any(p != "config" for p in method.params)
                 }
                 self.assertEqual(cli.KIND_API_METHOD_PARAMS[spec.kind_api], expected_params)
+                self.assertEqual(cli._FALLBACK_KIND_API_METHOD_PARAMS[spec.kind_api], expected_params)
 
     def test_ai_translator_exports_backend_capability_at_2_5_0(self):
         manifest = json.loads((ROOT / "plugins/ai_translator/plugin.json").read_text(encoding="utf-8"))

@@ -3,35 +3,39 @@
 from __future__ import annotations
 
 import collections
-import datetime
 import json
 import re
 from typing import Any, Mapping, Sequence
 
+from bazarr_plugin_sdk.contributions import (
+    CANONICAL_EVENTS as ALLOWED_EVENTS,
+    MAX_INTERVAL_DAYS,
+    MAX_WEBHOOKS,
+    MEDIA_TYPES as ALLOWED_MEDIA_SET,
+    MIN_INTERVAL_MINUTES,
+    empty_contributions,
+    validate_cron_expression,
+    validate_schedule as _sdk_validate_schedule,
+)
+
 MAX_WORKFLOWS = 32
 MAX_STEPS = 12
 MAX_TRIGGERS = 8
-MAX_WEBHOOKS = 32
 MAX_JSON_CHARS = 65536
-MIN_INTERVAL_MINUTES = 15
-MAX_INTERVAL_DAYS = 365
 MAX_DURATION_SECONDS = 86400
 DEFAULT_DURATION_SECONDS = 1800
-_GREGORIAN_CYCLE_YEARS = 28
 
 SLUG_RE = re.compile(r"\A[a-z][a-z0-9_-]{1,63}\Z")
 KEY_RE = re.compile(r"\A[a-z][a-z0-9_]{0,63}\Z")
 CAPABILITY_RE = re.compile(r"\A[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*\.v[1-9][0-9]*\Z")
 IDEM_KEY_RE = re.compile(r"\A[^\x00-\x1f\x7f]{1,128}\Z")
 
-ALLOWED_MEDIA_TYPES = ("episode", "movie", "sports", "source")
-ALLOWED_MEDIA_SET = frozenset(ALLOWED_MEDIA_TYPES)
+ALLOWED_MEDIA_TYPES = tuple(sorted(ALLOWED_MEDIA_SET))
 ALLOWED_MODES = frozenset({"manual", "provider"})
 ALLOWED_TRI = frozenset({"any", "only", "exclude"})
 ALLOWED_STEP_KINDS = frozenset({"transcriber", "post_processor", "translator", "builtin_tool", "provider_search"})
 ALLOWED_BUILTIN_TOOLS = frozenset({"sync", "mods", "extract", "ocr"})
 ALLOWED_ON_ERROR = frozenset({"fail", "skip", "fallback"})
-ALLOWED_EVENTS = frozenset({"subtitle_downloaded", "subtitle_upgraded", "media_imported", "subtitle_missing"})
 ALLOWED_SCOPES = frozenset({"missing_subtitles", "existing_subtitles", "all_matching"})
 ALLOWED_FORMATS = frozenset({"srt", "ass", "ssa", "vtt"})
 ALLOWED_PREV_STATUS = frozenset({"ok", "skipped", "failed"})
@@ -46,15 +50,6 @@ ALLOWED_WHEN_KEYS = frozenset({
     "format_in",
 })
 HOST_ONLY_SECRET_FIELDS = frozenset({"webhook_secret"})
-
-_MONTH_NAMES = {
-    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
-    "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
-}
-# APScheduler 3.x CronTrigger.from_crontab uses Monday=0..Sunday=6 (rejects 7).
-_DOW_NAMES = {
-    "mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6,
-}
 
 _LANG_ALIASES: dict[str, str] = {
     "af": "afr", "ar": "ara", "be": "bel", "bg": "bul", "bn": "ben", "bs": "bos",
@@ -158,160 +153,13 @@ def _check_int_list(value: Any, label: str, errors: list[str]) -> list[int]:
     return out
 
 
-def _parse_cron_atom(token: str, low: int, high: int, names: Mapping[str, int] | None) -> tuple[int, bool]:
-    cleaned = token.strip().lower()
-    if names and cleaned in names:
-        return names[cleaned], True
-    if not (cleaned.isascii() and cleaned.isdigit()):
-        raise ValueError(f"invalid cron value {token!r}")
-    num = int(cleaned)
-    if not (low <= num <= high):
-        raise ValueError(f"cron value {num} out of range {low}..{high}")
-    return num, False
-
-
-def _expand_cron_field(
-    field: str,
-    low: int,
-    high: int,
-    *,
-    names: Mapping[str, int] | None = None,
-) -> list[int]:
-    values: set[int] = set()
-    for part in field.split(","):
-        if not part:
-            raise ValueError("empty cron list item")
-        has_step = "/" in part
-        step = 1
-        base = part
-        if has_step:
-            pieces = part.split("/")
-            if len(pieces) != 2 or not (pieces[1].isascii() and pieces[1].isdigit()):
-                raise ValueError(f"invalid cron step in {part!r}")
-            step = int(pieces[1])
-            if step <= 0:
-                raise ValueError(f"cron step must be positive in {part!r}")
-            base = pieces[0]
-        if base == "*":
-            start, end = low, high
-        elif "-" in base:
-            bounds = base.split("-")
-            if len(bounds) != 2:
-                raise ValueError(f"invalid cron range in {part!r}")
-            start, start_named = _parse_cron_atom(bounds[0], low, high, names)
-            end, end_named = _parse_cron_atom(bounds[1], low, high, names)
-            if start_named != end_named:
-                raise ValueError(f"cron range cannot mix names and numbers in {part!r}")
-            if start_named and has_step:
-                raise ValueError(f"named cron range does not accept a step in {part!r}")
-            if start > end:
-                raise ValueError(f"cron range start exceeds end in {part!r}")
-        else:
-            start, start_named = _parse_cron_atom(base, low, high, names)
-            if start_named and has_step:
-                raise ValueError(f"named cron value does not accept a step in {part!r}")
-            end = high if has_step else start
-        if has_step and step > (end - start):
-            raise ValueError(f"cron step {step} exceeds range in {part!r}")
-        for val in range(start, end + 1, step):
-            values.add(val)
-    if not values:
-        raise ValueError(f"cron field {field!r} matches no values")
-    return sorted(values)
-
-
-def validate_cron_expression(expression: str) -> str:
-    """Validate a 5-field crontab string and enforce the 15-minute minimum gap."""
-    expr = expression.strip()
-    if not expr or len(expr) > 256 or "\x00" in expr:
-        raise ValueError("cron expression must be a non-empty 5-field crontab string")
-    fields = expr.split()
-    if len(fields) != 5:
-        raise ValueError("cron expression must have exactly 5 whitespace-separated fields")
-    minutes = _expand_cron_field(fields[0], 0, 59)
-    hours = _expand_cron_field(fields[1], 0, 23)
-    doms = set(_expand_cron_field(fields[2], 1, 31))
-    months = set(_expand_cron_field(fields[3], 1, 12, names=_MONTH_NAMES))
-    dows = set(_expand_cron_field(fields[4], 0, 6, names=_DOW_NAMES))
-
-    # Reject impossible calendar combinations like Feb 31.
-    has_valid_date = False
-    cur = datetime.date(2024, 1, 1)
-    end_leap = datetime.date(2024, 12, 31)
-    one_day = datetime.timedelta(days=1)
-    while cur <= end_leap:
-        if cur.month in months and cur.day in doms:
-            has_valid_date = True
-            break
-        cur += one_day
-    if not has_valid_date:
-        raise ValueError(f"cron expression '{expr}' never matches any calendar date")
-
-    for prev_m, next_m in zip(minutes, minutes[1:]):
-        if next_m - prev_m < MIN_INTERVAL_MINUTES:
-            raise ValueError(
-                f"cron expression '{expr}' fires more often than every {MIN_INTERVAL_MINUTES} minutes"
-            )
-
-    if minutes[0] + 60 - minutes[-1] < MIN_INTERVAL_MINUTES:
-        for prev_h, next_h in zip(hours, hours[1:]):
-            if next_h - prev_h == 1:
-                raise ValueError(
-                    f"cron expression '{expr}' fires more often than every {MIN_INTERVAL_MINUTES} minutes across hour boundary {prev_h:02d}->{next_h:02d}"
-                )
-        if 23 in hours and 0 in hours:
-            start_year = datetime.date.today().year
-            day = datetime.date(start_year, 1, 1)
-            end = datetime.date(start_year + _GREGORIAN_CYCLE_YEARS, 1, 1) + one_day
-            prev_matched = False
-            while day <= end:
-                # APScheduler 3.x day_of_week matches Python weekday(): Monday=0..Sunday=6.
-                cron_dow = day.weekday()
-                matched = day.month in months and day.day in doms and cron_dow in dows
-                if matched and prev_matched:
-                    raise ValueError(
-                        f"cron expression '{expr}' fires more often than every {MIN_INTERVAL_MINUTES} minutes across midnight"
-                    )
-                prev_matched = matched
-                day += one_day
-    return expr
-
-
 def validate_schedule(schedule: Any, label: str, errors: list[str]) -> dict[str, Any]:
-    if not isinstance(schedule, Mapping):
-        errors.append(f"{label} must be an object.")
+    """Validate a task schedule using ``bazarr_plugin_sdk.contributions.validate_schedule``."""
+    try:
+        return _sdk_validate_schedule(schedule)
+    except ValueError as exc:
+        errors.append(f"{label}: {exc}.")
         return {"type": "manual"}
-    stype = schedule.get("type")
-    if stype == "manual":
-        return {"type": "manual"}
-    if stype == "interval":
-        units = {k: schedule[k] for k in ("minutes", "hours", "days") if schedule.get(k) is not None}
-        if len(units) != 1:
-            errors.append(f"{label} interval must set exactly one of minutes, hours, or days.")
-            return {"type": "manual"}
-        unit, val = next(iter(units.items()))
-        if not _is_int(val) or val <= 0:
-            errors.append(f"{label}.{unit} must be a positive integer.")
-            return {"type": "manual"}
-        delta = datetime.timedelta(**{unit: val})
-        if delta < datetime.timedelta(minutes=MIN_INTERVAL_MINUTES):
-            errors.append(f"{label} interval must be at least {MIN_INTERVAL_MINUTES} minutes.")
-        elif delta > datetime.timedelta(days=MAX_INTERVAL_DAYS):
-            errors.append(f"{label} interval must be at most {MAX_INTERVAL_DAYS} days.")
-        return {"type": "interval", unit: int(val)}
-    if stype == "cron":
-        expr = schedule.get("expression")
-        if not isinstance(expr, str):
-            errors.append(f"{label}.expression must be a string.")
-            return {"type": "manual"}
-        try:
-            cleaned = validate_cron_expression(expr)
-        except ValueError as exc:
-            errors.append(f"{label}: {exc}.")
-            return {"type": "manual"}
-        return {"type": "cron", "expression": cleaned}
-    errors.append(f"{label}.type must be 'manual', 'interval', or 'cron'.")
-    return {"type": "manual"}
 
 
 def _validate_when(raw: Any, label: str, errors: list[str]) -> dict[str, Any]:
@@ -958,14 +806,12 @@ def build_contributions(workflows: Sequence[Mapping[str, Any]]) -> dict[str, Any
     if len(webhooks) > MAX_WEBHOOKS:
         raise ValueError(f"at most {MAX_WEBHOOKS} webhooks may be emitted (found {len(webhooks)})")
 
-    result: dict[str, Any] = {
-        "subtitle_actions": subtitle_actions,
-        "media_actions": media_actions,
-        "tasks": tasks,
-        "events": events,
-        "webhooks": webhooks,
-        "selectable_options": {},
-    }
+    result = empty_contributions()
+    result["subtitle_actions"] = subtitle_actions
+    result["media_actions"] = media_actions
+    result["tasks"] = tasks
+    result["events"] = events
+    result["webhooks"] = webhooks
     if fallback_options:
         result["selectable_options"]["fallback_workflow"] = fallback_options
     return result

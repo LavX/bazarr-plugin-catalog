@@ -16,9 +16,12 @@ import types
 import unittest
 from pathlib import Path
 from typing import Any, Callable
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_DIR = ROOT / "plugins" / "workflow"
+
+
 def _has_module(name: str) -> bool:
     try:
         return importlib.util.find_spec(name) is not None
@@ -26,72 +29,16 @@ def _has_module(name: str) -> bool:
         return False
 
 
-HAVE_SDK_V2 = _has_module("bazarr_plugin_sdk.workflow.v1")
-
-
-def _ensure_workflow_sdk() -> None:
-    """Install a minimal SDK 0.2.0 shim only when the host environment lacks it."""
-    if HAVE_SDK_V2:
-        return
-    if "bazarr_plugin_sdk" not in sys.modules:
-        if _has_module("bazarr_plugin_sdk"):
-            import bazarr_plugin_sdk  # noqa: F401
-        else:
-            pkg = types.ModuleType("bazarr_plugin_sdk")
-            pkg.__path__ = []
-            sys.modules["bazarr_plugin_sdk"] = pkg
-    if not hasattr(sys.modules["bazarr_plugin_sdk"], "PluginContext"):
-        class PluginContext:
-            pass
-        sys.modules["bazarr_plugin_sdk"].PluginContext = PluginContext
-    if "bazarr_plugin_sdk.fs" not in sys.modules:
-        if _has_module("bazarr_plugin_sdk.fs"):
-            import bazarr_plugin_sdk.fs  # noqa: F401
-        else:
-            fs_mod = types.ModuleType("bazarr_plugin_sdk.fs")
-            def write_file(path, data, encoding="utf-8"):
-                p = Path(path)
-                p.write_bytes(data.encode(encoding) if isinstance(data, str) else data)
-                return p
-            fs_mod.write_file = write_file
-            sys.modules["bazarr_plugin_sdk.fs"] = fs_mod
-            sys.modules["bazarr_plugin_sdk"].fs = fs_mod
-    if "bazarr_plugin_sdk.errors" not in sys.modules:
-        if _has_module("bazarr_plugin_sdk.errors"):
-            import bazarr_plugin_sdk.errors  # noqa: F401
-        else:
-            err_mod = types.ModuleType("bazarr_plugin_sdk.errors")
-            class PluginError(Exception):
-                def __init__(self, code, message="", *, reason=None, **_kw):
-                    super().__init__(f"{code}: {message}")
-                    self.code = code
-                    self.message = message
-                    self.reason = reason
-            err_mod.PluginError = PluginError
-            sys.modules["bazarr_plugin_sdk.errors"] = err_mod
-    err_mod = sys.modules["bazarr_plugin_sdk.errors"]
-    for name, value in (
-        ("CANCELLED", "cancelled"),
-        ("DECLINED", "declined"),
-        ("QUOTA_EXHAUSTED", "quota_exhausted"),
-    ):
-        if not hasattr(err_mod, name):
-            setattr(err_mod, name, value)
-    if "bazarr_plugin_sdk.workflow.v1" not in sys.modules:
-        wf_pkg = types.ModuleType("bazarr_plugin_sdk.workflow")
-        wf_pkg.__path__ = []
-        v1 = types.ModuleType("bazarr_plugin_sdk.workflow.v1")
-        v1.KIND_API = "bazarr.workflow.v1"
-        class WorkflowPlugin:
-            kind_apis = ("bazarr.workflow.v1",)
-            max_in_flight = 4
-        v1.WorkflowPlugin = WorkflowPlugin
-        sys.modules["bazarr_plugin_sdk.workflow"] = wf_pkg
-        sys.modules["bazarr_plugin_sdk.workflow.v1"] = v1
+HAVE_SDK_V2 = (
+    _has_module("bazarr_plugin_sdk.workflow.v1")
+    and _has_module("bazarr_plugin_sdk.contributions")
+    and _has_module("bazarr_plugin_sdk.spillover")
+)
 
 
 def _load_workflow_modules():
-    _ensure_workflow_sdk()
+    if not HAVE_SDK_V2:
+        raise unittest.SkipTest("requires bazarr-plugin-sdk 0.2.0")
     if str(PLUGIN_DIR) not in sys.path:
         sys.path.insert(0, str(PLUGIN_DIR))
     import workflow
@@ -126,7 +73,8 @@ class _FakeCtx:
         self.progress_events: list[tuple[int, int, str]] = []
         self._rem_deadline = remaining_deadline
 
-    def _remaining_deadline(self) -> float | None:
+    @property
+    def remaining_deadline(self) -> float | None:
         if callable(self._rem_deadline):
             return self._rem_deadline()
         return self._rem_deadline
@@ -215,6 +163,7 @@ class WorkflowManifestTests(unittest.TestCase):
         self.assertEqual(actions["dry_run_plan"]["params"], {"action": "dry_run_plan"})
 
 
+@unittest.skipUnless(HAVE_SDK_V2, "requires bazarr-plugin-sdk 0.2.0")
 class WorkflowPluginTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -559,33 +508,46 @@ class WorkflowPluginTests(unittest.TestCase):
                     ctx3,
                 )
             )
-        self.assertEqual(cm.exception.code, QUOTA_EXHAUSTED)
+        from bazarr_plugin_sdk.errors import BUDGET_EXCEEDED
 
-        # Spillover > 512 KiB
+        self.assertEqual(cm.exception.code, BUDGET_EXCEEDED)
+
+        # Automatic spillover > 512 KiB via SDK PluginContext._call
+        from bazarr_plugin_sdk.context import ENV_TEMP_DIR, PluginContext
+
         big_text = "A" * (600 * 1024)
         with tempfile.TemporaryDirectory() as tmp:
             tdir = Path(tmp)
             saw_content_file = False
 
-            def sub_big(p):
-                nonlocal saw_content_file
-                if p["op"] == "transcribe":
-                    fname = "tr_out.json"
-                    (tdir / fname).write_text(json.dumps({"content_b64": _b64(big_text)}), encoding="utf-8")
-                    return {"content_file": fname, "format": "srt", "language": "en"}
-                if p["op"] == "write":
-                    saw_content_file = "content_file" in p
-                    return {"file_version": "1"}
-                raise AssertionError(p)
+            class _FakeOp:
+                op = "run"
+                deadline_ms = None
+                cancelled = threading.Event()
 
-            ctx_big = _FakeCtx(temp_dir=tdir, handlers={"host.subtitles.v1": sub_big})
+                def progress(self, **_kw):
+                    pass
+
+                def call(self, name: str, params: dict[str, Any], *, timeout=None, cancellable=True):
+                    nonlocal saw_content_file
+                    if name == "host.subtitles.v1" and params["op"] == "transcribe":
+                        fname = "tr_out.json"
+                        (tdir / fname).write_text(json.dumps({"content_b64": _b64(big_text)}), encoding="utf-8")
+                        return {"content_file": fname, "format": "srt", "language": "en"}
+                    if name == "host.subtitles.v1" and params["op"] == "write":
+                        saw_content_file = "content_file" in params and "content_b64" not in params
+                        return {"file_version": "1"}
+                    raise AssertionError((name, params))
+
             wf_big = _simple_workflow("wf_big")
-            asyncio.run(
-                self.plugin.run(
-                    {"config": _cfg([wf_big]), "workflow_id": "wf_big", "target": {"media_type": "movie", "id": 1}, "target_language": "en", "write": True},
-                    ctx_big,
+            with mock.patch.dict(os.environ, {ENV_TEMP_DIR: str(tdir)}):
+                ctx_big = PluginContext(_FakeOp(), kind_api="bazarr.workflow.v1", heartbeat_interval=15.0)
+                asyncio.run(
+                    self.plugin.run(
+                        {"config": _cfg([wf_big]), "workflow_id": "wf_big", "target": {"media_type": "movie", "id": 1}, "target_language": "en", "write": True},
+                        ctx_big,
+                    )
                 )
-            )
             self.assertTrue(saw_content_file)
 
     def test_match_upgrade_and_pin_semantics(self):
@@ -1051,11 +1013,14 @@ class WorkflowPluginTests(unittest.TestCase):
             read_langs = [p["subtitle_ref"]["language"] for n, p in ctx_ev.calls if n == "host.subtitles.v1" and p["op"] == "read" and p["target"]["id"] == 8]
             self.assertEqual(read_langs, ["en"])
 
-        # Exhausted deadline raises structured timeout PluginError without calling host_call
+        # Exhausted deadline raises structured TIMEOUT PluginError without calling host_call
+        from bazarr_plugin_sdk.errors import TIMEOUT
+
         ctx_dead = _FakeCtx(remaining_deadline=0.0)
         wf_skip = _simple_workflow("wf_skip", steps=[{"id": "search_step", "kind": "provider_search", "target": {}, "on_error": "skip"}])
         with self.assertRaises(PluginError) as cm:
             asyncio.run(self.plugin.run({"config": _cfg([wf_skip]), "workflow_id": "wf_skip", "target": {"media_type": "movie", "id": 1}, "target_language": "en", "write": False}, ctx_dead))
+        self.assertEqual(cm.exception.code, TIMEOUT)
         self.assertEqual(cm.exception.reason, "timeout")
         self.assertEqual(ctx_dead.calls, [])
 
@@ -1077,6 +1042,7 @@ class WorkflowPluginTests(unittest.TestCase):
         with _mock.patch.object(self.executor.time, "monotonic", side_effect=lambda: now_box[0]):
             with self.assertRaises(PluginError) as cm:
                 asyncio.run(self.plugin.run({"config": _cfg([wf_cum]), "workflow_id": "wf_cum", "target": {"media_type": "movie", "id": 1}, "target_language": "en", "write": False}, ctx_cum))
+        self.assertEqual(cm.exception.code, TIMEOUT)
         self.assertEqual(cm.exception.reason, "timeout")
         self.assertEqual(len(ctx_cum.calls), 1)
         self.assertGreater(ctx_cum.timeouts_seen[0], 0.0)
@@ -1103,20 +1069,27 @@ class WorkflowPluginTests(unittest.TestCase):
             self.assertEqual(st.prune_if_due(interval_seconds=3600.0), 0)
             self.assertTrue(st.should_skip_run("old_hk2", "k2", "v0"))
 
-        # Spillover hardening: oversized base64, symlink, NaN rejected
+        # Spillover hardening is delegated to bazarr_plugin_sdk.spillover
+        from bazarr_plugin_sdk import spillover
+
         with tempfile.TemporaryDirectory() as tmp:
             tdir = Path(tmp)
             # 13 MiB raw -> ~17.3 MiB base64 > 16 MiB spillover limit
-            with self.assertRaises(PluginError):
-                self.executor._encode_subtitle(b"a" * (13 * 1024 * 1024), tdir, "big")
+            with self.assertRaises(spillover.SpilloverError):
+                spillover.pack_fields(tdir, self.executor._encode_subtitle(b"a" * (13 * 1024 * 1024)))
             real = tdir / "real.json"
             real.write_text('{"content":"ok"}', encoding="utf-8")
             os.symlink(real, tdir / "link.json")
-            with self.assertRaises(PluginError):
-                self.executor._decode_subtitle({"content_file": "link.json"}, tdir)
+            with self.assertRaises(spillover.SpilloverError):
+                spillover.unpack_fields(tdir, {"content_file": "link.json"})
             (tdir / "nan.json").write_text('{"content":"ok","x":NaN}', encoding="utf-8")
-            with self.assertRaises(PluginError):
-                self.executor._decode_subtitle({"content_file": "nan.json"}, tdir)
+            with self.assertRaises(spillover.SpilloverError):
+                spillover.unpack_fields(tdir, {"content_file": "nan.json"})
+
+        # Cron validation reuses bazarr_plugin_sdk.contributions.validate_cron_expression
+        from bazarr_plugin_sdk import contributions as sdk_contributions
+
+        self.assertIs(self.schema.validate_cron_expression, sdk_contributions.validate_cron_expression)
 
     def test_delta_review_match_subtitle_slot_translator_engine_and_run_guards(self):
         from bazarr_plugin_sdk.errors import PluginError

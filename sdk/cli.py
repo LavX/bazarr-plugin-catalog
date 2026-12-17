@@ -608,9 +608,9 @@ SETTINGS_PAGE_KEYS = frozenset({
 SETTINGS_PAGE_SECTION_KEYS = frozenset({"id", "title", "description", "visible_when", "fields"})
 SETTINGS_PAGE_FIELD_KEYS = frozenset({
     "key", "type", "label", "description", "default", "required", "options", "min", "max", "step", "placeholder",
-    "visible_when", "options_op", "download_action", "delete_action", "grant", "executable_names",
-    "companion_names", "extensions", "origin_bound_secret", "free_text", "options_autoload", "pattern", "url",
-    "max_length",
+    "visible_when", "options_op", "options_depends_on", "download_action", "delete_action", "grant", "executable_names",
+    "companion_names", "extensions", "origin_bound_secret", "host_only", "free_text", "options_autoload", "pattern",
+    "url", "max_length",
 })
 SETTINGS_PAGE_FIELD_TYPES = frozenset({
     "choice", "text", "secret", "integer", "number", "toggle", "textarea", "model_picker", "service_picker",
@@ -639,22 +639,56 @@ _SETTINGS_PAGE_TEMPLATE_RE = re.compile(r"\{([^{}]*)\}")
 # The operations each known kind API's SDK spec offers. A settings page op outside its kind's set is refused
 # by the host, so it is refused here first. Kinds this catalog does not know are left to the host.
 KIND_API_METHODS = {
+    "bazarr.extension.v1": frozenset({
+        "describe", "validate", "contributions", "options", "test", "run", "on_task", "on_event", "on_webhook",
+        "run_action",
+    }),
+    "bazarr.post_processor.v1": frozenset({
+        "describe", "validate", "contributions", "options", "test", "process", "on_event", "run_action",
+    }),
     "bazarr.transcriber.v1": frozenset({
         "describe", "validate", "options", "test", "detect_language", "transcribe", "download_model",
         "delete_model",
     }),
     "bazarr.translator.v1": frozenset({"describe", "validate", "migrate", "options", "test", "translate"}),
+    "bazarr.workflow.v1": frozenset({
+        "describe", "validate", "contributions", "options", "test", "match", "run", "on_task", "on_event",
+        "on_webhook", "run_action",
+    }),
 }
 # The wire parameters of the methods an action can call, per kind API. An action input or param may only reuse a
 # settings field name when it is one of these: anything else is merged into the config the worker receives and
 # could override a field that the host has granted, origin-bound or validated.
 KIND_API_METHOD_PARAMS = {
+    "bazarr.extension.v1": {
+        "options": frozenset({"field"}),
+        "run": frozenset({"request"}),
+        "on_task": frozenset({"task_id"}),
+        "on_event": frozenset({"event"}),
+        "on_webhook": frozenset({"request"}),
+        "run_action": frozenset({"action"}),
+    },
+    "bazarr.post_processor.v1": {
+        "options": frozenset({"field"}),
+        "process": frozenset({"request"}),
+        "on_event": frozenset({"event"}),
+        "run_action": frozenset({"action"}),
+    },
     "bazarr.transcriber.v1": {
         "options": frozenset({"field"}),
         "download_model": frozenset({"model"}),
         "delete_model": frozenset({"model"}),
     },
     "bazarr.translator.v1": {"options": frozenset({"field"})},
+    "bazarr.workflow.v1": {
+        "options": frozenset({"field"}),
+        "match": frozenset({"request"}),
+        "run": frozenset({"request"}),
+        "on_task": frozenset({"task_id"}),
+        "on_event": frozenset({"event"}),
+        "on_webhook": frozenset({"request"}),
+        "run_action": frozenset({"action"}),
+    },
 }
 
 
@@ -871,7 +905,7 @@ def _page_field(where, item, index):
     _page_text(where, item.get("label"), f"field {key} label", limit=SETTINGS_PAGE_TITLE_MAX * 2)
     _page_text(where, item.get("description"), f"field {key} description", optional=True)
     _page_text(where, item.get("placeholder"), f"field {key} placeholder", optional=True)
-    for flag in ("required", "free_text", "options_autoload", "origin_bound_secret", "url"):
+    for flag in ("required", "free_text", "options_autoload", "origin_bound_secret", "host_only", "url"):
         if flag in item and not isinstance(item[flag], bool):
             raise CatalogError(f"{where} settings_page field {key} {flag} must be true or false")
     for bound in ("min", "max", "step"):
@@ -899,7 +933,12 @@ def _page_field(where, item, index):
         raise CatalogError(f"{where} settings_page field {key} url needs a text field")
     if item.get("origin_bound_secret") is True and ftype != "secret":
         raise CatalogError(f"{where} settings_page field {key} origin_bound_secret needs a secret field")
-    for flag in ("free_text", "options_autoload", "download_action", "delete_action"):
+    if item.get("host_only") is True and ftype != "secret":
+        raise CatalogError(f"{where} settings_page field {key} host_only needs a secret field")
+    for flag in ("free_text", "options_autoload"):
+        if flag in item and ftype not in ("model_picker", "choice"):
+            raise CatalogError(f"{where} settings_page field {key} {flag} needs a model_picker or choice field")
+    for flag in ("download_action", "delete_action"):
         if flag in item and ftype != "model_picker":
             raise CatalogError(f"{where} settings_page field {key} {flag} needs a model_picker field")
     if "options_op" in item:
@@ -907,6 +946,19 @@ def _page_field(where, item, index):
             _SETTINGS_PAGE_ID_RE.match(item["options_op"])
         ):
             raise CatalogError(f"{where} settings_page field {key} options_op must name an op on a picker field")
+    if "options_depends_on" in item:
+        deps = item["options_depends_on"]
+        if ftype not in ("model_picker", "choice", "service_picker"):
+            raise CatalogError(f"{where} settings_page field {key} options_depends_on needs a picker field")
+        if (
+            not isinstance(deps, list)
+            or len(deps) > 16
+            or not all(isinstance(dep, str) and _SETTING_KEY_RE.match(dep) for dep in deps)
+            or len(set(deps)) != len(deps)
+        ):
+            raise CatalogError(
+                f"{where} settings_page field {key} options_depends_on must list up to 16 distinct field keys"
+            )
     if "options" in item or ftype == "choice":
         options = item.get("options")
         if ftype != "choice" or not isinstance(options, list) or not options:
@@ -1142,6 +1194,11 @@ def validate_settings_page(where, manifest):
                 kind_methods is not None and item["options_op"] not in kind_methods
             ):
                 raise CatalogError(f"{where} settings_page field {item['key']} options_op is not a method of its kind API")
+            for dep in item.get("options_depends_on") or ():
+                if dep not in fields or fields[dep]["type"] == "secret":
+                    raise CatalogError(
+                        f"{where} settings_page field {item['key']} options_depends_on names undeclared field {dep!r}"
+                    )
 
     test_action = page.get("test_action")
     if test_action is not None:

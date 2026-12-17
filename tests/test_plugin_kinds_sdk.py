@@ -135,6 +135,17 @@ class SdkKindAndFieldTests(unittest.TestCase):
         with self.assertRaisesRegex(cli.CatalogError, "options_depends_on needs a picker field"):
             cli.validate_plugin_envelope(WHERE, on_text)
 
+        self_dep = copy.deepcopy(manifest)
+        self_dep["settings_page"]["sections"][0]["fields"][1]["options_depends_on"] = ["model"]
+        with self.assertRaisesRegex(cli.CatalogError, "cannot reference itself"):
+            cli.validate_plugin_envelope(WHERE, self_dep)
+
+        trailing_nl = copy.deepcopy(manifest)
+        trailing_nl["settings_page"]["sections"][0]["fields"][1]["options_depends_on"] = ["conn\n"]
+        with self.assertRaisesRegex(cli.CatalogError, "distinct field keys"):
+            cli.validate_plugin_envelope(WHERE, trailing_nl)
+        self.assertIsNone(cli._SETTING_KEY_RE.match("conn\n"))
+
     def test_run_action_with_result_field_and_method_param_parity(self):
         manifest = _base_manifest("workflow", "sample_workflow")
         manifest["settings_page"] = {
@@ -196,7 +207,7 @@ class SdkKindAndFieldTests(unittest.TestCase):
         self.assertEqual(pin["version"], "2.5.0")
         self.assertEqual(
             pin["hashes"],
-            ["sha256:03d8ad741ab4021ff17e89ce4812cc6126cdfa39e33b99a2dc50e52b75566185"],
+            ["sha256:0b6fe0f4616be9280a2a8df89fa8afd2f996e6ed736421457d89168ac6f4b50b"],
         )
 
 

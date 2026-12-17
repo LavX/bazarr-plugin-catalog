@@ -97,7 +97,7 @@ _PLUGIN_ID_RE = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
 _PLUGIN_KIND_RE = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
 _PLUGIN_KIND_API_RE = re.compile(r"^bazarr\.(?P<kind>[a-z][a-z0-9_]*)\.v[1-9][0-9]*$")
 _CAPABILITY_RE = re.compile(r"^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*\.v[1-9][0-9]*$")
-_SETTING_KEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+_SETTING_KEY_RE = re.compile(r"\A[a-z][a-z0-9_]{0,63}\Z")
 _ENDPOINT_RE = re.compile(
     r"^(?P<scheme>https|http)://"
     r"(?P<host>(?=.{1,253}:)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})"
@@ -958,6 +958,10 @@ def _page_field(where, item, index):
         ):
             raise CatalogError(
                 f"{where} settings_page field {key} options_depends_on must list up to 16 distinct field keys"
+            )
+        if key in deps:
+            raise CatalogError(
+                f"{where} settings_page field {key} options_depends_on cannot reference itself"
             )
     if "options" in item or ftype == "choice":
         options = item.get("options")

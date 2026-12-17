@@ -3,18 +3,24 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
+import math
+import os
+import stat
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Mapping
 
-from bazarr_plugin_sdk import PluginContext, fs
+from bazarr_plugin_sdk import PluginContext
 from bazarr_plugin_sdk.errors import CANCELLED, DECLINED, QUOTA_EXHAUSTED, PluginError
 
 from .schema import normalize_lang, parse_lang_tag, topological_order
 
 INLINE_LIMIT = 512 * 1024
 MAX_SUBTITLE_BYTES = 16 * 1024 * 1024
+MAX_SPILLOVER_BYTES = 16 * 1024 * 1024
 
 
 def is_abort_error(exc: PluginError) -> str | None:
@@ -41,14 +47,68 @@ def _safe_temp_name(name: Any, field: str) -> str:
     return name
 
 
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"non-finite JSON constant: {token}")
+
+
+def _write_spillover_json(temp_dir: Path, filename: str, blob: bytes) -> None:
+    if len(blob) > MAX_SPILLOVER_BYTES:
+        raise PluginError(DECLINED, "Spillover payload exceeds 16 MiB.", reason="invalid_input")
+    tmp_path = temp_dir / f".{filename}.{uuid.uuid4().hex[:8]}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(tmp_path, flags, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(blob)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_path)
+            raise
+        os.replace(tmp_path, temp_dir / filename)
+    except OSError as exc:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_path)
+        raise PluginError(DECLINED, f"Could not write spillover file: {exc}", reason="invalid_input") from exc
+
+
+def _read_spillover_json(temp_dir: Path, safe: str, field: str) -> Any:
+    target = temp_dir / safe
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(target, flags)
+    except OSError as exc:
+        raise PluginError(DECLINED, f"{field} was not found as a regular file.", reason="invalid_input") from exc
+    try:
+        with os.fdopen(fd, "rb") as handle:
+            st = os.fstat(handle.fileno())
+            if not stat.S_ISREG(st.st_mode):
+                raise PluginError(DECLINED, f"{field} must be a regular file.", reason="invalid_input")
+            if st.st_size > MAX_SPILLOVER_BYTES:
+                raise PluginError(DECLINED, f"{field} exceeds 16 MiB.", reason="invalid_input")
+            raw = handle.read(MAX_SPILLOVER_BYTES + 1)
+    except PluginError:
+        raise
+    except OSError as exc:
+        raise PluginError(DECLINED, f"Could not read {field}.", reason="invalid_input") from exc
+    if len(raw) > MAX_SPILLOVER_BYTES:
+        raise PluginError(DECLINED, f"{field} exceeds 16 MiB.", reason="invalid_input")
+    try:
+        return json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise PluginError(DECLINED, f"{field} is not valid JSON.", reason="invalid_input") from exc
+
+
 def _encode_subtitle(raw: bytes, temp_dir: Path | None, prefix: str) -> dict[str, str]:
     if len(raw) > MAX_SUBTITLE_BYTES:
         raise PluginError(DECLINED, "Subtitle payload exceeds 16 MiB.", reason="invalid_input")
     encoded = base64.b64encode(raw).decode("ascii")
     if len(encoded) > INLINE_LIMIT and temp_dir is not None:
+        if len(encoded) + 64 > MAX_SPILLOVER_BYTES:
+            raise PluginError(DECLINED, "Encoded subtitle payload exceeds 16 MiB spillover limit.", reason="invalid_input")
         fname = f"{prefix}_{uuid.uuid4().hex[:8]}.json"
         blob = json.dumps({"content_b64": encoded}, separators=(",", ":")).encode("utf-8")
-        fs.write_file(temp_dir / fname, blob)
+        _write_spillover_json(temp_dir, fname, blob)
         return {"content_file": fname}
     return {"content_b64": encoded}
 
@@ -58,16 +118,14 @@ def _decode_subtitle(payload: Mapping[str, Any], temp_dir: Path | None) -> bytes
         if temp_dir is None:
             raise PluginError(DECLINED, "content_file requires BAZARR_PLUGIN_TEMP_DIR.", reason="invalid_input")
         safe = _safe_temp_name(payload["content_file"], "content_file")
-        target = temp_dir / safe
-        if target.is_symlink() or not target.is_file():
-            raise PluginError(DECLINED, "content_file was not found.", reason="invalid_input")
-        if target.stat().st_size > MAX_SUBTITLE_BYTES:
-            raise PluginError(DECLINED, "content_file exceeds 16 MiB.", reason="invalid_input")
-        data = json.loads(target.read_bytes().decode("utf-8"))
+        data = _read_spillover_json(temp_dir, safe, "content_file")
         if isinstance(data, Mapping) and isinstance(data.get("content_b64"), str):
             raw_b64 = data["content_b64"]
         elif isinstance(data, Mapping) and isinstance(data.get("content"), str):
-            return data["content"].encode("utf-8")
+            raw = data["content"].encode("utf-8")
+            if len(raw) > MAX_SUBTITLE_BYTES:
+                raise PluginError(DECLINED, "Subtitle content exceeds 16 MiB.", reason="invalid_input")
+            return raw
         else:
             raise PluginError(DECLINED, "content_file is missing subtitle data.", reason="invalid_input")
     elif isinstance(payload.get("content_b64"), str):
@@ -204,13 +262,44 @@ def resolve_step_availability(step: Mapping[str, Any], catalog: Mapping[str, Any
     return False, f"unknown step kind '{kind}'"
 
 
-def _remaining_timeout(ctx: PluginContext, fallback: float) -> float:
+def _host_remaining_deadline(ctx: PluginContext) -> float | None:
     getter = getattr(ctx, "_remaining_deadline", None)
     if callable(getter):
         rem = getter()
         if rem is not None:
-            return max(0.0, min(float(rem), fallback))
-    return fallback
+            return float(rem)
+    return None
+
+
+def _remaining_timeout(ctx: PluginContext, deadline: float, cap: float | None = None) -> float:
+    rem = deadline - time.monotonic()
+    host_rem = _host_remaining_deadline(ctx)
+    if host_rem is not None:
+        rem = min(rem, host_rem)
+    if not math.isfinite(rem) or rem <= 0.0:
+        raise PluginError(DECLINED, "Workflow execution exceeded its duration limit.", reason="timeout")
+    if cap is not None:
+        if not math.isfinite(cap) or cap <= 0.0:
+            raise PluginError(DECLINED, "Step timeout must be a positive finite number.", reason="invalid_input")
+        return min(rem, cap)
+    return rem
+
+
+def _first_concrete_lang(request: Mapping[str, Any]) -> str:
+    raw_langs = request.get("languages")
+    if isinstance(raw_langs, (list, tuple)):
+        for entry in raw_langs:
+            if isinstance(entry, Mapping):
+                code = str(entry.get("alpha3") or entry.get("code") or entry.get("language") or "").strip().lower()
+            else:
+                code, _, _ = parse_lang_tag(entry)
+            if code and code != "auto":
+                return code
+    return ""
+
+
+def _subtitle_slot(lang: str, hi: bool, forced: bool) -> tuple[str, bool, bool]:
+    return (normalize_lang(lang), bool(hi), bool(forced))
 
 
 async def execute_workflow(
@@ -239,10 +328,20 @@ async def execute_workflow(
     hi = bool(request.get("hi", sub_ref_in.get("hi", parsed_hi) if sub_ref_in else parsed_hi))
     forced = bool(request.get("forced", sub_ref_in.get("forced", parsed_forced) if sub_ref_in else parsed_forced))
     audio_lang = str(request.get("audio_language") or "").strip().lower()
+    if target_lang == "auto":
+        target_lang = ""
     if not target_lang:
-        target_lang = "en"
+        target_lang = _first_concrete_lang(request)
 
     max_duration = float(workflow.get("max_duration_seconds") or 1800)
+    if not math.isfinite(max_duration) or max_duration <= 0.0:
+        raise PluginError(DECLINED, "max_duration_seconds must be a positive finite number.", reason="invalid_workflow")
+    start_mono = time.monotonic()
+    workflow_deadline = start_mono + max_duration
+    initial_host_rem = _host_remaining_deadline(ctx)
+    if initial_host_rem is not None:
+        workflow_deadline = min(workflow_deadline, start_mono + initial_host_rem)
+
     match = workflow.get("match") or {}
     req_existing = bool(match.get("requires_existing_subtitle", False))
     override_params = request.get("params") if isinstance(request.get("params"), Mapping) else {}
@@ -252,20 +351,26 @@ async def execute_workflow(
     fmt = str(request.get("format") or "srt").strip().lstrip(".").lower() or "srt"
     source_lang = str(request.get("source_language") or "").strip().lower()
     expected_file_version = request.get("expected_file_version")
+    read_slot: tuple[str, bool, bool] | None = None
 
-    if any(k in request for k in ("content_b64", "content_file", "content")):
+    if any(request.get(k) is not None for k in ("content_b64", "content_file", "content")):
         content_bytes = _decode_subtitle(request, ctx.temp_dir)
         if not source_lang:
             source_lang = target_lang
+        if expected_file_version is not None:
+            ref_lang = str((sub_ref_in.get("language") if sub_ref_in else None) or source_lang or target_lang or "en")
+            ref_hi = bool(sub_ref_in.get("hi", hi) if sub_ref_in else hi)
+            ref_forced = bool(sub_ref_in.get("forced", forced) if sub_ref_in else forced)
+            read_slot = _subtitle_slot(ref_lang, ref_hi, ref_forced)
     elif req_existing:
-        ref = dict(sub_ref_in) if sub_ref_in else {"language": target_lang, "hi": hi, "forced": forced}
+        ref = dict(sub_ref_in) if sub_ref_in else {"language": target_lang or "en", "hi": hi, "forced": forced}
         if not ref.get("language"):
-            ref["language"] = target_lang
+            ref["language"] = target_lang or "en"
         try:
             read_res = await ctx.host_call(
                 "host.subtitles.v1",
                 {"op": "read", "target": target_dict, "subtitle_ref": ref},
-                timeout=_remaining_timeout(ctx, 60.0),
+                timeout=_remaining_timeout(ctx, workflow_deadline, 60.0),
                 cancellable=True,
             )
         except PluginError as exc:
@@ -277,7 +382,11 @@ async def execute_workflow(
             raise
         content_bytes = _decode_subtitle(read_res, ctx.temp_dir)
         fmt = str(read_res.get("format") or fmt).strip().lstrip(".").lower() or "srt"
-        source_lang = str(read_res.get("language") or target_lang).strip().lower()
+        read_lang = str(read_res.get("language") or ref.get("language") or target_lang).strip().lower()
+        read_hi = bool(read_res.get("hi", ref.get("hi", hi)))
+        read_forced = bool(read_res.get("forced", ref.get("forced", forced)))
+        source_lang = read_lang
+        read_slot = _subtitle_slot(read_lang, read_hi, read_forced)
         if expected_file_version is None:
             expected_file_version = read_res.get("file_version") or ref.get("file_version")
 
@@ -309,7 +418,7 @@ async def execute_workflow(
             res = await ctx.host_call(
                 "host.plugins.v1",
                 {"op": "catalog"},
-                timeout=_remaining_timeout(ctx, 30.0),
+                timeout=_remaining_timeout(ctx, workflow_deadline, 30.0),
                 cancellable=True,
             )
             catalog_cache = dict(res) if isinstance(res, Mapping) else {}
@@ -332,17 +441,46 @@ async def execute_workflow(
         if isinstance(step_overrides, Mapping):
             merged_params.update(step_overrides)
         params = substitute_tokens(merged_params, _tokens())
-        step_timeout = _remaining_timeout(ctx, float(step.get("timeout_seconds") or max_duration))
+        raw_step_cap = step.get("timeout_seconds")
+        step_cap = float(raw_step_cap) if raw_step_cap is not None else None
+        step_timeout = _remaining_timeout(ctx, workflow_deadline, step_cap)
 
         if kind == "transcriber":
-            req_lang = str(params.get("language") or state["target_lang"] or "auto").strip()
+            explicit_pid = str(step_target.get("plugin_id") or "").strip()
+            if explicit_pid and explicit_pid not in ("auto", "whisper"):
+                raise PluginError(
+                    DECLINED,
+                    f"Transcriber plugin_id '{explicit_pid}' is not supported by host transcribe.",
+                    reason="unsupported_target",
+                )
+            explicit_cap = str(step_target.get("capability") or "").strip()
+            if explicit_cap and explicit_cap != "whisper.transcriber.v1":
+                raise PluginError(
+                    DECLINED,
+                    f"Transcriber capability '{explicit_cap}' is not supported by host transcribe.",
+                    reason="unsupported_target",
+                )
+            raw_step_lang = str(params.get("language") or "").strip()
+            if not raw_step_lang or raw_step_lang.lower() == "auto":
+                req_lang = str(state["target_lang"] or "").strip() or _first_concrete_lang(request)
+                if not req_lang or req_lang.lower() == "auto":
+                    raise PluginError(
+                        DECLINED,
+                        "Transcriber step requires a concrete target_language rather than 'auto'.",
+                        reason="invalid_input",
+                    )
+            else:
+                req_lang = raw_step_lang
+            step_params = dict(params)
+            if str(step_params.get("language") or "").strip().lower() in ("", "auto"):
+                step_params.pop("language", None)
             res = await ctx.host_call(
                 "host.subtitles.v1",
                 {
                     "op": "transcribe",
                     "target": target_dict,
                     "target_language": req_lang,
-                    "params": params,
+                    "params": step_params,
                 },
                 timeout=step_timeout,
                 cancellable=True,
@@ -358,10 +496,17 @@ async def execute_workflow(
             payload: dict[str, Any] = {
                 "op": "search",
                 "target": target_dict,
-                "target_language": str(params.get("target_language") or state["target_lang"]),
+                "target_language": str(params.get("target_language") or state["target_lang"] or "en"),
                 "hi": state["hi"],
                 "forced": state["forced"],
             }
+            raw_providers = step_target.get("providers")
+            if isinstance(raw_providers, list):
+                cleaned_providers = [
+                    str(p).strip() for p in raw_providers if isinstance(p, str) and str(p).strip()
+                ]
+                if cleaned_providers and not any(p.lower() in ("all", "*") for p in cleaned_providers):
+                    payload["providers"] = cleaned_providers
             if "min_score" in step_target:
                 payload["min_score"] = step_target["min_score"]
             if "min_score" in params:
@@ -451,16 +596,34 @@ async def execute_workflow(
             dst_lang = str(params.get("target_language") or state["target_lang"]).strip()
             src_lang = str(params.get("source_language") or state["source_lang"] or "auto").strip()
             encoded = _encode_subtitle(state["content"], ctx.temp_dir, "tr_in")
+            tr_payload: dict[str, Any] = {
+                "op": "translate",
+                "target": target_dict,
+                **encoded,
+                "format": state["format"],
+                "source_language": src_lang,
+                "target_language": dst_lang,
+            }
+            raw_conn_id = step_target.get("connection_id")
+            if raw_conn_id in (None, ""):
+                raw_conn_id = step_target.get("engine_id")
+            if raw_conn_id not in (None, "") and str(raw_conn_id).strip().lower() not in ("default", "auto"):
+                try:
+                    if isinstance(raw_conn_id, bool):
+                        raise ValueError("bool")
+                    conn_id_int = int(raw_conn_id)
+                    if conn_id_int <= 0:
+                        raise ValueError("non-positive")
+                except (TypeError, ValueError) as exc:
+                    raise PluginError(
+                        DECLINED,
+                        f"Step '{step['id']}' connection_id must be a positive integer.",
+                        reason="invalid_input",
+                    ) from exc
+                tr_payload["connection_id"] = conn_id_int
             res = await ctx.host_call(
                 "host.subtitles.v1",
-                {
-                    "op": "translate",
-                    "target": target_dict,
-                    **encoded,
-                    "format": state["format"],
-                    "source_language": src_lang,
-                    "target_language": dst_lang,
-                },
+                tr_payload,
                 timeout=step_timeout,
                 cancellable=True,
             )
@@ -492,6 +655,10 @@ async def execute_workflow(
                 raise PluginError(CANCELLED, str(exc)) from exc
             if abort == "budget_exceeded":
                 raise PluginError(QUOTA_EXHAUSTED, exc.message or str(exc), reason="budget_exceeded") from exc
+            if exc.reason == "timeout":
+                host_rem = _host_remaining_deadline(ctx)
+                if time.monotonic() >= workflow_deadline or (host_rem is not None and host_rem <= 0.0):
+                    raise
             on_error = step.get("on_error") or "fail"
             if on_error == "skip":
                 step_trace.append({"id": step_id, "kind": step["kind"], "status": "skipped", "error": exc.message or str(exc)})
@@ -523,32 +690,38 @@ async def execute_workflow(
     if final_bytes is None:
         raise PluginError(DECLINED, "Workflow completed without producing subtitle content.", reason="empty_output")
 
-    out_lang = state["source_lang"] or state["target_lang"]
+    out_lang = state["source_lang"] or state["target_lang"] or "en"
     out_fmt = state["format"]
     if write:
         encoded = _encode_subtitle(final_bytes, ctx.temp_dir, "wf_out")
+        write_payload: dict[str, Any] = {
+            "op": "write",
+            "target": target_dict,
+            **encoded,
+            "language": out_lang,
+            "hi": hi,
+            "forced": forced,
+            "format": out_fmt,
+            "create_backup": True,
+            "history_note": f"Workflow: {workflow['name']}"[:256],
+        }
+        write_slot = _subtitle_slot(out_lang, hi, forced)
+        if expected_file_version is not None and read_slot is not None and write_slot == read_slot:
+            write_payload["expected_file_version"] = expected_file_version
         write_res = await ctx.host_call(
             "host.subtitles.v1",
-            {
-                "op": "write",
-                "target": target_dict,
-                **encoded,
-                "language": out_lang,
-                "hi": hi,
-                "forced": forced,
-                "format": out_fmt,
-                "expected_file_version": expected_file_version,
-                "create_backup": True,
-                "history_note": f"Workflow: {workflow['name']}"[:256],
-            },
-            timeout=_remaining_timeout(ctx, 60.0),
+            write_payload,
+            timeout=_remaining_timeout(ctx, workflow_deadline, 60.0),
             cancellable=True,
         )
         return {
             "ok": True,
+            "written": True,
             "workflow_id": workflow["id"],
             "format": out_fmt,
             "language": out_lang,
+            "hi": hi,
+            "forced": forced,
             "file_version": write_res.get("file_version"),
             "step_trace": step_trace,
         }
@@ -556,10 +729,13 @@ async def execute_workflow(
     b64 = base64.b64encode(final_bytes).decode("ascii")
     return {
         "ok": True,
+        "written": False,
         "srt_b64": b64,
         "content_b64": b64,
         "format": out_fmt,
         "language": out_lang,
+        "hi": hi,
+        "forced": forced,
         "workflow_id": workflow["id"],
         "step_trace": step_trace,
     }

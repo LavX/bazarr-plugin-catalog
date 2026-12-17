@@ -11,6 +11,7 @@ from typing import Any, Mapping, Sequence
 MAX_WORKFLOWS = 32
 MAX_STEPS = 12
 MAX_TRIGGERS = 8
+MAX_WEBHOOKS = 32
 MAX_JSON_CHARS = 65536
 MIN_INTERVAL_MINUTES = 15
 MAX_INTERVAL_DAYS = 365
@@ -50,8 +51,9 @@ _MONTH_NAMES = {
     "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
     "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
 }
+# APScheduler 3.x CronTrigger.from_crontab uses Monday=0..Sunday=6 (rejects 7).
 _DOW_NAMES = {
-    "sun": 0, "mon": 1, "tue": 2, "wed": 3, "thu": 4, "fri": 5, "sat": 6,
+    "mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6,
 }
 
 _LANG_ALIASES: dict[str, str] = {
@@ -156,18 +158,16 @@ def _check_int_list(value: Any, label: str, errors: list[str]) -> list[int]:
     return out
 
 
-def _parse_cron_atom(token: str, low: int, high: int, names: Mapping[str, int] | None, *, allow_seven_as_zero: bool) -> int:
+def _parse_cron_atom(token: str, low: int, high: int, names: Mapping[str, int] | None) -> tuple[int, bool]:
     cleaned = token.strip().lower()
     if names and cleaned in names:
-        return names[cleaned]
-    if not cleaned.isdigit():
+        return names[cleaned], True
+    if not (cleaned.isascii() and cleaned.isdigit()):
         raise ValueError(f"invalid cron value {token!r}")
     num = int(cleaned)
-    if allow_seven_as_zero and num == 7:
-        return 0
     if not (low <= num <= high):
         raise ValueError(f"cron value {num} out of range {low}..{high}")
-    return num
+    return num, False
 
 
 def _expand_cron_field(
@@ -176,17 +176,17 @@ def _expand_cron_field(
     high: int,
     *,
     names: Mapping[str, int] | None = None,
-    allow_seven_as_zero: bool = False,
 ) -> list[int]:
     values: set[int] = set()
     for part in field.split(","):
         if not part:
             raise ValueError("empty cron list item")
+        has_step = "/" in part
         step = 1
         base = part
-        if "/" in part:
+        if has_step:
             pieces = part.split("/")
-            if len(pieces) != 2 or not pieces[1].isdigit():
+            if len(pieces) != 2 or not (pieces[1].isascii() and pieces[1].isdigit()):
                 raise ValueError(f"invalid cron step in {part!r}")
             step = int(pieces[1])
             if step <= 0:
@@ -198,17 +198,23 @@ def _expand_cron_field(
             bounds = base.split("-")
             if len(bounds) != 2:
                 raise ValueError(f"invalid cron range in {part!r}")
-            start = _parse_cron_atom(bounds[0], low, high, names, allow_seven_as_zero=allow_seven_as_zero)
-            end = _parse_cron_atom(bounds[1], low, high, names, allow_seven_as_zero=allow_seven_as_zero)
-            if allow_seven_as_zero and bounds[1].strip() == "7" and end == 0 and start > 0:
-                end = 7
+            start, start_named = _parse_cron_atom(bounds[0], low, high, names)
+            end, end_named = _parse_cron_atom(bounds[1], low, high, names)
+            if start_named != end_named:
+                raise ValueError(f"cron range cannot mix names and numbers in {part!r}")
+            if start_named and has_step:
+                raise ValueError(f"named cron range does not accept a step in {part!r}")
             if start > end:
                 raise ValueError(f"cron range start exceeds end in {part!r}")
         else:
-            start = _parse_cron_atom(base, low, high, names, allow_seven_as_zero=allow_seven_as_zero)
-            end = high if "/" in part else start
+            start, start_named = _parse_cron_atom(base, low, high, names)
+            if start_named and has_step:
+                raise ValueError(f"named cron value does not accept a step in {part!r}")
+            end = high if has_step else start
+        if has_step and step > (end - start):
+            raise ValueError(f"cron step {step} exceeds range in {part!r}")
         for val in range(start, end + 1, step):
-            values.add(0 if (allow_seven_as_zero and val == 7) else val)
+            values.add(val)
     if not values:
         raise ValueError(f"cron field {field!r} matches no values")
     return sorted(values)
@@ -226,7 +232,7 @@ def validate_cron_expression(expression: str) -> str:
     hours = _expand_cron_field(fields[1], 0, 23)
     doms = set(_expand_cron_field(fields[2], 1, 31))
     months = set(_expand_cron_field(fields[3], 1, 12, names=_MONTH_NAMES))
-    dows = set(_expand_cron_field(fields[4], 0, 6, names=_DOW_NAMES, allow_seven_as_zero=True))
+    dows = set(_expand_cron_field(fields[4], 0, 6, names=_DOW_NAMES))
 
     # Reject impossible calendar combinations like Feb 31.
     has_valid_date = False
@@ -259,8 +265,8 @@ def validate_cron_expression(expression: str) -> str:
             end = datetime.date(start_year + _GREGORIAN_CYCLE_YEARS, 1, 1) + one_day
             prev_matched = False
             while day <= end:
-                # Standard crontab Sunday=0..Saturday=6; Python weekday() Monday=0..Sunday=6.
-                cron_dow = (day.weekday() + 1) % 7
+                # APScheduler 3.x day_of_week matches Python weekday(): Monday=0..Sunday=6.
+                cron_dow = day.weekday()
                 matched = day.month in months and day.day in doms and cron_dow in dows
                 if matched and prev_matched:
                     raise ValueError(
@@ -438,6 +444,24 @@ def topological_order(steps: Sequence[Mapping[str, Any]]) -> tuple[list[str], se
 
     if len(ordered) != len(by_id):
         raise ValueError("workflow steps contain a cycle")
+
+    ancestors: dict[str, set[str]] = {sid: set() for sid in by_id}
+    for cur in ordered:
+        reachable = ancestors[cur] | {cur}
+        for nxt in adj[cur]:
+            ancestors[nxt].update(reachable)
+
+    for step in steps:
+        if step.get("on_error") == "fallback" and step.get("fallback_step_id") in by_id:
+            src = step["id"]
+            fb = step["fallback_step_id"]
+            allowed = ancestors[src] | {src}
+            for dep in by_id[fb].get("depends_on") or ():
+                if dep in by_id and dep not in allowed:
+                    raise ValueError(
+                        f"fallback step '{fb}' cannot depend on '{dep}', which is not guaranteed to run before '{src}'"
+                    )
+
     primary = [sid for sid in ordered if sid not in fallback_targets]
     return primary, fallback_targets
 
@@ -831,6 +855,18 @@ def validate_workflows_list(raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
             wf_obj["task"] = task
         workflows.append(wf_obj)
 
+    emitted_webhooks = sum(
+        1
+        for wf in workflows
+        if wf.get("enabled", True)
+        for trig in (wf.get("triggers") or ())
+        if trig.get("type") == "webhook"
+    )
+    if emitted_webhooks > MAX_WEBHOOKS:
+        errors.append(
+            f"workflows_json may emit at most {MAX_WEBHOOKS} webhooks across enabled workflows (found {emitted_webhooks})."
+        )
+
     return workflows, errors
 
 
@@ -918,6 +954,9 @@ def build_contributions(workflows: Sequence[Mapping[str, Any]]) -> dict[str, Any
                     "secret_field": str(trig.get("secret_field") or "webhook_secret"),
                     "rate_limit_per_minute": int(trig.get("rate_limit_per_minute", 30)),
                 })
+
+    if len(webhooks) > MAX_WEBHOOKS:
+        raise ValueError(f"at most {MAX_WEBHOOKS} webhooks may be emitted (found {len(webhooks)})")
 
     result: dict[str, Any] = {
         "subtitle_actions": subtitle_actions,

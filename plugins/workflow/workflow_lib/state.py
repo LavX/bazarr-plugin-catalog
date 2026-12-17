@@ -35,6 +35,10 @@ CREATE TABLE IF NOT EXISTS event_bursts (
     occurred_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_event_bursts_wf_time ON event_bursts(workflow_id, occurred_at);
+CREATE TABLE IF NOT EXISTS state_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
 
 
@@ -331,6 +335,59 @@ class StateStore:
             cur = conn.execute("DELETE FROM workflow_runs WHERE updated_at < ?", (cutoff,))
             conn.execute("DELETE FROM webhook_responses WHERE updated_at < ?", (cutoff,))
             conn.execute("DELETE FROM event_bursts WHERE occurred_at < ?", (ts - BURST_WINDOW_SECONDS * 2,))
+            conn.execute(
+                "INSERT INTO state_meta (key, value) VALUES ('last_prune_at', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (str(ts),),
+            )
+            deleted = int(cur.rowcount or 0)
+            conn.execute("COMMIT")
+            return deleted
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()
+
+    def prune_if_due(
+        self,
+        *,
+        interval_seconds: float = 3600.0,
+        days: int = DEFAULT_PRUNE_DAYS,
+        now: float | None = None,
+    ) -> int:
+        """Run :meth:`prune_old` at most once per ``interval_seconds`` across worker calls."""
+        ts = time.time() if now is None else float(now)
+        conn = self._connect()
+        try:
+            row = conn.execute("SELECT value FROM state_meta WHERE key = 'last_prune_at'").fetchone()
+            if row is not None:
+                try:
+                    last_ts = float(row[0])
+                except (TypeError, ValueError):
+                    last_ts = 0.0
+                if (ts - last_ts) < interval_seconds:
+                    return 0
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT value FROM state_meta WHERE key = 'last_prune_at'").fetchone()
+            if row is not None:
+                try:
+                    last_ts = float(row[0])
+                except (TypeError, ValueError):
+                    last_ts = 0.0
+                if (ts - last_ts) < interval_seconds:
+                    conn.execute("COMMIT")
+                    return 0
+            cutoff = ts - float(days) * 86400.0
+            cur = conn.execute("DELETE FROM workflow_runs WHERE updated_at < ?", (cutoff,))
+            conn.execute("DELETE FROM webhook_responses WHERE updated_at < ?", (cutoff,))
+            conn.execute("DELETE FROM event_bursts WHERE occurred_at < ?", (ts - BURST_WINDOW_SECONDS * 2,))
+            conn.execute(
+                "INSERT INTO state_meta (key, value) VALUES ('last_prune_at', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (str(ts),),
+            )
             deleted = int(cur.rowcount or 0)
             conn.execute("COMMIT")
             return deleted

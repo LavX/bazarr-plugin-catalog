@@ -41,11 +41,47 @@ from workflow_lib.state import StateStore
 def _parse_allowlist(raw: Any) -> set[str]:
     if raw is None:
         return set()
+    items: list[str]
     if isinstance(raw, str):
-        return {part.strip() for part in raw.split(",") if part.strip()}
-    if isinstance(raw, (list, tuple, set)):
-        return {str(item).strip() for item in raw if str(item).strip()}
-    return set()
+        items = [part.strip() for part in raw.split(",") if part.strip()]
+    elif isinstance(raw, (list, tuple, set)):
+        items = [str(item).strip() for item in raw if str(item).strip()]
+    else:
+        return set()
+    out: set[str] = set()
+    for item in items:
+        cleaned = item[len("workflow:"):] if item.startswith("workflow:") else item
+        if cleaned:
+            out.add(cleaned)
+    return out
+
+
+def _recorded_version(
+    pre_version: str,
+    run_result: Any,
+    *,
+    tracked_subtitle: bool,
+    language: str,
+    hi: bool,
+    forced: bool,
+) -> str:
+    """Return the post-write ``file_version`` when an existing subtitle slot was overwritten."""
+    if not tracked_subtitle or not isinstance(run_result, Mapping):
+        return pre_version
+    if not run_result.get("written", True):
+        return pre_version
+    post_ver = run_result.get("file_version")
+    if post_ver is None:
+        return pre_version
+    post_str = str(post_ver)
+    if not post_str:
+        return pre_version
+    out_lang = str(run_result.get("language") or language)
+    out_hi = bool(run_result.get("hi", hi))
+    out_forced = bool(run_result.get("forced", forced))
+    if (normalize_lang(out_lang), out_hi, out_forced) == (normalize_lang(language), bool(hi), bool(forced)):
+        return post_str
+    return pre_version
 
 
 def _parse_requested_language(entry: Any) -> tuple[str, bool, bool, dict[str, Any]]:
@@ -97,7 +133,7 @@ def _event_trigger_matches(
         return False
     if filters.get("skip_manual", False) and payload.get("is_manual"):
         return False
-    if filters.get("skip_upgrade", False) and payload.get("is_upgrade"):
+    if filters.get("skip_upgrade", False) and (payload.get("is_upgrade") or "subtitle_upgraded" in ev_list):
         return False
     profile_ids = filters.get("profile_ids") or []
     if profile_ids and payload.get("profile_id") not in set(profile_ids):
@@ -203,34 +239,43 @@ class WorkflowPlugin(BaseWorkflowPlugin):
 
     async def match(self, request: dict[str, Any], ctx: PluginContext) -> dict[str, Any]:
         req = request if isinstance(request, Mapping) else {}
+        search_ctx = req.get("search_context") if isinstance(req.get("search_context"), Mapping) else {}
+        is_upgrade = bool(search_ctx.get("is_upgrade", req.get("is_upgrade", False)))
+        pinned_raw = search_ctx.get("pinned_workflow_id")
+        if pinned_raw in (None, ""):
+            pinned_raw = req.get("pinned_workflow_id")
+        pin_echo = pinned_raw.strip() if isinstance(pinned_raw, str) and pinned_raw.strip() else None
+
+        def _reply(cands: list[dict[str, Any]]) -> dict[str, Any]:
+            return {
+                "candidates": cands,
+                "is_upgrade": is_upgrade,
+                "pinned_workflow_id": pin_echo,
+                "search_context": dict(search_ctx),
+            }
+
         workflows, errors = parse_workflows(req.get("config"))
         if errors or not workflows:
-            return {"candidates": []}
+            return _reply([])
 
-        search_ctx = req.get("search_context") if isinstance(req.get("search_context"), Mapping) else {}
         provider_cfg = (
             req.get("provider_config")
             if isinstance(req.get("provider_config"), Mapping)
             else (req.get("params") if isinstance(req.get("params"), Mapping) else {})
         )
-        is_upgrade = bool(search_ctx.get("is_upgrade", req.get("is_upgrade", False)))
         provider_allow_upgrades = provider_cfg.get("allow_upgrades")
         if is_upgrade and provider_allow_upgrades is False:
-            return {"candidates": []}
+            return _reply([])
 
-        pinned_raw = search_ctx.get("pinned_workflow_id")
-        if pinned_raw in (None, ""):
-            pinned_raw = req.get("pinned_workflow_id")
         pinned_id: str | None = None
-        if isinstance(pinned_raw, str) and pinned_raw.strip():
-            pin = pinned_raw.strip()
-            if ":" in pin:
-                pin_pid, pin_wf = pin.split(":", 1)
+        if pin_echo is not None:
+            if ":" in pin_echo:
+                pin_pid, pin_wf = pin_echo.split(":", 1)
                 if pin_pid != "workflow" or not pin_wf:
-                    return {"candidates": []}
+                    return _reply([])
                 pinned_id = pin_wf
             else:
-                pinned_id = pin
+                pinned_id = pin_echo
 
         raw_allowlist = req.get("workflow_ids") if "workflow_ids" in req else provider_cfg.get("workflow_ids")
         allowlist = _parse_allowlist(raw_allowlist)
@@ -259,11 +304,11 @@ class WorkflowPlugin(BaseWorkflowPlugin):
         if pinned_id is not None:
             eligible = [wf for wf in eligible if wf["id"] == pinned_id]
             if not eligible:
-                return {"candidates": []}
+                return _reply([])
         if allowlist:
             eligible = [wf for wf in eligible if wf["id"] in allowlist]
             if not eligible:
-                return {"candidates": []}
+                return _reply([])
 
         candidates: list[dict[str, Any]] = []
         for wf in eligible:
@@ -318,7 +363,7 @@ class WorkflowPlugin(BaseWorkflowPlugin):
                         "forced": forced,
                     },
                 })
-        return {"candidates": candidates}
+        return _reply(candidates)
 
     async def run(self, request: dict[str, Any], ctx: PluginContext) -> dict[str, Any]:
         req = request if isinstance(request, Mapping) else {}
@@ -468,9 +513,10 @@ class WorkflowPlugin(BaseWorkflowPlugin):
                     }
                     if ref is not None:
                         run_req["subtitle_ref"] = ref
-                        run_req["expected_file_version"] = ref.get("file_version")
+                        if ref.get("file_version") is not None:
+                            run_req["expected_file_version"] = ref.get("file_version")
                     try:
-                        await execute_workflow(wf, run_req, ctx, write=True)
+                        run_res = await execute_workflow(wf, run_req, ctx, write=True)
                     except PluginError as exc:
                         abort = is_abort_error(exc)
                         if abort == "cancelled":
@@ -499,7 +545,15 @@ class WorkflowPlugin(BaseWorkflowPlugin):
                             }
                         continue
                     if store is not None:
-                        store.record_run(wf["id"], skey, ver, "ok")
+                        recorded_ver = _recorded_version(
+                            ver,
+                            run_res,
+                            tracked_subtitle=(ref is not None),
+                            language=code,
+                            hi=hi,
+                            forced=forced,
+                        )
+                        store.record_run(wf["id"], skey, recorded_ver, "ok")
                     processed += 1
 
             if len(items) < page_size:
@@ -545,6 +599,8 @@ class WorkflowPlugin(BaseWorkflowPlugin):
             if code
         }
         store = StateStore(ctx.data_dir) if ctx.data_dir is not None else None
+        if store is not None:
+            store.prune_if_due()
         item_cache: dict[str, Any] | None = None
 
         ran = 0
@@ -568,6 +624,8 @@ class WorkflowPlugin(BaseWorkflowPlugin):
             if matched_trigger is None:
                 continue
 
+            base_ver = str(payload.get("file_version") or payload.get("source_version") or "")
+            lang_entries: list[tuple[str, bool, bool, str, dict[str, Any] | None]] = []
             if "media_imported" in ev_list and not lang_code:
                 if item_cache is None:
                     res = await ctx.host_call(
@@ -577,11 +635,26 @@ class WorkflowPlugin(BaseWorkflowPlugin):
                         cancellable=True,
                     )
                     item_cache = dict(res.get("item") or {}) if isinstance(res, Mapping) else {}
-                lang_entries: list[tuple[str, bool, bool]] = []
-                for raw_tag in item_cache.get("missing_subtitles") or ():
-                    c, h, f = parse_lang_tag(raw_tag)
-                    if c:
-                        lang_entries.append((c, h, f))
+                item_ver = base_ver or str(item_cache.get("source_version") or "")
+                if match["requires_existing_subtitle"]:
+                    for existing_sub in item_cache.get("subtitles") or ():
+                        if not isinstance(existing_sub, Mapping) or existing_sub.get("embedded"):
+                            continue
+                        c, h, f = parse_lang_tag(existing_sub.get("language"))
+                        h = bool(existing_sub.get("hi", h))
+                        f = bool(existing_sub.get("forced", f))
+                        if not c:
+                            continue
+                        sub_ver = str(existing_sub.get("file_version") or item_ver)
+                        sub_ref: dict[str, Any] = {"language": c, "hi": h, "forced": f}
+                        if existing_sub.get("file_version") is not None:
+                            sub_ref["file_version"] = existing_sub["file_version"]
+                        lang_entries.append((c, h, f, sub_ver, sub_ref))
+                else:
+                    for raw_tag in item_cache.get("missing_subtitles") or ():
+                        c, h, f = parse_lang_tag(raw_tag)
+                        if c:
+                            lang_entries.append((c, h, f, item_ver, None))
                 if not lang_entries:
                     skipped += 1
                     continue
@@ -589,14 +662,18 @@ class WorkflowPlugin(BaseWorkflowPlugin):
                 if not lang_code:
                     skipped += 1
                     continue
-                lang_entries = [(lang_code, hi, forced)]
+                dl_ref: dict[str, Any] | None = None
+                if is_dl_or_up or match["requires_existing_subtitle"]:
+                    dl_ref = {"language": lang_code, "hi": hi, "forced": forced}
+                    if payload.get("file_version") is not None:
+                        dl_ref["file_version"] = payload.get("file_version")
+                lang_entries = [(lang_code, hi, forced, base_ver, dl_ref)]
 
             cooldown = int(matched_trigger.get("cooldown_seconds") or 0)
             burst_cap = int(matched_trigger.get("max_items_per_burst") or 25)
             trigger_langs = (matched_trigger.get("filters") or {}).get("languages") or []
-            ver = str(payload.get("file_version") or payload.get("source_version") or "")
 
-            for c, h, f in lang_entries:
+            for c, h, f, entry_ver, entry_ref in lang_entries:
                 if trigger_langs and not lang_matches_list(c, trigger_langs):
                     skipped += 1
                     continue
@@ -612,7 +689,10 @@ class WorkflowPlugin(BaseWorkflowPlugin):
 
                 lang_tag = format_lang_tag(c, h, f)
                 skey = _scope_key("event", target, lang_tag)
-                if store is not None and store.is_in_cooldown(wf["id"], skey, cooldown):
+                if store is not None and (
+                    store.is_in_cooldown(wf["id"], skey, cooldown)
+                    or store.should_skip_run(wf["id"], skey, entry_ver)
+                ):
                     skipped += 1
                     continue
                 if store is not None and not store.try_consume_burst(wf["id"], burst_cap):
@@ -629,16 +709,12 @@ class WorkflowPlugin(BaseWorkflowPlugin):
                     "score": payload.get("percent_score"),
                     "write": True,
                 }
-                if is_dl_or_up:
-                    run_req["subtitle_ref"] = {
-                        "language": c,
-                        "hi": h,
-                        "forced": f,
-                        "file_version": payload.get("file_version"),
-                    }
-                    run_req["expected_file_version"] = payload.get("file_version")
+                if entry_ref is not None:
+                    run_req["subtitle_ref"] = entry_ref
+                    if entry_ref.get("file_version") is not None:
+                        run_req["expected_file_version"] = entry_ref["file_version"]
                 try:
-                    await execute_workflow(wf, run_req, ctx, write=True)
+                    run_res = await execute_workflow(wf, run_req, ctx, write=True)
                 except PluginError as exc:
                     abort = is_abort_error(exc)
                     if abort == "cancelled":
@@ -652,12 +728,20 @@ class WorkflowPlugin(BaseWorkflowPlugin):
                             "halted": "budget_exceeded",
                         }
                     if store is not None:
-                        store.record_run(wf["id"], skey, ver, "failed")
+                        store.record_run(wf["id"], skey, entry_ver, "failed")
                     skipped += 1
                     continue
 
                 if store is not None:
-                    store.record_run(wf["id"], skey, ver, "ok")
+                    recorded_ver = _recorded_version(
+                        entry_ver,
+                        run_res,
+                        tracked_subtitle=(entry_ref is not None),
+                        language=c,
+                        hi=h,
+                        forced=f,
+                    )
+                    store.record_run(wf["id"], skey, recorded_ver, "ok")
                 ran += 1
                 if wf["id"] not in ran_ids:
                     ran_ids.append(wf["id"])
@@ -772,11 +856,12 @@ class WorkflowPlugin(BaseWorkflowPlugin):
             canonical_body = json.dumps(dict(body), sort_keys=True, separators=(",", ":")).encode("utf-8")
             digest = hashlib.sha256(canonical_body).hexdigest()
 
-        store: StateStore | None = None
+        store: StateStore | None = StateStore(ctx.data_dir) if ctx.data_dir is not None else None
+        if store is not None:
+            store.prune_if_due()
         if idem_key is not None:
-            if ctx.data_dir is None:
+            if store is None:
                 return {"status": 500, "body": {"error": "Plugin data directory is unavailable."}}
-            store = StateStore(ctx.data_dir)
             outcome, existing = store.claim_webhook_idempotency(wf["id"], idem_key, digest)
             if outcome == "conflict":
                 return {

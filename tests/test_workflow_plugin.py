@@ -7,6 +7,7 @@ import base64
 import copy
 import importlib.util
 import json
+import os
 import sqlite3
 import sys
 import tempfile
@@ -113,6 +114,7 @@ class _FakeCtx:
         data_dir: Path | None = None,
         temp_dir: Path | None = None,
         handlers: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] | None = None,
+        remaining_deadline: Callable[[], float | None] | float | None = None,
     ) -> None:
         self.data_dir = data_dir
         self.temp_dir = temp_dir
@@ -120,7 +122,14 @@ class _FakeCtx:
         self.is_cancelled = False
         self.handlers = handlers or {}
         self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.timeouts_seen: list[float | None] = []
         self.progress_events: list[tuple[int, int, str]] = []
+        self._rem_deadline = remaining_deadline
+
+    def _remaining_deadline(self) -> float | None:
+        if callable(self._rem_deadline):
+            return self._rem_deadline()
+        return self._rem_deadline
 
     def raise_if_cancelled(self) -> None:
         if self.is_cancelled:
@@ -142,6 +151,7 @@ class _FakeCtx:
         if cancellable:
             self.raise_if_cancelled()
         self.calls.append((name, copy.deepcopy(params)))
+        self.timeouts_seen.append(timeout)
         handler = self.handlers.get(name)
         if handler is None:
             raise AssertionError(f"unexpected host_call: {name} {params}")
@@ -273,11 +283,39 @@ class WorkflowPluginTests(unittest.TestCase):
         self.assertFalse(self.plugin.validate(_cfg([nested_pid]))["valid"])
 
     def test_cron_and_task_trigger_validation(self):
-        for expr in ("0 * * * *", "*/15 * * * *", "0,30 2 * * *", "55 23 * * mon", "5 0 * * wed", "55,5 1,3 * * *"):
+        for expr in (
+            "0 * * * *",
+            "*/15 * * * *",
+            "0,30 2 * * *",
+            "55 23 * * mon",
+            "5 0 * * wed",
+            "55,5 1,3 * * *",
+            "0 0 * * mon-sun",
+            "0 0 * * fri-sun",
+            "0 0 * * 0-6",
+            "55,5 23,0 * * fri,sun",
+            "55,5 23,0 * * 4,6",
+        ):
             with self.subTest(valid_cron=expr):
                 self.schema.validate_cron_expression(expr)
 
-        for expr in ("*/10 * * * *", "0,14 * * * *", "55,5 * * * *", "55,5 1,2 * * *", "55,5 23,0 * * *", "0 0 31 2 *", "0 * * *"):
+        for expr in (
+            "*/10 * * * *",
+            "0,14 * * * *",
+            "55,5 * * * *",
+            "55,5 1,2 * * *",
+            "55,5 23,0 * * *",
+            "0 0 31 2 *",
+            "0 * * *",
+            "0 0 * * 7",
+            "0 0 * * 5-7",
+            "0 0 * * sun-mon",
+            "0 0 * * mon-5",
+            "0 0 * * mon/2",
+            "55,5 23,0 * * sat-sun",
+            "55,5 23,0 * * 5,6",
+            "*/60 * * * *",
+        ):
             with self.subTest(invalid_cron=expr):
                 with self.assertRaises(ValueError):
                     self.schema.validate_cron_expression(expr)
@@ -307,6 +345,53 @@ class WorkflowPluginTests(unittest.TestCase):
         # Invalid secret_field for require_signature rejected
         bad_sig = _simple_workflow("wf_s", triggers=[{"type": "webhook", "enabled": True, "require_signature": True, "secret_field": "other"}])
         self.assertFalse(self.plugin.validate(_cfg([bad_sig]))["valid"])
+
+        # 32-webhook emitted cap (including disabled webhook triggers on enabled workflows)
+        wfs_32 = [
+            _simple_workflow(
+                f"wf_h{i}",
+                triggers=[{"type": "webhook", "id": f"h_{i}_{j}", "enabled": (j == 0)} for j in range(8)],
+            )
+            for i in range(4)
+        ]
+        self.assertTrue(self.plugin.validate(_cfg(wfs_32))["valid"])
+        wfs_33 = copy.deepcopy(wfs_32) + [_simple_workflow("wf_extra", triggers=[{"type": "webhook", "id": "h_extra", "enabled": False}])]
+        res_33 = self.plugin.validate(_cfg(wfs_33))
+        self.assertFalse(res_33["valid"])
+        self.assertTrue(any("32" in e for e in res_33["errors"]))
+        # A 33rd webhook on a disabled workflow is not emitted
+        wfs_32_plus_off = copy.deepcopy(wfs_32) + [
+            _simple_workflow("wf_off", enabled=False, triggers=[{"type": "webhook", "id": "h_off", "enabled": True}])
+        ]
+        self.assertTrue(self.plugin.validate(_cfg(wfs_32_plus_off))["valid"])
+
+        # Fallback step depends_on cannot reference later or unrelated primary steps
+        bad_fb_later = _simple_workflow(
+            steps=[
+                {"id": "search", "kind": "provider_search", "target": {}, "on_error": "fallback", "fallback_step_id": "fb"},
+                {"id": "repair", "kind": "builtin_tool", "target": {"tool": "sync"}},
+                {"id": "fb", "kind": "transcriber", "target": {}, "depends_on": ["repair"]},
+            ]
+        )
+        self.assertFalse(self.plugin.validate(_cfg([bad_fb_later]))["valid"])
+
+        bad_fb_parallel = _simple_workflow(
+            steps=[
+                {"id": "s1", "kind": "provider_search", "target": {}, "depends_on": [], "on_error": "fallback", "fallback_step_id": "fb"},
+                {"id": "s2", "kind": "builtin_tool", "target": {"tool": "sync"}, "depends_on": []},
+                {"id": "fb", "kind": "transcriber", "target": {}, "depends_on": ["s2"]},
+            ]
+        )
+        self.assertFalse(self.plugin.validate(_cfg([bad_fb_parallel]))["valid"])
+
+        good_fb_ancestor = _simple_workflow(
+            steps=[
+                {"id": "prep", "kind": "builtin_tool", "target": {"tool": "extract"}},
+                {"id": "search", "kind": "provider_search", "target": {}, "on_error": "fallback", "fallback_step_id": "fb"},
+                {"id": "fb", "kind": "transcriber", "target": {}, "depends_on": ["prep"]},
+            ]
+        )
+        self.assertTrue(self.plugin.validate(_cfg([good_fb_ancestor]))["valid"])
 
         # Events are deduplicated in contributions
         w_ev = _simple_workflow(
@@ -531,9 +616,26 @@ class WorkflowPluginTests(unittest.TestCase):
         r_pin_missing = asyncio.run(self.plugin.match({**base, "search_context": {"pinned_workflow_id": "nope"}}, ctx))
         self.assertEqual(r_pin_missing["candidates"], [])
 
-        # workflow_ids allowlist intersects with pin
+        # workflow_ids allowlist intersects with pin and strips leading workflow: prefix
         r_allow = asyncio.run(self.plugin.match({**base, "workflow_ids": "wf_b", "search_context": {"pinned_workflow_id": "wf_a"}}, ctx))
         self.assertEqual(r_allow["candidates"], [])
+        self.assertEqual(r_allow["pinned_workflow_id"], "wf_a")
+        self.assertEqual(r_allow["is_upgrade"], False)
+        self.assertEqual(r_allow["search_context"], {"pinned_workflow_id": "wf_a"})
+
+        r_prefixed = asyncio.run(
+            self.plugin.match({**base, "workflow_ids": ["workflow:wf_b"], "search_context": {"is_upgrade": True, "profile_id": 4}}, ctx)
+        )
+        self.assertEqual([c["workflow_id"] for c in r_prefixed["candidates"]], ["wf_b"])
+        self.assertTrue(r_prefixed["is_upgrade"])
+        self.assertIsNone(r_prefixed["pinned_workflow_id"])
+        self.assertEqual(r_prefixed["search_context"], {"is_upgrade": True, "profile_id": 4})
+
+        # Early-return match echoes search_context too
+        r_empty = asyncio.run(self.plugin.match({"config": _cfg([]), "search_context": {"is_upgrade": True, "pinned_workflow_id": "workflow:wf_a"}}, ctx))
+        self.assertEqual(r_empty["candidates"], [])
+        self.assertTrue(r_empty["is_upgrade"])
+        self.assertEqual(r_empty["pinned_workflow_id"], "workflow:wf_a")
 
     def test_on_task_sweep_only_unprocessed_cap_and_budget_halt(self):
         from bazarr_plugin_sdk.errors import PluginError
@@ -760,6 +862,261 @@ class WorkflowPluginTests(unittest.TestCase):
 
         unk = asyncio.run(self.plugin.run_action("mystery", {}, ctx))
         self.assertFalse(unk["ok"])
+
+    def test_review_fixes_versions_cross_lang_transcribe_targets_and_deadline(self):
+        from bazarr_plugin_sdk.errors import PluginError
+
+        # Presets do not ship language="auto"
+        for pid in ("transcribe_repair_translate", "search_repair"):
+            preset = self.presets.get_preset(pid)
+            for step in preset["steps"]:
+                if step["kind"] == "transcriber":
+                    self.assertNotEqual(step.get("params", {}).get("language"), "auto")
+
+        # Transcribe maps "auto" to target_language or languages[0], and rejects unresolved "auto"
+        wf_tr = _simple_workflow(
+            "wf_tr",
+            steps=[{"id": "tr_step", "kind": "transcriber", "target": {"plugin_id": "auto"}, "params": {"language": "auto"}}],
+        )
+        ctx_tr = _FakeCtx(handlers={"host.subtitles.v1": lambda p: {"content_b64": _b64("hi"), "format": "srt", "language": "en"}})
+        asyncio.run(self.plugin.run({"config": _cfg([wf_tr]), "workflow_id": "wf_tr", "target": {"media_type": "movie", "id": 1}, "target_language": "hu", "write": False}, ctx_tr))
+        self.assertEqual(ctx_tr.calls[0][1]["target_language"], "hu")
+        self.assertNotIn("language", ctx_tr.calls[0][1]["params"])
+
+        ctx_tr2 = _FakeCtx(handlers={"host.subtitles.v1": lambda p: {"content_b64": _b64("hi"), "format": "srt", "language": "de"}})
+        asyncio.run(self.plugin.run({"config": _cfg([wf_tr]), "workflow_id": "wf_tr", "target": {"media_type": "movie", "id": 1}, "target_language": "auto", "languages": [{"alpha3": "deu"}], "write": False}, ctx_tr2))
+        self.assertEqual(ctx_tr2.calls[0][1]["target_language"], "deu")
+
+        with self.assertRaises(PluginError) as cm:
+            asyncio.run(self.plugin.run({"config": _cfg([wf_tr]), "workflow_id": "wf_tr", "target": {"media_type": "movie", "id": 1}, "target_language": "auto", "write": False}, _FakeCtx()))
+        self.assertEqual(cm.exception.reason, "invalid_input")
+
+        # Unsupported transcriber plugin_id fails closed
+        wf_bad_tr = _simple_workflow("wf_bad_tr", steps=[{"id": "tr_bad", "kind": "transcriber", "target": {"plugin_id": "other_stt"}}])
+        with self.assertRaises(PluginError) as cm:
+            asyncio.run(self.plugin.run({"config": _cfg([wf_bad_tr]), "workflow_id": "wf_bad_tr", "target": {"media_type": "movie", "id": 1}, "target_language": "en", "write": False}, _FakeCtx()))
+        self.assertEqual(cm.exception.reason, "unsupported_target")
+
+        # provider_search forwards explicit providers, omits ["all"]; translator forwards connection_id / engine_id
+        wf_sel = _simple_workflow(
+            "wf_sel",
+            steps=[
+                {"id": "s_all", "kind": "provider_search", "target": {"providers": ["all"]}},
+                {"id": "s_one", "kind": "provider_search", "target": {"providers": ["podnapisi", "opensubtitlescom"]}},
+                {"id": "tr1", "kind": "translator", "target": {"connection_id": 7}, "params": {"target_language": "hu"}},
+                {"id": "tr2", "kind": "translator", "target": {"engine_id": "9"}, "params": {"target_language": "de"}},
+            ],
+        )
+        def sel_h(p):
+            if p["op"] == "search":
+                return {"found": True, "content_b64": _b64("hi"), "format": "srt"}
+            if p["op"] == "translate":
+                return {"content_b64": _b64("szia"), "format": "srt"}
+            raise AssertionError(p)
+        ctx_sel = _FakeCtx(handlers={"host.subtitles.v1": sel_h})
+        asyncio.run(self.plugin.run({"config": _cfg([wf_sel]), "workflow_id": "wf_sel", "target": {"media_type": "movie", "id": 1}, "target_language": "en", "write": False}, ctx_sel))
+        self.assertNotIn("providers", ctx_sel.calls[0][1])
+        self.assertEqual(ctx_sel.calls[1][1]["providers"], ["podnapisi", "opensubtitlescom"])
+        self.assertEqual(ctx_sel.calls[2][1]["connection_id"], 7)
+        self.assertEqual(ctx_sel.calls[3][1]["connection_id"], 9)
+
+        # Cross-language write omits expected_file_version; same-language write includes it
+        wf_xlang = _simple_workflow(
+            "wf_xlang",
+            match={"media_types": ["movie"], "target_languages": ["*"], "requires_existing_subtitle": True},
+            steps=[{"id": "tr", "kind": "translator", "target": {}, "params": {"target_language": "hu"}}],
+        )
+        def xlang_h(p):
+            if p["op"] == "read":
+                return {"content_b64": _b64("hello"), "format": "srt", "language": "en", "hi": False, "forced": False, "file_version": "v1"}
+            if p["op"] == "translate":
+                return {"content_b64": _b64("szia"), "format": "srt"}
+            if p["op"] == "write":
+                return {"file_version": "v9"}
+            raise AssertionError(p)
+        ctx_xl = _FakeCtx(handlers={"host.subtitles.v1": xlang_h})
+        asyncio.run(
+            self.plugin.run(
+                {"config": _cfg([wf_xlang]), "workflow_id": "wf_xlang", "target": {"media_type": "movie", "id": 1}, "subtitle_ref": {"language": "en", "hi": False, "forced": False}, "target_language": "hu", "write": True, "content_b64": None},
+                ctx_xl,
+            )
+        )
+        self.assertNotIn("expected_file_version", ctx_xl.calls[2][1])
+
+        wf_same = _simple_workflow(
+            "wf_same",
+            match={"media_types": ["movie"], "target_languages": ["*"], "requires_existing_subtitle": True},
+            steps=[{"id": "sync", "kind": "builtin_tool", "target": {"tool": "sync"}}],
+        )
+        ctx_sm = _FakeCtx(
+            handlers={
+                "host.subtitles.v1": lambda p: (
+                    {"content_b64": _b64("hello"), "format": "srt", "language": "eng", "hi": False, "forced": False, "file_version": "v1"}
+                    if p["op"] == "read"
+                    else ({"content_b64": _b64("hello2"), "format": "srt"} if p["op"] == "run_tool" else {"file_version": "v2"})
+                )
+            }
+        )
+        asyncio.run(self.plugin.run({"config": _cfg([wf_same]), "workflow_id": "wf_same", "target": {"media_type": "movie", "id": 1}, "target_language": "en", "write": True}, ctx_sm))
+        self.assertEqual(ctx_sm.calls[2][1]["expected_file_version"], "v1")
+
+        # on_task existing_subtitles persists post-write file_version v2 so v2 is skipped next sweep
+        wf_sweep = _simple_workflow(
+            "sweep_ex",
+            match={"media_types": ["movie"], "target_languages": ["*"], "requires_existing_subtitle": True},
+            task={"enabled": True, "schedule": {"type": "interval", "hours": 1}, "scope": "existing_subtitles", "max_items_per_run": 10, "only_unprocessed": True},
+            steps=[{"id": "sync", "kind": "builtin_tool", "target": {"tool": "sync"}}],
+        )
+        sweep_sub = {"language": "en", "hi": False, "forced": False, "embedded": False, "file_version": "v1"}
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            ctx_sw = _FakeCtx(
+                data_dir=tdir,
+                handlers={
+                    "host.media.v1": lambda _p: {"items": [{"target": {"media_type": "movie", "id": 5}, "has_file": True, "source_version": "m1", "subtitles": [sweep_sub], "missing_subtitles": []}]},
+                    "host.subtitles.v1": lambda p: (
+                        {"content_b64": _b64("a"), "format": "srt", "language": "en", "hi": False, "forced": False, "file_version": sweep_sub["file_version"]}
+                        if p["op"] == "read"
+                        else ({"content_b64": _b64("b"), "format": "srt"} if p["op"] == "run_tool" else {"file_version": "v2" if sweep_sub["file_version"] == "v1" else "v4"})
+                    ),
+                },
+            )
+            r1 = asyncio.run(self.plugin.on_task("sweep_ex", _cfg([wf_sweep]), ctx_sw))
+            self.assertEqual(r1["processed"], 1)
+            sweep_sub["file_version"] = "v2"
+            r2 = asyncio.run(self.plugin.on_task("sweep_ex", _cfg([wf_sweep]), ctx_sw))
+            self.assertEqual((r2["processed"], r2["skipped"]), (0, 1))
+            sweep_sub["file_version"] = "v3"
+            r3 = asyncio.run(self.plugin.on_task("sweep_ex", _cfg([wf_sweep]), ctx_sw))
+            self.assertEqual(r3["processed"], 1)
+
+        # on_event deduplicates via state.db post-write file_version even with cooldown=0, skip_upgrade checks ev_list, and media_imported uses existing subtitles
+        wf_ev = _simple_workflow(
+            "ev_dedupe",
+            match={"media_types": ["movie"], "target_languages": ["*"], "requires_existing_subtitle": True},
+            triggers=[
+                {"type": "event", "event": "subtitle_downloaded", "cooldown_seconds": 0, "filters": {"skip_upgrade": True}},
+                {"type": "event", "event": "media_imported", "cooldown_seconds": 0},
+            ],
+            steps=[{"id": "sync", "kind": "builtin_tool", "target": {"tool": "sync"}}],
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            store = self.state.StateStore(tdir)
+            # Seed a 100-day-old row to verify prune_if_due triggers from on_event
+            store.record_run("old_wf", "old:key", "v0", "ok", now=1.0)
+            ctx_ev = _FakeCtx(
+                data_dir=tdir,
+                handlers={
+                    "host.media.v1": lambda _p: {
+                        "item": {
+                            "target": {"media_type": "movie", "id": 8},
+                            "source_version": "m1",
+                            "missing_subtitles": ["fr"],
+                            "subtitles": [{"language": "en", "hi": False, "forced": False, "embedded": False, "file_version": "e1"}],
+                        }
+                    },
+                    "host.subtitles.v1": lambda p: (
+                        {"content_b64": _b64("a"), "format": "srt", "language": "en", "hi": False, "forced": False, "file_version": p["subtitle_ref"].get("file_version", "v1")}
+                        if p["op"] == "read"
+                        else ({"content_b64": _b64("b"), "format": "srt"} if p["op"] == "run_tool" else {"file_version": "v2"})
+                    ),
+                },
+            )
+            ev1 = {
+                "type": "subtitle_downloaded",
+                "events": ["subtitle_downloaded"],
+                "payload": {"target": {"media_type": "movie", "id": 7}, "subtitle": {"language": "en"}, "provider_traits": {"generated_subtitle": False}, "file_version": "v1"},
+            }
+            self.assertEqual(asyncio.run(self.plugin.on_event(ev1, _cfg([wf_ev]), ctx_ev))["ran"], 1)
+            # Old row was pruned
+            self.assertFalse(store.should_skip_run("old_wf", "old:key", "v0"))
+            # Event carrying post-write v2 is skipped even with cooldown=0
+            ev2 = copy.deepcopy(ev1)
+            ev2["payload"]["file_version"] = "v2"
+            self.assertEqual(asyncio.run(self.plugin.on_event(ev2, _cfg([wf_ev]), ctx_ev))["ran"], 0)
+            # Event with v3 runs
+            ev3 = copy.deepcopy(ev1)
+            ev3["payload"]["file_version"] = "v3"
+            self.assertEqual(asyncio.run(self.plugin.on_event(ev3, _cfg([wf_ev]), ctx_ev))["ran"], 1)
+            # skip_upgrade honors subtitle_upgraded in ev_list
+            ev_up = copy.deepcopy(ev1)
+            ev_up["events"] = ["subtitle_downloaded", "subtitle_upgraded"]
+            ev_up["payload"]["file_version"] = "v4"
+            self.assertEqual(asyncio.run(self.plugin.on_event(ev_up, _cfg([wf_ev]), ctx_ev))["ran"], 0)
+            # media_imported with requires_existing_subtitle=True processes existing 'en', not missing 'fr'
+            ev_imp = {"type": "media_imported", "events": ["media_imported"], "payload": {"target": {"media_type": "movie", "id": 8}}}
+            r_imp = asyncio.run(self.plugin.on_event(ev_imp, _cfg([wf_ev]), ctx_ev))
+            self.assertEqual(r_imp["ran"], 1)
+            read_langs = [p["subtitle_ref"]["language"] for n, p in ctx_ev.calls if n == "host.subtitles.v1" and p["op"] == "read" and p["target"]["id"] == 8]
+            self.assertEqual(read_langs, ["en"])
+
+        # Exhausted deadline raises structured timeout PluginError without calling host_call
+        ctx_dead = _FakeCtx(remaining_deadline=0.0)
+        wf_skip = _simple_workflow("wf_skip", steps=[{"id": "search_step", "kind": "provider_search", "target": {}, "on_error": "skip"}])
+        with self.assertRaises(PluginError) as cm:
+            asyncio.run(self.plugin.run({"config": _cfg([wf_skip]), "workflow_id": "wf_skip", "target": {"media_type": "movie", "id": 1}, "target_language": "en", "write": False}, ctx_dead))
+        self.assertEqual(cm.exception.reason, "timeout")
+        self.assertEqual(ctx_dead.calls, [])
+
+        # Cumulative max_duration_seconds across steps rejects step 2 when deadline expires between steps
+        now_box = [1000.0]
+        from unittest import mock as _mock
+        wf_cum = _simple_workflow(
+            "wf_cum",
+            max_duration_seconds=5,
+            steps=[
+                {"id": "step_one", "kind": "provider_search", "target": {}},
+                {"id": "step_two", "kind": "builtin_tool", "target": {"tool": "sync"}},
+            ],
+        )
+        def slow_step(p):
+            now_box[0] += 6.0
+            return {"found": True, "content_b64": _b64("hi"), "format": "srt"}
+        ctx_cum = _FakeCtx(handlers={"host.subtitles.v1": slow_step})
+        with _mock.patch.object(self.executor.time, "monotonic", side_effect=lambda: now_box[0]):
+            with self.assertRaises(PluginError) as cm:
+                asyncio.run(self.plugin.run({"config": _cfg([wf_cum]), "workflow_id": "wf_cum", "target": {"media_type": "movie", "id": 1}, "target_language": "en", "write": False}, ctx_cum))
+        self.assertEqual(cm.exception.reason, "timeout")
+        self.assertEqual(len(ctx_cum.calls), 1)
+        self.assertGreater(ctx_cum.timeouts_seen[0], 0.0)
+        self.assertLessEqual(ctx_cum.timeouts_seen[0], 5.0)
+
+        # on_webhook triggers prune_if_due even without idempotency_key, and rate-limits subsequent prunes
+        wf_hk = _simple_workflow("wf_hk", triggers=[{"type": "webhook", "id": "wf_hk", "enabled": True}])
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            st = self.state.StateStore(tdir)
+            st.record_run("old_hk", "k1", "v0", "ok", now=1.0)
+            ctx_hk = _FakeCtx(
+                data_dir=tdir,
+                handlers={
+                    "host.media.v1": lambda p: {"arr_instance_id": 1} if p["op"] == "resolve_instance" else {"item": {"target": {"media_type": "movie", "id": 1, "arr_instance_id": 1}}},
+                    "host.jobs.v1": lambda _p: {"job_id": 77, "session": "s77"},
+                },
+            )
+            rh = asyncio.run(self.plugin.on_webhook({"hook_id": "wf_hk", "body": {"media_type": "movie", "id": 1}}, _cfg([wf_hk]), ctx_hk))
+            self.assertEqual(rh["status"], 202)
+            self.assertFalse(st.should_skip_run("old_hk", "k1", "v0"))
+            # Adding another old row immediately is not pruned until interval passes
+            st.record_run("old_hk2", "k2", "v0", "ok", now=1.0)
+            self.assertEqual(st.prune_if_due(interval_seconds=3600.0), 0)
+            self.assertTrue(st.should_skip_run("old_hk2", "k2", "v0"))
+
+        # Spillover hardening: oversized base64, symlink, NaN rejected
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            # 13 MiB raw -> ~17.3 MiB base64 > 16 MiB spillover limit
+            with self.assertRaises(PluginError):
+                self.executor._encode_subtitle(b"a" * (13 * 1024 * 1024), tdir, "big")
+            real = tdir / "real.json"
+            real.write_text('{"content":"ok"}', encoding="utf-8")
+            os.symlink(real, tdir / "link.json")
+            with self.assertRaises(PluginError):
+                self.executor._decode_subtitle({"content_file": "link.json"}, tdir)
+            (tdir / "nan.json").write_text('{"content":"ok","x":NaN}', encoding="utf-8")
+            with self.assertRaises(PluginError):
+                self.executor._decode_subtitle({"content_file": "nan.json"}, tdir)
 
     @unittest.skipUnless(HAVE_SDK_V2, "requires bazarr-plugin-sdk 0.2.0")
     def test_sdk_conformance(self):

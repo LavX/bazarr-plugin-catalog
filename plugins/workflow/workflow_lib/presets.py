@@ -28,7 +28,7 @@ PRESETS: dict[str, dict[str, Any]] = {
                 "label": "Transcribe audio",
                 "kind": "transcriber",
                 "target": {"plugin_id": "auto"},
-                "params": {"language": "auto"},
+                "params": {},
                 "on_error": "fail",
             },
             {
@@ -152,7 +152,7 @@ PRESETS: dict[str, dict[str, Any]] = {
                 "label": "Transcribe fallback",
                 "kind": "transcriber",
                 "target": {"plugin_id": "auto"},
-                "params": {"language": "auto"},
+                "params": {},
                 "on_error": "fail",
             },
             {

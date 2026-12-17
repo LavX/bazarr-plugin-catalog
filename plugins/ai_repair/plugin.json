@@ -1,5 +1,5 @@
 {
-  "bundle_sha256": "38d471c287d8a37424c14e2b3c4fc1aa520755b967030a0554e8219fed06037e",
+  "bundle_sha256": "19d86c4dd8da3e6191aab08c51c13e63d76006072c2b1582c3d142f285168569",
   "dependencies": {
     "requirements": [
       {
@@ -20,7 +20,7 @@
     "id": "ai_translator"
   },
   "files": {
-    "ai_repair.py": "60e878bc2fea678af94dc60bc654d3ff5e71139ba51c4d8035c55a22a84d0271"
+    "ai_repair.py": "fff4f7b16b66fb710be75918de60b041f415dc302b76c266774a9c2606d69a0b"
   },
   "id": "ai_repair",
   "kind": "post_processor",
@@ -193,7 +193,7 @@
       },
       {
         "default": false,
-        "description": "Allow dropping cues flagged as hallucinations or repeat loops. Disabled keeps a strict 1:1 cue count.",
+        "description": "Allow dropping cues flagged as hallucinations or repeat loops when a hallucination-stripping pass is active. Disabled keeps a strict 1:1 cue count.",
         "key": "allow_hallucination_drop",
         "label": "Allow Dropping Hallucination Cues",
         "type": "toggle"
@@ -225,7 +225,7 @@
       },
       {
         "default": true,
-        "description": "Keep cue timestamps unchanged unless timing and CPS adjustment is enabled.",
+        "description": "Keep cue timestamps strictly unchanged, overriding timing and CPS adjustments from profiles or custom passes. Disable to allow timing adjustments.",
         "key": "preserve_timestamps",
         "label": "Preserve Timestamps",
         "type": "toggle"
@@ -369,7 +369,7 @@
                 "value": "whisper_hallucination"
               },
               {
-                "description": "Apply balanced line wrapping, CPS reduction, duration clamping, and light punctuation polish.",
+                "description": "Apply balanced line wrapping and light punctuation polish, plus CPS reduction and duration clamping when Preserve Timestamps is disabled.",
                 "label": "Formatting and Timing",
                 "value": "formatting_timing"
               },
@@ -539,7 +539,7 @@
         "fields": [
           {
             "default": false,
-            "description": "When disabled, the exact cue count must be preserved. When enabled, cues flagged as hallucinations or repeat loops may be dropped.",
+            "description": "When disabled, the exact cue count must be preserved. When enabled alongside a hallucination-stripping pass, flagged cues may be dropped.",
             "key": "allow_hallucination_drop",
             "label": "Allow Dropping Hallucination Cues",
             "type": "toggle"
@@ -576,7 +576,7 @@
           },
           {
             "default": true,
-            "description": "Keeps cue timestamps identical unless timing and CPS adjustment is enabled.",
+            "description": "Keeps cue timestamps strictly identical, overriding timing and CPS adjustments from profiles or custom passes. Disable to allow timing adjustments.",
             "key": "preserve_timestamps",
             "label": "Preserve Timestamps",
             "type": "toggle"

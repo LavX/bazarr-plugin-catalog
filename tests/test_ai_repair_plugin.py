@@ -6,6 +6,7 @@ import asyncio
 import base64
 import importlib.util
 import json
+import os
 import sys
 import tempfile
 import types
@@ -149,7 +150,7 @@ class AiRepairBehaviorTests(unittest.TestCase):
                     ]
                 }
             if params["op"] == "list_models":
-                return {"models": [{"value": "openai/gpt-5-mini", "label": "GPT-5 Mini"}]}
+                return {"models": [{"value": "openai/example-model", "label": "Example Model"}]}
             raise AssertionError(params["op"])
 
         ctx = _FakeCtx(handlers={"host.ai_transform.v1": handler})
@@ -157,7 +158,7 @@ class AiRepairBehaviorTests(unittest.TestCase):
         self.assertEqual([c["value"] for c in conns], ["", "1", "2"])
         self.assertEqual(asyncio.run(self.plugin.options("model_override", {}, {}, ctx)), [])
         models = asyncio.run(self.plugin.options("model_override", {"connection_id": "1"}, {}, ctx))
-        self.assertEqual(models, [{"value": "openai/gpt-5-mini", "label": "GPT-5 Mini"}])
+        self.assertEqual(models, [{"value": "openai/example-model", "label": "Example Model"}])
         self.assertEqual(asyncio.run(self.plugin.options("unknown", {}, {}, ctx)), [])
 
         self.assertTrue(asyncio.run(self.plugin.test({}, {}, ctx))["ok"])
@@ -269,8 +270,31 @@ class AiRepairBehaviorTests(unittest.TestCase):
             asyncio.run(self.plugin.process({"content": srt, "format": "srt"}, ctx))
         self.assertEqual(cm.exception.reason, "validation_failed")
 
-        # Enabled, 1/20 = 5% <= 5% -> allowed
-        res = asyncio.run(self.plugin.process({"content": srt, "format": "srt", "config": {"allow_hallucination_drop": True, "max_cue_drop_pct": 5}}, ctx))
+        # allow_hallucination_drop=True without strip_hallucinations -> rejected and not prompted
+        seen_prompts: list[str] = []
+
+        def drop_one_record(params: dict[str, Any]) -> dict[str, Any]:
+            seen_prompts.append(params["system_prompt"])
+            return drop_one(params)
+
+        ctx_no_pass = _FakeCtx(handlers={"host.ai_transform.v1": drop_one_record})
+        with self.assertRaises(PluginError) as cm:
+            asyncio.run(
+                self.plugin.process(
+                    {
+                        "content": srt,
+                        "format": "srt",
+                        "config": {"profile": "asr_cleanup", "allow_hallucination_drop": True, "max_cue_drop_pct": 5},
+                    },
+                    ctx_no_pass,
+                )
+            )
+        self.assertEqual(cm.exception.reason, "validation_failed")
+        self.assertIn("Never drop a cue", seen_prompts[0])
+
+        # Enabled with strip_hallucinations active, 1/20 = 5% <= 5% -> allowed
+        drop_cfg = {"profile": "whisper_hallucination", "allow_hallucination_drop": True, "max_cue_drop_pct": 5}
+        res = asyncio.run(self.plugin.process({"content": srt, "format": "srt", "config": drop_cfg}, ctx))
         self.assertEqual(res["stats"]["dropped_cues"], 1)
         self.assertNotIn("Line 3", res["content"])
         self.assertEqual(res["diff"][0]["action"], "drop")
@@ -279,7 +303,7 @@ class AiRepairBehaviorTests(unittest.TestCase):
         # 2/20 = 10% > 5% -> rejected
         ctx2 = _FakeCtx(handlers={"host.ai_transform.v1": drop_two})
         with self.assertRaises(PluginError) as cm:
-            asyncio.run(self.plugin.process({"content": srt, "format": "srt", "config": {"allow_hallucination_drop": True, "max_cue_drop_pct": 5}}, ctx2))
+            asyncio.run(self.plugin.process({"content": srt, "format": "srt", "config": drop_cfg}, ctx2))
         self.assertEqual(cm.exception.reason, "validation_failed")
 
     def test_integrity_gate_rejections(self):
@@ -336,6 +360,7 @@ class AiRepairBehaviorTests(unittest.TestCase):
                         "profile": "custom",
                         "fix_punctuation_casing": False,
                         "fix_timing_cps": True,
+                        "preserve_timestamps": False,
                         "target_max_cps": 20,
                         "max_timing_shift_ms": 500,
                     },
@@ -362,6 +387,138 @@ class AiRepairBehaviorTests(unittest.TestCase):
         res2 = asyncio.run(self.plugin.process({"content": srt, "format": "srt", "config": {"profile": "asr_cleanup"}}, ctx2))
         self.assertEqual(res2["content"], srt)
         self.assertEqual(res2["stats"]["retimed_cues"], 0)
+
+        # preserve_timestamps=True (default) overrides formatting_timing preset and warns
+        res3 = asyncio.run(
+            self.plugin.process(
+                {"content": srt, "format": "srt", "config": {"profile": "formatting_timing", "preserve_timestamps": True}},
+                ctx2,
+            )
+        )
+        self.assertEqual(res3["stats"]["retimed_cues"], 0)
+        self.assertTrue(any("preserve_timestamps" in w for w in res3["warnings"]))
+
+    def test_review_fixes_encoding_output_mode_ass_tags_and_spillover(self):
+        import base64 as _base64
+        from bazarr_plugin_sdk.errors import PluginError
+
+        # Invalid UTF-8 bytes rejected strictly without silent replacement
+        ctx = _FakeCtx()
+        bad_b64 = _base64.b64encode(b"\xff\xfenot utf8").decode("ascii")
+        with self.assertRaises(PluginError) as cm:
+            asyncio.run(self.plugin.process({"content_b64": bad_b64, "format": "srt"}, ctx))
+        self.assertEqual(cm.exception.reason, "invalid_encoding")
+
+        # keep_original_and_save_copy emits output_mode + output_suffix on process and on_event
+        srt = "1\n00:00:01,000 --> 00:00:02,000\nhello world\n"
+        ctx_copy = _FakeCtx(handlers={"host.ai_transform.v1": lambda p: {"lines": [l.capitalize() for l in p["lines"]]}})
+        res_copy = asyncio.run(
+            self.plugin.process(
+                {"content": srt, "format": "srt", "config": {"default_output_mode": "keep_original_and_save_copy"}},
+                ctx_copy,
+            )
+        )
+        self.assertEqual(res_copy.get("output_mode"), "keep_original_and_save_copy")
+        self.assertEqual(res_copy.get("output_suffix"), "repaired")
+
+        res_empty = asyncio.run(
+            self.plugin.process(
+                {"content": "", "format": "srt", "config": {"default_output_mode": "keep_original_and_save_copy"}},
+                ctx,
+            )
+        )
+        self.assertEqual(res_empty.get("output_mode"), "keep_original_and_save_copy")
+        self.assertEqual(res_empty.get("output_suffix"), "repaired")
+
+        ctx_ev = _FakeCtx(
+            handlers={
+                "host.subtitles.v1": lambda p: (
+                    {"content_b64": _b64(srt), "format": "srt", "language": "en", "hi": False, "forced": False, "file_version": "v1"}
+                    if p["op"] == "read"
+                    else {"file_version": "v2"}
+                ),
+                "host.ai_transform.v1": lambda p: {"lines": [l.capitalize() for l in p["lines"]]},
+            }
+        )
+        ev = {
+            "type": "subtitle_downloaded",
+            "events": ["subtitle_downloaded"],
+            "payload": {
+                "target": {"media_type": "movie", "id": 7},
+                "subtitle": {"language": "en", "hi": False, "forced": False},
+                "provider_traits": {"generated_subtitle": False, "skip_auto_translate": False},
+                "file_version": "v1",
+            },
+        }
+        ev_res = asyncio.run(
+            self.plugin.on_event(
+                ev,
+                {"auto_run_on_download": True, "default_output_mode": "keep_original_and_save_copy"},
+                {},
+                ctx_ev,
+            )
+        )
+        self.assertTrue(ev_res["changed"])
+        write_payload = ctx_ev.calls[2][1]
+        self.assertEqual(write_payload.get("output_mode"), "keep_original_and_save_copy")
+        self.assertEqual(write_payload.get("output_suffix"), "repaired")
+
+        # auto_run_skip_upgrade checks ev_list even when type is subtitle_downloaded and is_upgrade is False
+        ctx_up = _FakeCtx()
+        ev_up = {**ev, "events": ["subtitle_downloaded", "subtitle_upgraded"]}
+        up_res = asyncio.run(
+            self.plugin.on_event(ev_up, {"auto_run_on_download": True, "auto_run_skip_upgrade": True}, {}, ctx_up)
+        )
+        self.assertFalse(up_res["handled"])
+        self.assertEqual(up_res["reason"], "upgrade")
+
+        # preserve_formatting_tags=False still rejects invented ASS override blocks
+        ctx_ass = _FakeCtx(handlers={"host.ai_transform.v1": lambda _p: {"lines": ["{\\b1}hello world"]}})
+        with self.assertRaises(PluginError) as cm:
+            asyncio.run(
+                self.plugin.process(
+                    {"content": srt, "format": "srt", "config": {"preserve_formatting_tags": False}},
+                    ctx_ass,
+                )
+            )
+        self.assertEqual(cm.exception.reason, "validation_failed")
+
+        # Non-ASCII digit connection_id rejected
+        self.assertFalse(self.plugin.validate({"connection_id": "١٢٣"})["valid"])
+
+        # Non-positive / non-finite timeout rejected
+        ctx_t = _FakeCtx(handlers={"host.ai_transform.v1": lambda p: {"lines": p["lines"]}})
+        for bad_timeout in (0, -5, float("nan"), float("inf"), True):
+            with self.subTest(bad_timeout=bad_timeout):
+                with self.assertRaises(PluginError) as cm:
+                    asyncio.run(self.plugin.process({"content": srt, "format": "srt", "timeout": bad_timeout}, ctx_t))
+                self.assertEqual(cm.exception.reason, "invalid_input")
+        self.assertEqual(ctx_t.calls, [])
+
+        # Case-insensitive ASS extra section with trailing whitespace preserved
+        ass_lc = (
+            "[Script Info]\nTitle: KeepMe\n\n"
+            "[V4+ Styles]\nFormat: Name, Fontname\nStyle: Default,Arial\n\n"
+            "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+            "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,hello\n\n"
+            "[graphics]   \nfilename: pic.png\nABCD\n"
+        )
+        res_lc = asyncio.run(self.plugin.process({"content": ass_lc, "format": "ass"}, ctx_copy))
+        self.assertIn("[graphics]", res_lc["content"].lower())
+
+        # Spillover hardening: symlink and NaN rejected
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            real = tdir / "real.json"
+            real.write_text('{"content":"ok"}', encoding="utf-8")
+            link = tdir / "link.json"
+            os.symlink(real, link)
+            with self.assertRaises(PluginError):
+                self.mod._read_temp_json(tdir, "link.json", "content_file")
+            nan_file = tdir / "nan.json"
+            nan_file.write_text('{"x": NaN}', encoding="utf-8")
+            with self.assertRaises(PluginError):
+                self.mod._read_temp_json(tdir, "nan.json", "content_file")
 
     def test_on_event_filtering_and_write_round_trip(self):
         srt = "1\n00:00:01,000 --> 00:00:02,000\nhello world\n"

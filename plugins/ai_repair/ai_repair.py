@@ -9,16 +9,19 @@ from __future__ import annotations
 
 import base64
 import collections
+import contextlib
 import json
 import math
+import os
 import re
+import stat
 import unicodedata
 import uuid
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 import pysubs2
-from bazarr_plugin_sdk import PluginContext, fs
+from bazarr_plugin_sdk import PluginContext
 from bazarr_plugin_sdk.errors import CANCELLED, DECLINED, INVALID_CONFIG, QUOTA_EXHAUSTED, PluginError
 from bazarr_plugin_sdk.post_processor.v1 import PostProcessorPlugin
 
@@ -105,7 +108,7 @@ _PLACEHOLDER_RE = re.compile(r"\[\[T(\d+)\]\]")
 _DROP_MARKER_RE = re.compile(r"\[\[DROP:[^\]]*\]\]", re.IGNORECASE)
 _WORD_RE = re.compile(r"[^\W_]+(?:'[^\W_]+)*", re.UNICODE)
 _ASS_EXTRA_SECTION_RE = re.compile(
-    r"(?ms)^\[(Fonts|Graphics)\]\r?\n.*?(?=^\[[^\]]+\]\r?\n|\Z)"
+    r"(?ims)^\[(Fonts|Graphics)\][ \t]*\r?\n.*?(?=^\[[^\]]+\][ \t]*\r?\n|\Z)"
 )
 
 _ALLOWED_WHITESPACE = frozenset("\n\r\t")
@@ -314,27 +317,62 @@ def _safe_temp_name(name: Any, field: str) -> str:
     return name
 
 
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"non-finite JSON constant: {token}")
+
+
 def _read_temp_json(temp_dir: Path | None, filename: str, field: str) -> Any:
     if temp_dir is None:
         raise PluginError(DECLINED, f"{field} requires a plugin temp directory", reason="invalid_input")
     safe = _safe_temp_name(filename, field)
     target = temp_dir / safe
-    if target.is_symlink() or not target.is_file():
-        raise PluginError(DECLINED, f"{field} was not found as a regular file", reason="invalid_input")
-    if target.stat().st_size > MAX_SUBTITLE_BYTES:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(target, flags)
+    except OSError as exc:
+        raise PluginError(DECLINED, f"{field} was not found as a regular file", reason="invalid_input") from exc
+    try:
+        with os.fdopen(fd, "rb") as handle:
+            st = os.fstat(handle.fileno())
+            if not stat.S_ISREG(st.st_mode):
+                raise PluginError(DECLINED, f"{field} was not found as a regular file", reason="invalid_input")
+            if st.st_size > MAX_SUBTITLE_BYTES:
+                raise PluginError(DECLINED, f"{field} exceeds 16 MiB", reason="invalid_input")
+            raw = handle.read(MAX_SUBTITLE_BYTES + 1)
+    except PluginError:
+        raise
+    except OSError as exc:
+        raise PluginError(DECLINED, f"{field} could not be read", reason="invalid_input") from exc
+    if len(raw) > MAX_SUBTITLE_BYTES:
         raise PluginError(DECLINED, f"{field} exceeds 16 MiB", reason="invalid_input")
     try:
-        return json.loads(target.read_bytes().decode("utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        return json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
+    except (UnicodeDecodeError, ValueError) as exc:
         raise PluginError(DECLINED, f"{field} is not valid JSON", reason="invalid_input") from exc
 
 
 def _write_temp_json(temp_dir: Path, filename: str, data: Any) -> str:
+    safe = _safe_temp_name(filename, "payload_file")
     raw = json.dumps(data, separators=(",", ":")).encode("utf-8")
     if len(raw) > MAX_SUBTITLE_BYTES:
         raise PluginError(DECLINED, "Spillover payload exceeds 16 MiB", reason="invalid_input")
-    fs.write_file(temp_dir / filename, raw)
-    return filename
+    tmp_path = temp_dir / f".{safe}.{uuid.uuid4().hex[:8]}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(tmp_path, flags, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(raw)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_path)
+            raise
+        os.replace(tmp_path, temp_dir / safe)
+    except OSError as exc:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_path)
+        raise PluginError(DECLINED, f"Could not write spillover file: {exc}", reason="invalid_input") from exc
+    return safe
 
 
 def _decode_subtitle_payload(payload: Mapping[str, Any], temp_dir: Path | None) -> bytes:
@@ -370,6 +408,8 @@ def _decode_subtitle_payload(payload: Mapping[str, Any], temp_dir: Path | None) 
 def _encode_subtitle_field(raw: bytes, temp_dir: Path | None, prefix: str = "repair") -> dict[str, str]:
     encoded = base64.b64encode(raw).decode("ascii")
     if len(encoded) > INLINE_LIMIT and temp_dir is not None:
+        if len(encoded) + 64 > MAX_SUBTITLE_BYTES:
+            raise PluginError(DECLINED, "Encoded subtitle payload exceeds 16 MiB spillover limit", reason="invalid_input")
         fname = _write_temp_json(temp_dir, f"{prefix}_{uuid.uuid4().hex[:8]}.json", {"content_b64": encoded})
         return {"content_file": fname}
     return {"content_b64": encoded}
@@ -450,6 +490,11 @@ def _find_disallowed_tags(source: str, output: str) -> list[str]:
         if tag.startswith("</") and _tag_name(tag) in source_names:
             continue
         disallowed.append(tag)
+    source_ass = {m.group(0) for m in _ASS_OVERRIDE_RE.finditer(source)}
+    for match in _ASS_OVERRIDE_RE.finditer(output):
+        block = match.group(0)
+        if block not in source_ass:
+            disallowed.append(block)
     return disallowed
 
 
@@ -779,7 +824,7 @@ class AiRepairPlugin(PostProcessorPlugin):
         errors: list[str] = []
 
         conn_id = str(cfg.get("connection_id") or "").strip()
-        if conn_id and not conn_id.isdigit():
+        if conn_id and not (conn_id.isascii() and conn_id.isdigit()):
             errors.append("connection_id must be empty or a numeric connection id.")
 
         profile = str(cfg.get("profile") or "asr_cleanup").strip().lower()
@@ -921,7 +966,10 @@ class AiRepairPlugin(PostProcessorPlugin):
             raise PluginError(DECLINED, f"Unsupported subtitle format: {fmt}", reason="invalid_input")
 
         raw_bytes = _decode_subtitle_payload(req, ctx.temp_dir)
-        raw_text = raw_bytes.decode("utf-8-sig", errors="replace")
+        try:
+            raw_text = raw_bytes.decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise PluginError(DECLINED, "Subtitle file is not valid UTF-8.", reason="invalid_encoding") from exc
         extra_ass_sections = _extract_ass_extra_sections(raw_text) if fmt in ("ass", "ssa") else []
 
         try:
@@ -939,9 +987,18 @@ class AiRepairPlugin(PostProcessorPlugin):
         chunk_size = _as_int(effective.get("chunk_size"), 40, 10, 200)
         overlap_context = _as_int(effective.get("overlap_context"), 3, 0, 10)
         allow_drop = _as_bool(effective.get("allow_hallucination_drop"), False)
+        can_drop = allow_drop and bool(passes.get("strip_hallucinations", False))
         max_drop_pct = _as_int(effective.get("max_cue_drop_pct"), 5, 0, 25)
         max_length_ratio = _as_float(effective.get("max_length_ratio"), 2.5, 1.2, 4.0)
         preserve_tags = _as_bool(effective.get("preserve_formatting_tags"), True)
+        preserve_timestamps = _as_bool(effective.get("preserve_timestamps"), True)
+        can_retime = bool(passes.get("fix_timing_cps", False)) and not preserve_timestamps
+        output_mode = str(effective.get("default_output_mode") or "overwrite_with_backup").strip()
+        output_meta = (
+            {"output_mode": "keep_original_and_save_copy", "output_suffix": "repaired"}
+            if output_mode == "keep_original_and_save_copy"
+            else {}
+        )
         custom_instructions = str(effective.get("custom_instructions") or "")[:2000]
         conn_id = str(effective.get("connection_id") or "").strip()
         model_override = str(effective.get("model_override") or "").strip() or None
@@ -955,11 +1012,14 @@ class AiRepairPlugin(PostProcessorPlugin):
         orig_ends = [int(subs.events[idx].end) for idx in dialogue_event_indices]
 
         warnings: list[str] = []
+        if passes.get("fix_timing_cps", False) and preserve_timestamps:
+            warnings.append("Timing and CPS adjustment was skipped because preserve_timestamps is enabled.")
         if not dialogue_event_indices:
             return {
                 "content": raw_text,
                 "content_b64": base64.b64encode(raw_bytes).decode("ascii"),
                 "format": fmt,
+                **output_meta,
                 "stats": {
                     "total_cues": 0,
                     "modified_cues": 0,
@@ -1003,7 +1063,7 @@ class AiRepairPlugin(PostProcessorPlugin):
                 max_line_chars=max_line_chars,
                 max_lines_per_cue=max_lines_per_cue,
                 preserve_formatting_tags=preserve_tags,
-                allow_hallucination_drop=allow_drop,
+                allow_hallucination_drop=can_drop,
                 repeat_loop_indices=sorted(repeat_flagged),
                 custom_instructions=custom_instructions,
             )
@@ -1029,7 +1089,15 @@ class AiRepairPlugin(PostProcessorPlugin):
             else:
                 call_params["lines"] = shielded_lines
 
-            call_timeout = float(req.get("timeout") or DEFAULT_TIMEOUT_SECONDS)
+            raw_timeout = req.get("timeout")
+            if raw_timeout is None:
+                call_timeout = DEFAULT_TIMEOUT_SECONDS
+            else:
+                if isinstance(raw_timeout, bool) or not isinstance(raw_timeout, (int, float)):
+                    raise PluginError(DECLINED, "timeout must be a positive finite number.", reason="invalid_input")
+                call_timeout = float(raw_timeout)
+                if not math.isfinite(call_timeout) or call_timeout <= 0.0:
+                    raise PluginError(DECLINED, "timeout must be a positive finite number.", reason="invalid_input")
             try:
                 reply = await ctx.host_call(
                     "host.ai_transform.v1",
@@ -1080,10 +1148,10 @@ class AiRepairPlugin(PostProcessorPlugin):
 
             sentinel_reason = DROP_SENTINELS.get(stripped)
             if sentinel_reason is not None:
-                if not allow_drop:
+                if not can_drop:
                     raise PluginError(
                         DECLINED,
-                        f"Cue {pos + 1}: model emitted drop sentinel while allow_hallucination_drop is disabled.",
+                        f"Cue {pos + 1}: model emitted drop sentinel while hallucination dropping is disabled.",
                         reason="validation_failed",
                     )
                 repaired_texts.append(None)
@@ -1194,7 +1262,7 @@ class AiRepairPlugin(PostProcessorPlugin):
         surviving_positions = [i for i in range(total_cues) if repaired_texts[i] is not None]
         new_starts = list(orig_starts)
         new_ends = list(orig_ends)
-        if passes["fix_timing_cps"] and surviving_positions:
+        if can_retime and surviving_positions:
             timing_input = [
                 (orig_starts[i], orig_ends[i], repaired_texts[i] or "")
                 for i in surviving_positions
@@ -1289,6 +1357,7 @@ class AiRepairPlugin(PostProcessorPlugin):
             "content": out_text,
             "content_b64": base64.b64encode(out_bytes).decode("ascii"),
             "format": fmt,
+            **output_meta,
             "stats": {
                 "total_cues": total_cues,
                 "modified_cues": modified_cues,
@@ -1334,7 +1403,7 @@ class AiRepairPlugin(PostProcessorPlugin):
         if _as_bool(cfg.get("auto_run_skip_manual"), False) and payload.get("is_manual"):
             return {"handled": False, "reason": "manual_download"}
         if _as_bool(cfg.get("auto_run_skip_upgrade"), False) and (
-            payload.get("is_upgrade") or ev_type == "subtitle_upgraded"
+            payload.get("is_upgrade") or "subtitle_upgraded" in ev_list
         ):
             return {"handled": False, "reason": "upgrade"}
 
@@ -1414,6 +1483,9 @@ class AiRepairPlugin(PostProcessorPlugin):
             "create_backup": _as_bool(cfg.get("create_backup"), True),
             "history_note": str(result["summary"])[:256],
         }
+        if str(cfg.get("default_output_mode") or "overwrite_with_backup").strip() == "keep_original_and_save_copy":
+            write_payload["output_mode"] = "keep_original_and_save_copy"
+            write_payload["output_suffix"] = "repaired"
         await ctx.host_call("host.subtitles.v1", write_payload, timeout=60.0, cancellable=True)
         return {
             "handled": True,

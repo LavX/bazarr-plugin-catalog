@@ -60,10 +60,10 @@
       },
       {
         "hashes": [
-          "sha256:8926327225756b6852bd915c121fc5c5dbf9bc7668049c4f2234ac2feb4fde8a"
+          "sha256:03d8ad741ab4021ff17e89ce4812cc6126cdfa39e33b99a2dc50e52b75566185"
         ],
         "name": "lavx-ai-subtitle-translator",
-        "version": "2.4.0"
+        "version": "2.5.0"
       },
       {
         "hashes": [
@@ -164,6 +164,9 @@
     "macos-arm64",
     "macos-x86_64",
     "windows-x86_64"
+  ],
+  "provides": [
+    "ai_translator.backend.v1"
   ],
   "python_tags": [
     "cp313",
@@ -1387,5 +1390,5 @@
     "repo": "LavX/bazarr-plugin-catalog",
     "type": "github"
   },
-  "version": "2.4.0"
+  "version": "2.5.0"
 }

@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en" data-color-scheme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Subtitle Workflows</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="graph.js" defer></script>
+  <script src="inspector.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div id="app" class="studio">
+    <header class="topbar" role="banner">
+      <div class="topbar-left">
+        <button id="btn-toggle-palette" type="button" class="icon-btn" title="Toggle block palette" aria-label="Toggle block palette" aria-expanded="true"></button>
+        <div class="workflow-picker-wrap">
+          <button id="btn-workflow-picker" type="button" class="workflow-picker-btn" aria-haspopup="listbox" aria-expanded="false">
+            <span id="picker-label" class="picker-label">Loading workflows...</span>
+            <span id="picker-count" class="picker-count">0</span>
+            <span id="picker-chevron" class="picker-chevron" aria-hidden="true"></span>
+          </button>
+          <div id="workflow-menu" class="popover-menu hidden" role="dialog" aria-label="Switch workflow">
+            <div class="popover-menu-header">
+              <span class="popover-title">Workflows</span>
+              <div class="popover-actions">
+                <button id="btn-menu-preset" type="button" class="btn-link">From preset</button>
+                <button id="btn-menu-new" type="button" class="btn-subtle btn-xs">New</button>
+              </div>
+            </div>
+            <div id="workflow-menu-list" class="workflow-menu-list" role="listbox"></div>
+          </div>
+        </div>
+        <span class="topbar-sep" aria-hidden="true"></span>
+        <input id="input-wf-name" type="text" class="wf-name-input" maxlength="128" placeholder="Workflow name" aria-label="Active workflow name">
+        <label class="switch-inline" title="Enable or disable this workflow">
+          <input id="toggle-wf-enabled" type="checkbox" class="switch-input">
+          <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+          <span class="switch-text">Enabled</span>
+        </label>
+      </div>
+      <div class="topbar-right">
+        <span id="save-status" class="save-status" aria-live="polite">Saved</span>
+        <button id="btn-presets" type="button" class="btn btn-subtle">Presets</button>
+        <button id="btn-secret" type="button" class="btn btn-subtle">Webhook secret</button>
+        <button id="btn-json" type="button" class="btn btn-subtle">JSON</button>
+        <button id="btn-plan" type="button" class="btn btn-subtle">Validate</button>
+        <button id="btn-save" type="button" class="btn btn-primary">Save</button>
+        <button id="btn-toggle-inspector" type="button" class="icon-btn" title="Toggle inspector" aria-label="Toggle inspector" aria-expanded="true"></button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <aside id="palette-pane" class="palette-pane" aria-label="Block palette">
+        <div class="pane-header">
+          <h2 class="pane-title">Add blocks</h2>
+          <p class="pane-hint">Drag onto canvas or click to append.</p>
+          <input id="palette-search" type="search" class="input input-sm" placeholder="Filter blocks" aria-label="Filter blocks">
+        </div>
+        <div id="palette-list" class="palette-list"></div>
+      </aside>
+
+      <main id="canvas-stage" class="canvas-stage" tabindex="0" aria-label="Workflow canvas">
+        <div id="canvas-viewport" class="canvas-viewport">
+          <svg id="edges-layer" class="edges-layer" aria-hidden="true">
+            <defs>
+              <marker id="arrow-primary" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" class="marker-primary"></path>
+              </marker>
+              <marker id="arrow-selected" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" class="marker-selected"></path>
+              </marker>
+              <marker id="arrow-fallback" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" class="marker-fallback"></path>
+              </marker>
+              <marker id="arrow-trigger" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+                <path d="M 1 2 L 8 5 L 1 8 z" class="marker-trigger"></path>
+              </marker>
+            </defs>
+            <g id="edges-group"></g>
+            <path id="draft-edge" class="edge-draft hidden" d=""></path>
+          </svg>
+          <div id="edge-controls-layer" class="edge-controls-layer"></div>
+          <div id="nodes-layer" class="nodes-layer"></div>
+        </div>
+
+        <div id="empty-state" class="empty-state hidden">
+          <h1 class="empty-title">No workflows yet</h1>
+          <p class="empty-copy">Build a subtitle pipeline by dragging triggers and steps onto the canvas, or start from a template.</p>
+          <div class="empty-actions">
+            <button id="btn-empty-preset" type="button" class="btn btn-primary">Create from preset</button>
+            <button id="btn-empty-blank" type="button" class="btn btn-subtle">Start blank</button>
+          </div>
+        </div>
+
+        <div id="trust-notice" class="trust-notice hidden" role="status">
+          Local preview: you can edit, validate, and save workflows here. Running steps and webhooks requires a trusted official-catalog install.
+        </div>
+
+        <div class="canvas-controls" role="toolbar" aria-label="Canvas controls">
+          <button id="btn-undo" type="button" class="ctrl-btn" title="Undo (Ctrl+Z)" aria-label="Undo"></button>
+          <button id="btn-redo" type="button" class="ctrl-btn" title="Redo (Ctrl+Y)" aria-label="Redo"></button>
+          <span class="ctrl-sep" aria-hidden="true"></span>
+          <button id="btn-zoom-out" type="button" class="ctrl-btn" title="Zoom out" aria-label="Zoom out"></button>
+          <button id="btn-zoom-reset" type="button" class="ctrl-text-btn" title="Reset zoom">100%</button>
+          <button id="btn-zoom-in" type="button" class="ctrl-btn" title="Zoom in" aria-label="Zoom in"></button>
+          <button id="btn-fit" type="button" class="ctrl-btn" title="Fit view (F)" aria-label="Fit view"></button>
+          <span class="ctrl-sep" aria-hidden="true"></span>
+          <button id="btn-layout" type="button" class="ctrl-text-btn" title="Arrange nodes automatically">Auto layout</button>
+          <button id="btn-snap" type="button" class="ctrl-text-btn active" title="Snap nodes to grid" aria-pressed="true">Snap</button>
+        </div>
+
+        <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+        <div id="quick-add-menu" class="popover-menu quick-add-menu hidden" role="menu" aria-label="Add next step"></div>
+      </main>
+
+      <aside id="inspector-pane" class="inspector-pane" aria-label="Selection inspector">
+        <div id="inspector-header" class="pane-header inspector-header">
+          <div class="inspector-title-row">
+            <span id="inspector-icon" class="inspector-icon" aria-hidden="true"></span>
+            <div class="inspector-titles">
+              <h2 id="inspector-title" class="pane-title">Workflow settings</h2>
+              <p id="inspector-subtitle" class="pane-hint">Select a block to configure it.</p>
+            </div>
+          </div>
+        </div>
+        <div id="inspector-body" class="inspector-body"></div>
+      </aside>
+    </div>
+
+    <div id="modal-backdrop" class="modal-backdrop hidden" role="presentation">
+      <div id="modal-dialog" class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+        <div class="modal-header">
+          <h2 id="modal-title" class="modal-title">Dialog</h2>
+          <button id="btn-modal-close" type="button" class="icon-btn" aria-label="Close dialog"></button>
+        </div>
+        <div id="modal-body" class="modal-body"></div>
+        <div id="modal-footer" class="modal-footer"></div>
+      </div>
+    </div>
+
+    <div id="drag-ghost" class="drag-ghost hidden" aria-hidden="true"></div>
+  </div>
+</body>
+</html>

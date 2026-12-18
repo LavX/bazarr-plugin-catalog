@@ -216,10 +216,18 @@ class WorkflowPlugin(BaseWorkflowPlugin):
         enabled = [wf for wf in workflows if wf.get("enabled", True)]
         warnings: list[str] = []
         catalog: Mapping[str, Any] | None = None
+        catalog_checked = False
         if ctx is not None:
-            reply = await ctx.host_call("host.plugins.v1", {"op": "catalog"}, timeout=30.0)
-            if isinstance(reply, Mapping):
-                catalog = reply
+            try:
+                reply = await ctx.host_call("host.plugins.v1", {"op": "catalog"}, timeout=30.0)
+            except PluginError:
+                warnings.append(
+                    "Live plugin availability was not checked (requires a trusted official-catalog install)."
+                )
+            else:
+                if isinstance(reply, Mapping):
+                    catalog = reply
+                    catalog_checked = True
         if catalog is not None:
             for wf in enabled:
                 for step in wf.get("steps") or ():
@@ -234,6 +242,7 @@ class WorkflowPlugin(BaseWorkflowPlugin):
             "message": msg,
             "workflows": len(workflows),
             "enabled": len(enabled),
+            "catalog_checked": catalog_checked,
             "warnings": warnings,
         }
 
@@ -1016,10 +1025,19 @@ class WorkflowPlugin(BaseWorkflowPlugin):
             if errors:
                 return {"ok": False, "valid": False, "errors": errors, "message": "; ".join(errors)}
             catalog: Mapping[str, Any] = {}
+            catalog_checked = False
+            warnings: list[str] = []
             if ctx is not None:
-                reply = await ctx.host_call("host.plugins.v1", {"op": "catalog"}, timeout=30.0)
-                if isinstance(reply, Mapping):
-                    catalog = reply
+                try:
+                    reply = await ctx.host_call("host.plugins.v1", {"op": "catalog"}, timeout=30.0)
+                except PluginError:
+                    warnings.append(
+                        "Live plugin availability was not checked (requires a trusted official-catalog install)."
+                    )
+                else:
+                    if isinstance(reply, Mapping):
+                        catalog = reply
+                        catalog_checked = True
             plans: list[dict[str, Any]] = []
             for wf in workflows:
                 if not wf.get("enabled", True):
@@ -1029,7 +1047,7 @@ class WorkflowPlugin(BaseWorkflowPlugin):
                 plan_steps = []
                 for sid in primary_ids:
                     step = by_id[sid]
-                    ok, detail = resolve_step_availability(step, catalog) if catalog else (True, "not checked")
+                    ok, detail = resolve_step_availability(step, catalog) if catalog_checked else (True, "not checked")
                     plan_steps.append({
                         "id": sid,
                         "kind": step["kind"],
@@ -1051,6 +1069,8 @@ class WorkflowPlugin(BaseWorkflowPlugin):
             return {
                 "ok": True,
                 "message": f"Compiled {len(plans)} enabled workflow plan(s).",
+                "catalog_checked": catalog_checked,
+                "warnings": warnings,
                 "plans": plans,
             }
 

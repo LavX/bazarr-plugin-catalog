@@ -1327,6 +1327,60 @@ class WorkflowPluginTests(unittest.TestCase):
             )
         self.assertEqual(nf_exc.exception.code, NOT_FOUND)
 
+    def test_layout_validation_and_untrusted_plan_fallback(self):
+        import asyncio
+        import threading
+        from bazarr_plugin_sdk import PluginContext
+        from bazarr_plugin_sdk.errors import PluginError
+
+        plugin = self.wf_mod.WorkflowPlugin()
+        base_wf = {
+            "id": "wf_layout",
+            "name": "Layout Test",
+            "steps": [{"id": "s1", "kind": "builtin_tool", "target": {"tool": "mods"}, "params": {"mods": ["common"]}}],
+            "layout": {
+                "nodes": {"entry": {"x": 60, "y": 120}, "s1": {"x": 364.25, "y": 120}},
+                "viewport": {"x": -10, "y": 20, "zoom": 0.9},
+            },
+        }
+        wfs, errs = self.wf_mod.parse_workflows({"workflows_json": json.dumps([base_wf])})
+        self.assertEqual(errs, [])
+        self.assertEqual(wfs[0]["layout"]["nodes"]["s1"], {"x": 364.2, "y": 120.0})
+        self.assertEqual(wfs[0]["layout"]["viewport"]["zoom"], 0.9)
+
+        bad_wf = dict(base_wf, layout={"nodes": {"BAD KEY": {"x": 1, "y": 2}}, "viewport": {"x": 0, "y": 0, "zoom": 9}})
+        _, bad_errs = self.wf_mod.parse_workflows({"workflows_json": json.dumps([bad_wf])})
+        self.assertGreaterEqual(len(bad_errs), 2)
+
+        def _deny(_name, _payload):
+            raise PluginError("internal", "no host call with that name")
+
+        class _Op:
+            op = "test"
+            deadline_ms = None
+
+            def __init__(self, handler):
+                self._h = handler
+                self.cancelled = threading.Event()
+
+            def call(self, name, params, **_kw):
+                return self._h(name, params)
+
+            def progress(self, *_a, **_kw):
+                pass
+
+        ctx = PluginContext(_Op(_deny), kind_api="bazarr.workflow.v1", heartbeat_interval=15)
+        cfg = {"workflows_json": json.dumps([base_wf])}
+        test_res = asyncio.run(plugin.test(cfg, ctx))
+        self.assertTrue(test_res["ok"])
+        self.assertFalse(test_res["catalog_checked"])
+        self.assertTrue(test_res["warnings"])
+
+        plan_res = asyncio.run(plugin.run_action("dry_run_plan", cfg, ctx))
+        self.assertTrue(plan_res["ok"])
+        self.assertFalse(plan_res["catalog_checked"])
+        self.assertEqual(plan_res["plans"][0]["primary_order"], ["s1"])
+
 
 if __name__ == "__main__":
     unittest.main()

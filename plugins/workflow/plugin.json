@@ -1,5 +1,5 @@
 {
-  "bundle_sha256": "dbd72e7900fc3c2443ea6ee2f44f921e00bf8e71c9e1ecf847366d435f9bb92a",
+  "bundle_sha256": "25a4901ec6901b480cd15e79f9a765404e8ca49ba4994979f89833ebe61e3cf8",
   "dependencies": {
     "requirements": []
   },
@@ -8,11 +8,16 @@
   "entry_class": "WorkflowPlugin",
   "entry_module": "workflow",
   "files": {
-    "workflow.py": "e01a334199f247d3b10314b1be785dff5d6210488ef16101c59c782135296f91",
+    "ui/app.js": "f74fca7ecfda3fa95c3f049b3429c14d19ccbeb7aeac389ea2c1e97be285b9e1",
+    "ui/graph.js": "ab9ea38fffb77752e8127440b879539d99b2fb30edf70be05404413393bfe6c2",
+    "ui/index.html": "f8d5b51860b7ce061f56ca97884150a5c2f4a808a77e1e5a8b74f37f844b0304",
+    "ui/inspector.js": "ffc838750c4b89e1df02c7361e32fa781e3d280d54e633a8d38c828cfd9c3ac9",
+    "ui/styles.css": "ec6399a0e58d867ef3bdaa1e21812e2cb79e45a4eb94b199cc77e1ea100266e5",
+    "workflow.py": "b1867c1d22592666eaf96420d6273de64495c3a8d5d5dede6e4876200ae591bd",
     "workflow_lib/__init__.py": "d0172475a3ad71a2b026be26b8b71427c50b3aee37a29c9630d88bf2afdc6d0c",
     "workflow_lib/executor.py": "7e0f45c188d5f58dc6fbb5a75c09bf13797cbfc0d52af01f1e886d08c95c3ba9",
     "workflow_lib/presets.py": "04568fb625625b9b533cdad8e610e191a3a88f54b3755da323d2df2b89bc92ad",
-    "workflow_lib/schema.py": "c592d062ca92fd753bf9bf511183157f001dc4e5a2c4e1d26a020f004066b7c9",
+    "workflow_lib/schema.py": "74c6cbf0c7eabe85e83e9b6f62bc9fdc485f322d33c084af6f66b7536472ff70",
     "workflow_lib/state.py": "9ff1bcc5072a75511809ba919c5ed89a42b2c10e18f328d9c94d6593843d066f"
   },
   "id": "workflow",
@@ -204,6 +209,14 @@
     "ref": "main",
     "repo": "LavX/bazarr-plugin-catalog",
     "type": "github"
+  },
+  "ui": {
+    "entry": "ui/index.html",
+    "settings_panel": {
+      "entry": "ui/index.html",
+      "full_bleed": true,
+      "label": "Subtitle Workflows"
+    }
   },
   "version": "0.1.0"
 }

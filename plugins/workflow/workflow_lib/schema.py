@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import collections
 import json
+import math
 import re
 from typing import Any, Mapping, Sequence
 
@@ -29,6 +30,7 @@ SLUG_RE = re.compile(r"\A[a-z][a-z0-9_-]{1,63}\Z")
 KEY_RE = re.compile(r"\A[a-z][a-z0-9_]{0,63}\Z")
 CAPABILITY_RE = re.compile(r"\A[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*\.v[1-9][0-9]*\Z")
 IDEM_KEY_RE = re.compile(r"\A[^\x00-\x1f\x7f]{1,128}\Z")
+LAYOUT_NODE_ID_RE = re.compile(r"\A[a-z][a-z0-9_:-]{0,63}\Z")
 
 ALLOWED_MEDIA_TYPES = tuple(sorted(ALLOWED_MEDIA_SET))
 ALLOWED_MODES = frozenset({"manual", "provider"})
@@ -620,6 +622,69 @@ def _validate_triggers(
     return out
 
 
+def _validate_layout(raw: Any, label: str, errors: list[str]) -> dict[str, Any] | None:
+    """Validate optional visual canvas layout metadata (node coordinates and viewport)."""
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        errors.append(f"{label} must be an object.")
+        return None
+    out: dict[str, Any] = {}
+    raw_nodes = raw.get("nodes")
+    if raw_nodes is not None:
+        if not isinstance(raw_nodes, Mapping):
+            errors.append(f"{label}.nodes must be an object.")
+        elif len(raw_nodes) > 48:
+            errors.append(f"{label}.nodes may contain at most 48 entries.")
+        else:
+            nodes: dict[str, dict[str, float]] = {}
+            for key, pos in raw_nodes.items():
+                if not isinstance(key, str) or not LAYOUT_NODE_ID_RE.match(key):
+                    errors.append(f"{label}.nodes contains invalid node key '{key}'.")
+                    continue
+                if not isinstance(pos, Mapping):
+                    errors.append(f"{label}.nodes.{key} must be an object with x and y.")
+                    continue
+                x = pos.get("x")
+                y = pos.get("y")
+                if (
+                    isinstance(x, bool)
+                    or isinstance(y, bool)
+                    or not isinstance(x, (int, float))
+                    or not isinstance(y, (int, float))
+                    or not math.isfinite(float(x))
+                    or not math.isfinite(float(y))
+                    or not (-20000.0 <= float(x) <= 20000.0)
+                    or not (-20000.0 <= float(y) <= 20000.0)
+                ):
+                    errors.append(f"{label}.nodes.{key} coordinates must be finite numbers between -20000 and 20000.")
+                    continue
+                nodes[key] = {"x": round(float(x), 1), "y": round(float(y), 1)}
+            if nodes:
+                out["nodes"] = nodes
+    raw_vp = raw.get("viewport")
+    if raw_vp is not None:
+        if not isinstance(raw_vp, Mapping):
+            errors.append(f"{label}.viewport must be an object.")
+        else:
+            vx, vy, vz = raw_vp.get("x"), raw_vp.get("y"), raw_vp.get("zoom")
+            if (
+                any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in (vx, vy, vz))
+                or not all(math.isfinite(float(v)) for v in (vx, vy, vz))
+                or not (-50000.0 <= float(vx) <= 50000.0)
+                or not (-50000.0 <= float(vy) <= 50000.0)
+                or not (0.2 <= float(vz) <= 2.5)
+            ):
+                errors.append(f"{label}.viewport must have finite x, y, and zoom (0.2 to 2.5).")
+            else:
+                out["viewport"] = {
+                    "x": round(float(vx), 1),
+                    "y": round(float(vy), 1),
+                    "zoom": round(float(vz), 3),
+                }
+    return out or None
+
+
 def validate_workflows_list(raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
     """Validate and normalize a decoded list of workflow objects."""
     errors: list[str] = []
@@ -686,6 +751,7 @@ def validate_workflows_list(raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
             errors,
         )
         steps = _validate_steps(item.get("steps"), f"{where}.steps", errors)
+        layout = _validate_layout(item.get("layout"), f"{where}.layout", errors)
 
         wf_obj: dict[str, Any] = {
             "id": wf_id,
@@ -701,6 +767,8 @@ def validate_workflows_list(raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
         }
         if task is not None:
             wf_obj["task"] = task
+        if layout is not None:
+            wf_obj["layout"] = layout
         workflows.append(wf_obj)
 
     emitted_webhooks = sum(

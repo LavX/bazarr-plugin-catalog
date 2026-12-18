@@ -73,7 +73,7 @@ BUNDLED_ARCHIVE_PACKAGES = frozenset({"py7zz", "py7zr", "rarfile"})
 SCHEMA_2_ONLY_FIELDS = frozenset({
     "id", "kind", "kind_api", "min_host_version", "platforms", "runtime", "settings",
     "settings_version", "requires", "provides", "extends", "permissions", "endpoints", "login",
-    "settings_page", "service_spec",
+    "settings_page", "service_spec", "ui",
 })
 
 
@@ -1436,6 +1436,66 @@ def validate_settings_page(where, manifest):
                 raise CatalogError(f"{where} settings_page field {key} must be a secret exactly when settings stores it as one")
 
 
+PLUGIN_UI_KEYS = frozenset({"entry", "media_panel", "settings_panel"})
+PLUGIN_UI_MEDIA_PANEL_KEYS = frozenset({"label", "icon", "media_types"})
+PLUGIN_UI_SETTINGS_PANEL_KEYS = frozenset({"entry", "label", "full_bleed"})
+PLUGIN_UI_MEDIA_TYPES = frozenset({"movie", "series", "episode", "source", "source_group", "sports"})
+_PLUGIN_UI_ICON_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+
+
+def _validate_ui_html_entry(where, value, field):
+    if not isinstance(value, str) or not value.strip():
+        raise CatalogError(f"{where} {field} must be a non-empty relative path under ui/")
+    safe_entry = safe_rel_path(value, allow_python=False)
+    if not safe_entry.startswith("ui/") or not safe_entry.endswith(".html"):
+        raise CatalogError(f"{where} {field} must be a relative path under ui/ ending in .html")
+    return safe_entry
+
+
+def validate_plugin_ui(where, manifest):
+    """Validate optional schema-2 plugin 'ui' block (sandboxed static assets under ui/)."""
+    ui = manifest.get("ui")
+    if ui is None:
+        return
+    if not isinstance(ui, dict):
+        raise CatalogError(f"{where} ui must be an object")
+    unknown = sorted(str(k) for k in ui if k not in PLUGIN_UI_KEYS)
+    if unknown:
+        raise CatalogError(f"{where} ui names an unknown key: {', '.join(unknown)}")
+    _validate_ui_html_entry(where, ui.get("entry"), "ui.entry")
+    panel = ui.get("media_panel")
+    if panel is not None:
+        if not isinstance(panel, dict):
+            raise CatalogError(f"{where} ui.media_panel must be an object")
+        unknown_p = sorted(str(k) for k in panel if k not in PLUGIN_UI_MEDIA_PANEL_KEYS)
+        if unknown_p:
+            raise CatalogError(f"{where} ui.media_panel names an unknown key: {', '.join(unknown_p)}")
+        _page_text(where, panel.get("label"), "ui.media_panel.label", limit=SETTINGS_PAGE_TITLE_MAX)
+        if "icon" in panel:
+            icon = panel["icon"]
+            if not isinstance(icon, str) or not _PLUGIN_UI_ICON_RE.match(icon):
+                raise CatalogError(f"{where} ui.media_panel.icon must be a lowercase icon identifier")
+        media_types = _plugin_string_list(where, panel.get("media_types"), "ui.media_panel.media_types")
+        if not media_types:
+            raise CatalogError(f"{where} ui.media_panel.media_types must not be empty")
+        bad_types = sorted(set(media_types) - PLUGIN_UI_MEDIA_TYPES)
+        if bad_types:
+            raise CatalogError(f"{where} ui.media_panel.media_types names unsupported types: {', '.join(bad_types)}")
+    settings_panel = ui.get("settings_panel")
+    if settings_panel is not None:
+        if not isinstance(settings_panel, dict):
+            raise CatalogError(f"{where} ui.settings_panel must be an object")
+        unknown_sp = sorted(str(k) for k in settings_panel if k not in PLUGIN_UI_SETTINGS_PANEL_KEYS)
+        if unknown_sp:
+            raise CatalogError(f"{where} ui.settings_panel names an unknown key: {', '.join(unknown_sp)}")
+        if "entry" in settings_panel:
+            _validate_ui_html_entry(where, settings_panel.get("entry"), "ui.settings_panel.entry")
+        if "label" in settings_panel:
+            _page_text(where, settings_panel.get("label"), "ui.settings_panel.label", limit=SETTINGS_PAGE_TITLE_MAX)
+        if "full_bleed" in settings_panel and not isinstance(settings_panel["full_bleed"], bool):
+            raise CatalogError(f"{where} ui.settings_panel.full_bleed must be true or false")
+
+
 def validate_plugin_envelope(where, manifest):
     """Check a plugin manifest's envelope the way the 2.8 host's manifest parser does."""
     if manifest.get("schema_version") != PLUGIN_SCHEMA_VERSION:
@@ -1531,6 +1591,7 @@ def validate_plugin_envelope(where, manifest):
             raise CatalogError(f"{where} python_tags entry {tag!r} must be a tag such as cp315 or py3")
     validate_service_spec(where, manifest)
     validate_settings_page(where, manifest)
+    validate_plugin_ui(where, manifest)
 
 
 def discover_plugin_dirs(root):
@@ -1619,6 +1680,17 @@ def validate_plugin(root, plugin_dir, seen_ids):
         entry_file = safe_rel_path(f"{manifest['entry_module']}.py")
         if entry_file not in declared_files:
             raise CatalogError(f"{manifest_path} entry_module must resolve to a declared file: {entry_file}")
+    ui_block = manifest.get("ui")
+    if isinstance(ui_block, dict):
+        if isinstance(ui_block.get("entry"), str):
+            ui_entry = safe_rel_path(ui_block["entry"], allow_python=False)
+            if ui_entry not in declared_files:
+                raise CatalogError(f"{manifest_path} ui.entry must resolve to a declared file: {ui_entry}")
+        sp_block = ui_block.get("settings_panel")
+        if isinstance(sp_block, dict) and isinstance(sp_block.get("entry"), str):
+            sp_entry = safe_rel_path(sp_block["entry"], allow_python=False)
+            if sp_entry not in declared_files:
+                raise CatalogError(f"{manifest_path} ui.settings_panel.entry must resolve to a declared file: {sp_entry}")
     if manifest.get("bundle_sha256") != bundle_sha256(manifest, plugin_dir):
         raise CatalogError(f"{manifest_path} bundle_sha256 is stale")
 

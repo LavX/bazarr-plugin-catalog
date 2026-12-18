@@ -1,5 +1,5 @@
 {
-  "bundle_sha256": "2f31098cde31d0d1ebd5314c4a306f07fd9038bc1921a626ec9f4fa036c4b636",
+  "bundle_sha256": "fbba3070e43f8d2c8fe610a0c82581d619081da71bcda5c58575d93016b7a485",
   "dependencies": {
     "requirements": []
   },
@@ -8,7 +8,7 @@
   "entry_class": "WorkflowPlugin",
   "entry_module": "workflow",
   "files": {
-    "ui/app.js": "2eed4f3834206fbb2fbfc598929fc300002871b02f2f63dc70a6b52727ecb6ac",
+    "ui/app.js": "b28fac5c07d7e1a248770eeee30bd9e709c9e7681d11c7ecd37ed05c3d5f6c08",
     "ui/graph.js": "ab9ea38fffb77752e8127440b879539d99b2fb30edf70be05404413393bfe6c2",
     "ui/index.html": "15b46f903cd281aebc54bef2d393a881210303511579e55d07f0f92c8c917115",
     "ui/inspector.js": "ffc838750c4b89e1df02c7361e32fa781e3d280d54e633a8d38c828cfd9c3ac9",

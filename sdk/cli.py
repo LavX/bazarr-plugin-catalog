@@ -97,6 +97,8 @@ _PLUGIN_ID_RE = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
 _PLUGIN_KIND_RE = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
 _PLUGIN_KIND_API_RE = re.compile(r"^bazarr\.(?P<kind>[a-z][a-z0-9_]*)\.v[1-9][0-9]*$")
 _CAPABILITY_RE = re.compile(r"^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*\.v[1-9][0-9]*$")
+_OPTION_SLOT_RE = re.compile(r"\A[a-z][a-z0-9_-]{0,63}\Z")
+_RESERVED_OPTION_SLOTS = frozenset({"constructor", "__proto__", "prototype"})
 _SETTING_KEY_RE = re.compile(r"\A[a-z][a-z0-9_]{0,63}\Z")
 _ENDPOINT_RE = re.compile(
     r"^(?P<scheme>https|http)://"
@@ -1584,6 +1586,22 @@ def validate_plugin_envelope(where, manifest):
     if any(item.startswith("host.") for item in provides):
         raise CatalogError(f"{where} a plugin cannot provide a host capability")
     _plugin_capabilities(where, manifest.get("requires"), "requires")
+
+    requires_option_slot = manifest.get("requires_option_slot")
+    if requires_option_slot is not None:
+        slot = _plugin_text(where, requires_option_slot, "requires_option_slot").strip()
+        if slot != requires_option_slot:
+            raise CatalogError(f"{where} requires_option_slot must not have leading or trailing whitespace")
+        if slot in _RESERVED_OPTION_SLOTS:
+            raise CatalogError(f"{where} requires_option_slot cannot use reserved name {slot!r}")
+        if not _OPTION_SLOT_RE.match(slot):
+            raise CatalogError(f"{where} requires_option_slot must match ^[a-z][a-z0-9_-]{{0,63}}$")
+
+    requires_provides = manifest.get("requires_provides")
+    if requires_provides is not None:
+        for item in _plugin_string_list(where, requires_provides, "requires_provides"):
+            if not item.strip():
+                raise CatalogError(f"{where} requires_provides entries must be non-empty strings")
 
     extends = manifest.get("extends")
     if extends is not None:

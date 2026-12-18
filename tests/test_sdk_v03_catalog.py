@@ -164,6 +164,30 @@ class SchemaV03ManifestTests(unittest.TestCase):
         with self.assertRaisesRegex(cli.CatalogError, "cannot provide a host capability"):
             cli.validate_plugin_envelope(WHERE, bad)
 
+    def test_optional_requires_option_slot_and_requires_provides(self):
+        manifest = _base_manifest(kind="subtitle_provider", plugin_id="slot_consumer")
+        manifest["requires_option_slot"] = "fallback_workflow"
+        manifest["requires_provides"] = ["workflow.v1"]
+        cli.validate_plugin_envelope(WHERE, manifest)
+
+        self.assertNotIn("requires_option_slot", cli.SCHEMA_2_ONLY_FIELDS)
+        self.assertNotIn("requires_provides", cli.SCHEMA_2_ONLY_FIELDS)
+
+        for reserved in ("constructor", "__proto__", "prototype"):
+            with self.subTest(reserved=reserved):
+                with self.assertRaisesRegex(cli.CatalogError, "reserved name"):
+                    cli.validate_plugin_envelope(WHERE, dict(manifest, requires_option_slot=reserved))
+
+        for bad_slot in ("", "   ", 123, " fallback_workflow ", "BadSlot", "1abc"):
+            with self.subTest(bad_slot=bad_slot):
+                with self.assertRaises(cli.CatalogError):
+                    cli.validate_plugin_envelope(WHERE, dict(manifest, requires_option_slot=bad_slot))
+
+        for bad_provides in ("workflow.v1", [123], [""], ["   "], ["workflow.v1", "workflow.v1"]):
+            with self.subTest(bad_provides=bad_provides):
+                with self.assertRaises(cli.CatalogError):
+                    cli.validate_plugin_envelope(WHERE, dict(manifest, requires_provides=bad_provides))
+
     def test_ui_media_panel_types_match_mounted_canonical_set(self):
         self.assertEqual(cli.PLUGIN_UI_MEDIA_TYPES, frozenset({"movie", "series", "source", "sports"}))
         manifest = _base_manifest()

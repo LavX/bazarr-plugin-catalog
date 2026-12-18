@@ -23,6 +23,8 @@
     redoStack: [],
     rpcSeq: 0,
     pendingRpc: Object.create(null),
+    hostPort: null,
+    readySent: false,
     toastTimer: null,
     quickAddFor: null,
     spaceDown: false,
@@ -53,6 +55,10 @@
   }
 
   function postToHost(msg) {
+    if (state.hostPort) {
+      state.hostPort.postMessage(msg);
+      return;
+    }
     window.parent.postMessage(msg, "*");
   }
 
@@ -1863,9 +1869,7 @@
       if (ev.code === "Space") state.spaceDown = false;
     });
 
-    window.addEventListener("message", (event) => {
-      if (event.source !== window.parent) return;
-      const msg = event.data;
+    function handleHostMessage(msg) {
       if (!msg || typeof msg !== "object") return;
       if (msg.type === "bazarr:plugin-init") {
         hydrate(msg);
@@ -1878,6 +1882,20 @@
         if (msg.ok) pending.resolve(msg.data);
         else pending.reject(new Error(msg.error || "Request failed."));
       }
+    }
+
+    window.addEventListener("message", (event) => {
+      if (state.hostPort) return;
+      if (event.source !== window.parent) return;
+      const msg = event.data;
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "bazarr:plugin-init" && event.ports && event.ports[0]) {
+        const port = event.ports[0];
+        state.hostPort = port;
+        port.onmessage = (portEvent) => handleHostMessage(portEvent.data);
+        if (typeof port.start === "function") port.start();
+      }
+      handleHostMessage(msg);
     });
   }
 
@@ -1911,7 +1929,10 @@
 
     bindEvents();
     renderPalette("");
-    postToHost({ type: "bazarr:plugin-ui-ready" });
+    if (!state.readySent) {
+      state.readySent = true;
+      window.parent.postMessage({ type: "bazarr:plugin-ui-ready" }, "*");
+    }
   }
 
   init();

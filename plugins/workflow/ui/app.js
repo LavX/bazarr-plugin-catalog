@@ -930,20 +930,45 @@
     updateViewportTransform();
   }
 
-  function renderTopbar() {
+  function setSwitchChecked(input, checked, instant) {
+    const next = Boolean(checked);
+    const wrapper = input.closest(".switch-inline, .switch-row");
+    if (!instant) {
+      if (wrapper) wrapper.classList.remove("no-transition");
+      input.checked = next;
+      return;
+    }
+    if (wrapper) wrapper.classList.add("no-transition");
+    input.checked = next;
+    // Commit computed styles while transitions are suppressed so removing the
+    // class cannot animate from a stale or initial unchecked paint state.
+    const track = input.nextElementSibling;
+    if (track) {
+      void window.getComputedStyle(track).backgroundColor;
+      const thumb = track.firstElementChild;
+      if (thumb) {
+        void window.getComputedStyle(thumb).transform;
+        void window.getComputedStyle(thumb).backgroundColor;
+      }
+    }
+    if (wrapper) wrapper.classList.remove("no-transition");
+  }
+
+  function renderTopbar(opts) {
+    const instant = Boolean(opts && opts.instant);
     const wf = activeWorkflow();
     dom.pickerCount.textContent = String(state.workflows.length);
     if (wf) {
       dom.pickerLabel.textContent = wf.name || wf.id;
       dom.inputWfName.value = wf.name || "";
       dom.inputWfName.disabled = false;
-      dom.toggleWfEnabled.checked = wf.enabled !== false;
+      setSwitchChecked(dom.toggleWfEnabled, wf.enabled !== false, instant);
       dom.toggleWfEnabled.disabled = false;
     } else {
       dom.pickerLabel.textContent = "No workflows";
       dom.inputWfName.value = "";
       dom.inputWfName.disabled = true;
-      dom.toggleWfEnabled.checked = false;
+      setSwitchChecked(dom.toggleWfEnabled, false, instant);
       dom.toggleWfEnabled.disabled = true;
     }
     dom.btnPlan.disabled = state.workflows.length === 0;
@@ -1192,8 +1217,9 @@
     );
   }
 
-  function renderAll() {
-    renderTopbar();
+  function renderAll(opts) {
+    const instant = opts && Object.prototype.hasOwnProperty.call(opts, "instant") ? Boolean(opts.instant) : true;
+    renderTopbar({ instant });
     renderPalette(dom.paletteSearch.value);
     renderCanvas();
     renderInspector();

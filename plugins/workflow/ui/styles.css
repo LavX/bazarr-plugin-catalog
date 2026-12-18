@@ -410,6 +410,13 @@ textarea:focus-visible,
   outline-offset: 2px;
 }
 
+.switch-inline.no-transition .switch-track,
+.switch-inline.no-transition .switch-thumb,
+.switch-row.no-transition .switch-track,
+.switch-row.no-transition .switch-thumb {
+  transition: none !important;
+}
+
 .switch-text {
   font-size: 13px;
   color: var(--text-secondary);

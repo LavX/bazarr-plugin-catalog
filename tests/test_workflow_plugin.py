@@ -1327,7 +1327,7 @@ class WorkflowPluginTests(unittest.TestCase):
             )
         self.assertEqual(nf_exc.exception.code, NOT_FOUND)
 
-    def test_layout_validation_and_untrusted_plan_fallback(self):
+    def test_layout_validation_and_unavailable_catalog_fallback(self):
         import asyncio
         import threading
         from bazarr_plugin_sdk import PluginContext

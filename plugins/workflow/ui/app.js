@@ -6,7 +6,6 @@
 
   const state = {
     initialized: false,
-    trusted: true,
     config: {},
     secretsConfigured: {},
     workflows: [],
@@ -253,7 +252,7 @@
       if (p.y + ht > maxY) maxY = p.y + ht;
     }
     const padX = 44;
-    const padTop = state.trusted ? 64 : 96;
+    const padTop = 64;
     const padBottom = 88;
     const availW = Math.max(120, rect.width - padX * 2);
     const availH = Math.max(120, rect.height - padTop - padBottom);
@@ -841,7 +840,6 @@
     const wf = activeWorkflow();
     const empty = !wf;
     dom.emptyState.classList.toggle("hidden", !empty);
-    dom.trustNotice.classList.toggle("hidden", state.trusted || empty);
     if (!wf) {
       clear(dom.edgesGroup);
       clear(dom.edgeControlsLayer);
@@ -1544,7 +1542,6 @@
       });
       state.config = (saved && saved.config) || cfg;
       state.secretsConfigured = (saved && saved.secretsConfigured) || state.secretsConfigured;
-      if (saved && typeof saved.trusted === "boolean") state.trusted = saved.trusted;
       state.serverErrors = [];
       state.saving = false;
       setDirty(false);
@@ -1578,7 +1575,6 @@
 
   function hydrate(msg) {
     state.initialized = true;
-    state.trusted = msg.trusted === true;
     state.config = msg.config && typeof msg.config === "object" ? msg.config : {};
     state.secretsConfigured = msg.secretsConfigured && typeof msg.secretsConfigured === "object" ? msg.secretsConfigured : {};
     applyTheme(msg.theme);
@@ -1843,7 +1839,7 @@
       "save-status", "btn-presets", "btn-secret", "btn-json", "btn-plan", "btn-save",
       "palette-pane", "palette-search", "palette-list", "canvas-stage", "canvas-viewport",
       "edges-group", "draft-edge", "edge-controls-layer", "nodes-layer", "empty-state",
-      "btn-empty-preset", "btn-empty-blank", "trust-notice", "btn-undo", "btn-redo",
+      "btn-empty-preset", "btn-empty-blank", "btn-undo", "btn-redo",
       "btn-zoom-out", "btn-zoom-reset", "btn-zoom-in", "btn-fit", "btn-layout", "btn-snap",
       "toast", "quick-add-menu", "inspector-pane", "inspector-icon", "inspector-title",
       "inspector-subtitle", "inspector-body", "modal-backdrop", "modal-title",

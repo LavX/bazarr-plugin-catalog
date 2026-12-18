@@ -221,9 +221,7 @@ class WorkflowPlugin(BaseWorkflowPlugin):
             try:
                 reply = await ctx.host_call("host.plugins.v1", {"op": "catalog"}, timeout=30.0)
             except PluginError:
-                warnings.append(
-                    "Live plugin availability was not checked (requires a trusted official-catalog install)."
-                )
+                warnings.append("Live plugin availability could not be checked.")
             else:
                 if isinstance(reply, Mapping):
                     catalog = reply
@@ -1031,9 +1029,7 @@ class WorkflowPlugin(BaseWorkflowPlugin):
                 try:
                     reply = await ctx.host_call("host.plugins.v1", {"op": "catalog"}, timeout=30.0)
                 except PluginError:
-                    warnings.append(
-                        "Live plugin availability was not checked (requires a trusted official-catalog install)."
-                    )
+                    warnings.append("Live plugin availability could not be checked.")
                 else:
                     if isinstance(reply, Mapping):
                         catalog = reply

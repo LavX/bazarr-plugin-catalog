@@ -1016,26 +1016,7 @@ textarea:focus-visible,
   pointer-events: auto;
 }
 
-/* Trust notice and toast */
-.trust-notice {
-  position: absolute;
-  top: 12px;
-  left: 50%;
-  transform: translateX(-50%);
-  max-width: min(760px, calc(100% - 28px));
-  padding: 7px 14px;
-  border-radius: 8px;
-  background: var(--surface);
-  border: 1px solid var(--border-strong);
-  color: var(--text-secondary);
-  font-size: 12px;
-  text-align: center;
-  text-wrap: balance;
-  box-shadow: var(--shadow);
-  z-index: 18;
-  pointer-events: none;
-}
-
+/* Toast */
 .toast {
   position: absolute;
   left: 50%;

@@ -1,5 +1,5 @@
 {
-  "bundle_sha256": "25a4901ec6901b480cd15e79f9a765404e8ca49ba4994979f89833ebe61e3cf8",
+  "bundle_sha256": "2cf974aaf613057e6a9c5f66f9ece9774f858f91e14a0d84c4156d8afc236e7e",
   "dependencies": {
     "requirements": []
   },
@@ -8,12 +8,12 @@
   "entry_class": "WorkflowPlugin",
   "entry_module": "workflow",
   "files": {
-    "ui/app.js": "f74fca7ecfda3fa95c3f049b3429c14d19ccbeb7aeac389ea2c1e97be285b9e1",
+    "ui/app.js": "565a8821618fc0feadf5601b272f0520c23d977e2d531a65396b901e4ba0b60f",
     "ui/graph.js": "ab9ea38fffb77752e8127440b879539d99b2fb30edf70be05404413393bfe6c2",
-    "ui/index.html": "f8d5b51860b7ce061f56ca97884150a5c2f4a808a77e1e5a8b74f37f844b0304",
+    "ui/index.html": "59e2594c06cd0fd49a0e6aba22514d2517c74165572436ea0af66170544e501e",
     "ui/inspector.js": "ffc838750c4b89e1df02c7361e32fa781e3d280d54e633a8d38c828cfd9c3ac9",
-    "ui/styles.css": "ec6399a0e58d867ef3bdaa1e21812e2cb79e45a4eb94b199cc77e1ea100266e5",
-    "workflow.py": "b1867c1d22592666eaf96420d6273de64495c3a8d5d5dede6e4876200ae591bd",
+    "ui/styles.css": "89778e7d77c8b9955ac85cbec95d725bf78d7a49ce9c417ea0ba9e900f31d96f",
+    "workflow.py": "fc66bd011b22771602ff344a443b7c1f968f90b4b60cde97b1744f76d69bcc08",
     "workflow_lib/__init__.py": "d0172475a3ad71a2b026be26b8b71427c50b3aee37a29c9630d88bf2afdc6d0c",
     "workflow_lib/executor.py": "7e0f45c188d5f58dc6fbb5a75c09bf13797cbfc0d52af01f1e886d08c95c3ba9",
     "workflow_lib/presets.py": "04568fb625625b9b533cdad8e610e191a3a88f54b3755da323d2df2b89bc92ad",

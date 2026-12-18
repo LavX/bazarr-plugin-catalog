@@ -1597,11 +1597,10 @@ def validate_plugin_envelope(where, manifest):
         if not _OPTION_SLOT_RE.match(slot):
             raise CatalogError(f"{where} requires_option_slot must match ^[a-z][a-z0-9_-]{{0,63}}$")
 
-    requires_provides = manifest.get("requires_provides")
-    if requires_provides is not None:
-        for item in _plugin_string_list(where, requires_provides, "requires_provides"):
-            if not item.strip():
-                raise CatalogError(f"{where} requires_provides entries must be non-empty strings")
+    requires_provides = _plugin_capabilities(where, manifest.get("requires_provides"), "requires_provides")
+    for item in requires_provides:
+        if item.startswith("host."):
+            raise CatalogError(f"{where} requires_provides entry {item!r} must be a plugin capability, not a host capability")
 
     extends = manifest.get("extends")
     if extends is not None:

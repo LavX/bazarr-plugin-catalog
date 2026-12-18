@@ -188,6 +188,14 @@ class SchemaV03ManifestTests(unittest.TestCase):
                 with self.assertRaises(cli.CatalogError):
                     cli.validate_plugin_envelope(WHERE, dict(manifest, requires_provides=bad_provides))
 
+        for bad_cap in ("not-a-cap", "workflow", "workflow.v0", "WORKFLOW.v1", " workflow.v1 "):
+            with self.subTest(bad_cap=bad_cap):
+                with self.assertRaisesRegex(cli.CatalogError, "must look like name.v1"):
+                    cli.validate_plugin_envelope(WHERE, dict(manifest, requires_provides=[bad_cap]))
+
+        with self.assertRaisesRegex(cli.CatalogError, "must be a plugin capability, not a host capability"):
+            cli.validate_plugin_envelope(WHERE, dict(manifest, requires_provides=["host.plugins.v1"]))
+
     def test_ui_media_panel_types_match_mounted_canonical_set(self):
         self.assertEqual(cli.PLUGIN_UI_MEDIA_TYPES, frozenset({"movie", "series", "source", "sports"}))
         manifest = _base_manifest()

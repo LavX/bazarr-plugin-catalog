@@ -180,6 +180,10 @@ class WorkflowPluginTests(unittest.TestCase):
         self.assertEqual({a["id"] for a in c["media_actions"]}, {"transcribe_repair_translate", "search_repair"})
         self.assertIsInstance(c["selectable_options"], dict)
         self.assertEqual(
+            c["option_slots"]["fallback_workflow"]["label"],
+            "Pinned fallback workflow",
+        )
+        self.assertEqual(
             {o["id"] for o in c["selectable_options"]["fallback_workflow"]},
             {"transcribe_repair_translate", "search_repair"},
         )
@@ -570,34 +574,51 @@ class WorkflowPluginTests(unittest.TestCase):
         r_up_no = asyncio.run(self.plugin.match({**base, "search_context": {"is_upgrade": True}, "provider_config": {"allow_upgrades": False}}, ctx))
         self.assertEqual(r_up_no["candidates"], [])
 
-        # Pinned workflow narrows strictly and fails closed
-        r_pin = asyncio.run(self.plugin.match({**base, "search_context": {"pinned_workflow_id": "workflow:wf_a"}}, ctx))
+        # Pinned workflow narrows strictly via profile_options.fallback_workflow and fails closed
+        r_pin = asyncio.run(
+            self.plugin.match(
+                {**base, "search_context": {"profile_options": {"fallback_workflow": "workflow:wf_a"}}},
+                ctx,
+            )
+        )
         self.assertEqual([c["workflow_id"] for c in r_pin["candidates"]], ["wf_a"])
-        r_pin_other = asyncio.run(self.plugin.match({**base, "search_context": {"pinned_workflow_id": "other:wf_a"}}, ctx))
+        r_pin_other = asyncio.run(
+            self.plugin.match(
+                {**base, "search_context": {"profile_options": {"fallback_workflow": "other:wf_a"}}},
+                ctx,
+            )
+        )
         self.assertEqual(r_pin_other["candidates"], [])
-        r_pin_missing = asyncio.run(self.plugin.match({**base, "search_context": {"pinned_workflow_id": "nope"}}, ctx))
+        r_pin_missing = asyncio.run(
+            self.plugin.match(
+                {**base, "search_context": {"profile_options": {"fallback_workflow": "nope"}}},
+                ctx,
+            )
+        )
         self.assertEqual(r_pin_missing["candidates"], [])
 
         # workflow_ids allowlist intersects with pin and strips leading workflow: prefix
-        r_allow = asyncio.run(self.plugin.match({**base, "workflow_ids": "wf_b", "search_context": {"pinned_workflow_id": "wf_a"}}, ctx))
+        pin_ctx = {"profile_options": {"fallback_workflow": "wf_a"}}
+        r_allow = asyncio.run(self.plugin.match({**base, "workflow_ids": "wf_b", "search_context": pin_ctx}, ctx))
         self.assertEqual(r_allow["candidates"], [])
-        self.assertEqual(r_allow["pinned_workflow_id"], "wf_a")
+        self.assertNotIn("pinned_workflow_id", r_allow)
         self.assertEqual(r_allow["is_upgrade"], False)
-        self.assertEqual(r_allow["search_context"], {"pinned_workflow_id": "wf_a"})
+        self.assertEqual(r_allow["search_context"], pin_ctx)
 
         r_prefixed = asyncio.run(
             self.plugin.match({**base, "workflow_ids": ["workflow:wf_b"], "search_context": {"is_upgrade": True, "profile_id": 4}}, ctx)
         )
         self.assertEqual([c["workflow_id"] for c in r_prefixed["candidates"]], ["wf_b"])
         self.assertTrue(r_prefixed["is_upgrade"])
-        self.assertIsNone(r_prefixed["pinned_workflow_id"])
+        self.assertNotIn("pinned_workflow_id", r_prefixed)
         self.assertEqual(r_prefixed["search_context"], {"is_upgrade": True, "profile_id": 4})
 
         # Early-return match echoes search_context too
-        r_empty = asyncio.run(self.plugin.match({"config": _cfg([]), "search_context": {"is_upgrade": True, "pinned_workflow_id": "workflow:wf_a"}}, ctx))
+        empty_ctx = {"is_upgrade": True, "profile_options": {"fallback_workflow": "workflow:wf_a"}}
+        r_empty = asyncio.run(self.plugin.match({"config": _cfg([]), "search_context": empty_ctx}, ctx))
         self.assertEqual(r_empty["candidates"], [])
         self.assertTrue(r_empty["is_upgrade"])
-        self.assertEqual(r_empty["pinned_workflow_id"], "workflow:wf_a")
+        self.assertEqual(r_empty["search_context"], empty_ctx)
 
     def test_on_task_sweep_only_unprocessed_cap_and_budget_halt(self):
         from bazarr_plugin_sdk.errors import PluginError
@@ -1236,11 +1257,44 @@ class WorkflowPluginTests(unittest.TestCase):
 
         res_ok = asyncio.run(
             self.plugin.run(
-                {"config": cfg_up, "workflow_id": "wf_yes_up", "target": {"media_type": "movie", "id": 1}, "target_language": "en", "search_context": {"is_upgrade": True}, "provider_config": {"allow_upgrades": True, "workflow_ids": ["workflow:wf_yes_up"]}, "write": False},
+                {"config": cfg_up, "action_id": "wf_yes_up", "target": {"media_type": "movie", "id": 1}, "target_language": "en", "search_context": {"is_upgrade": True, "profile_options": {"fallback_workflow": "workflow:wf_yes_up"}}, "provider_config": {"allow_upgrades": True, "workflow_ids": ["workflow:wf_yes_up"]}},
                 ok_ctx,
             )
         )
         self.assertTrue(res_ok["ok"])
+        self.assertIn("content_b64", res_ok)
+        self.assertFalse(any(n == "host.subtitles.v1" and p.get("op") == "write" for n, p in ok_ctx.calls))
+
+        # run() rejects mismatched profile_options.fallback_workflow pin and explicit write=True in provider mode
+        with self.assertRaises(PluginError) as cm:
+            asyncio.run(
+                self.plugin.run(
+                    {"config": cfg_up, "action_id": "wf_yes_up", "target": {"media_type": "movie", "id": 1}, "target_language": "en", "search_context": {"profile_options": {"fallback_workflow": "wf_no_up"}}},
+                    ok_ctx,
+                )
+            )
+        self.assertEqual(cm.exception.reason, "denied")
+
+        with self.assertRaises(PluginError) as cm:
+            asyncio.run(
+                self.plugin.run(
+                    {"config": cfg_up, "action_id": "wf_yes_up", "target": {"media_type": "movie", "id": 1}, "target_language": "en", "search_context": {}, "write": True},
+                    ok_ctx,
+                )
+            )
+        self.assertEqual(cm.exception.reason, "denied")
+
+        # execute_workflow defaults write to False in provider/search mode even if called directly
+        direct_ctx = _FakeCtx(handlers={"host.subtitles.v1": lambda _p: {"content_b64": _b64("hi"), "format": "srt", "language": "en"}})
+        direct_res = asyncio.run(
+            self.wf_mod.execute_workflow(
+                wf_yes_up,
+                {"target": {"media_type": "movie", "id": 1}, "target_language": "en", "mode": "provider"},
+                direct_ctx,
+            )
+        )
+        self.assertTrue(direct_res["ok"])
+        self.assertFalse(any(n == "host.subtitles.v1" and p.get("op") == "write" for n, p in direct_ctx.calls))
 
     @unittest.skipUnless(HAVE_SDK_V2, "requires bazarr-plugin-sdk 0.2.0")
     def test_sdk_conformance(self):

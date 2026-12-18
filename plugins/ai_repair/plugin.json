@@ -15,10 +15,6 @@
   "endpoints": [],
   "entry_class": "AiRepairPlugin",
   "entry_module": "ai_repair",
-  "extends": {
-    "capability": "ai_translator.backend.v1",
-    "id": "ai_translator"
-  },
   "files": {
     "ai_repair.py": "33a05fedb7ca1454fd528cf5e90c01d001810c37788337f213e10c1ce9ccea30"
   },

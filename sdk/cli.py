@@ -1448,7 +1448,7 @@ def validate_settings_page(where, manifest):
 PLUGIN_UI_KEYS = frozenset({"entry", "media_panel", "settings_panel"})
 PLUGIN_UI_MEDIA_PANEL_KEYS = frozenset({"label", "icon", "media_types"})
 PLUGIN_UI_SETTINGS_PANEL_KEYS = frozenset({"entry", "label", "full_bleed"})
-PLUGIN_UI_MEDIA_TYPES = frozenset({"movie", "series", "episode", "source", "source_group", "sports"})
+PLUGIN_UI_MEDIA_TYPES = frozenset({"movie", "series", "source", "sports"})
 _PLUGIN_UI_ICON_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 
 
@@ -1557,13 +1557,16 @@ def validate_plugin_envelope(where, manifest):
 
     _validate_plugin_settings(where, manifest)
     if kind == "subtitle_provider":
-        if manifest.get("config_schema") is not None:
+        secret_fields = manifest.get("secret_fields", [])
+        if not isinstance(secret_fields, list) or any(not isinstance(item, str) for item in secret_fields):
+            raise CatalogError(f"{where} secret_fields must be a string list")
+        if manifest.get("config_schema") is None:
+            if secret_fields:
+                raise CatalogError(f"{where} secret_fields requires a matching config_schema declaration")
+        else:
             config_schema = manifest["config_schema"]
             if not isinstance(config_schema, dict):
                 raise CatalogError(f"{where} config_schema must be an object")
-            secret_fields = manifest.get("secret_fields", [])
-            if not isinstance(secret_fields, list) or any(not isinstance(item, str) for item in secret_fields):
-                raise CatalogError(f"{where} secret_fields must be a string list")
             validate_config_schema(where, config_schema, secret_fields)
         if manifest.get("supported_media") is not None:
             supported_media = manifest["supported_media"]

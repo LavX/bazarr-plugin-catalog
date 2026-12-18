@@ -56,12 +56,36 @@
     window.parent.postMessage(msg, "*");
   }
 
-  function callHost(msg) {
+  const HOST_RPC_TIMEOUT_MS = 60000;
+
+  function callHost(msg, timeoutMs) {
+    const limit = typeof timeoutMs === "number" && timeoutMs > 0 ? timeoutMs : HOST_RPC_TIMEOUT_MS;
     return new Promise((resolve, reject) => {
       state.rpcSeq += 1;
       const id = "wfrpc_" + state.rpcSeq;
-      state.pendingRpc[id] = { resolve, reject };
-      postToHost(Object.assign({}, msg, { id }));
+      const timer = setTimeout(() => {
+        const pending = state.pendingRpc[id];
+        if (!pending) return;
+        delete state.pendingRpc[id];
+        reject(new Error("Host request timed out."));
+      }, limit);
+      state.pendingRpc[id] = {
+        resolve(value) {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        reject(err) {
+          clearTimeout(timer);
+          reject(err);
+        },
+      };
+      try {
+        postToHost(Object.assign({}, msg, { id }));
+      } catch (err) {
+        clearTimeout(timer);
+        delete state.pendingRpc[id];
+        reject(err);
+      }
     });
   }
 

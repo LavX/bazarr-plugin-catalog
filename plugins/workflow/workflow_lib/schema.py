@@ -882,6 +882,12 @@ def build_contributions(workflows: Sequence[Mapping[str, Any]]) -> dict[str, Any
     result["webhooks"] = webhooks
     if fallback_options:
         result["selectable_options"]["fallback_workflow"] = fallback_options
+        result["option_slots"] = {
+            "fallback_workflow": {
+                "label": "Pinned fallback workflow",
+                "description": "Workflow used when standard subtitle providers find no match.",
+            }
+        }
     return result
 
 

@@ -235,10 +235,20 @@ async def execute_workflow(
     request: Mapping[str, Any],
     ctx: PluginContext,
     *,
-    write: bool = True,
+    write: bool | None = None,
 ) -> dict[str, Any]:
     """Execute ``workflow`` in topological order over universal host capabilities."""
     ctx.raise_if_cancelled()
+    is_provider_mode = (
+        ("search_context" in request and request.get("search_context") is not None)
+        or str(request.get("mode") or "").strip().lower() == "provider"
+    )
+    if write is None:
+        should_write = False if is_provider_mode else bool(request.get("write", True))
+    else:
+        should_write = bool(write)
+    if is_provider_mode and should_write:
+        should_write = False
     target = request.get("target")
     if not isinstance(target, Mapping) or not target.get("media_type") or not target.get("id"):
         raise PluginError(DECLINED, "target with media_type and id is required.", reason="invalid_input")
@@ -629,7 +639,7 @@ async def execute_workflow(
 
     out_lang = state["source_lang"] or state["target_lang"] or "en"
     out_fmt = state["format"]
-    if write:
+    if should_write:
         encoded = _encode_subtitle(final_bytes)
         write_payload: dict[str, Any] = {
             "op": "write",

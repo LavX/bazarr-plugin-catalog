@@ -410,6 +410,12 @@ textarea:focus-visible,
   outline-offset: 2px;
 }
 
+.switch-inline:has(> .switch-input:disabled),
+.switch-row:has(> .switch-input:disabled) {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .switch-inline.no-transition .switch-track,
 .switch-inline.no-transition .switch-thumb,
 .switch-row.no-transition .switch-track,

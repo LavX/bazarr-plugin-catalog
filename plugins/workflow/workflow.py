@@ -157,6 +157,14 @@ def _workflow_has_transcriber(wf: Mapping[str, Any]) -> bool:
     return any(step.get("kind") == "transcriber" for step in (wf.get("steps") or ()))
 
 
+def _extract_pinned_workflow(search_ctx: Mapping[str, Any]) -> str | None:
+    profile_options = search_ctx.get("profile_options")
+    if not isinstance(profile_options, Mapping):
+        return None
+    raw = profile_options.get("fallback_workflow")
+    return raw.strip() if isinstance(raw, str) and raw.strip() else None
+
+
 class WorkflowPlugin(BaseWorkflowPlugin):
     """Thin-core, plugin-owned multi-step subtitle workflow engine."""
 
@@ -248,16 +256,12 @@ class WorkflowPlugin(BaseWorkflowPlugin):
         req = request if isinstance(request, Mapping) else {}
         search_ctx = req.get("search_context") if isinstance(req.get("search_context"), Mapping) else {}
         is_upgrade = bool(search_ctx.get("is_upgrade", req.get("is_upgrade", False)))
-        pinned_raw = search_ctx.get("pinned_workflow_id")
-        if pinned_raw in (None, ""):
-            pinned_raw = req.get("pinned_workflow_id")
-        pin_echo = pinned_raw.strip() if isinstance(pinned_raw, str) and pinned_raw.strip() else None
+        pin_echo = _extract_pinned_workflow(search_ctx)
 
         def _reply(cands: list[dict[str, Any]]) -> dict[str, Any]:
             return {
                 "candidates": cands,
                 "is_upgrade": is_upgrade,
-                "pinned_workflow_id": pin_echo,
                 "search_context": dict(search_ctx),
             }
 
@@ -379,11 +383,12 @@ class WorkflowPlugin(BaseWorkflowPlugin):
         workflows, errors = parse_workflows(req.get("config"))
         if errors:
             raise PluginError(DECLINED, f"Invalid workflow configuration: {errors[0]}", reason="invalid_config")
-        wf_id = str(req.get("workflow_id") or req.get("action_id") or "").strip()
+        wf_id = str(req.get("action_id") or req.get("workflow_id") or "").strip()
         wf = next((item for item in workflows if item["id"] == wf_id and item.get("enabled", True)), None)
         if wf is None:
             raise PluginError(NOT_FOUND, f"Workflow '{wf_id}' was not found or is disabled.", reason="not_found")
 
+        has_search_ctx = "search_context" in req and req.get("search_context") is not None
         search_ctx = req.get("search_context") if isinstance(req.get("search_context"), Mapping) else {}
         provider_cfg = req.get("provider_config") if isinstance(req.get("provider_config"), Mapping) else {}
         is_upgrade = bool(search_ctx.get("is_upgrade", req.get("is_upgrade", False)))
@@ -395,14 +400,19 @@ class WorkflowPlugin(BaseWorkflowPlugin):
         if allowlist and wf_id not in allowlist:
             raise PluginError(DECLINED, f"Workflow '{wf_id}' is not in the configured workflow allowlist.", reason="denied")
 
-        pin = search_ctx.get("pinned_workflow_id")
-        if isinstance(pin, str) and pin.strip():
-            pin_clean = pin.strip()
-            expected = pin_clean.split(":", 1)[1] if pin_clean.startswith("workflow:") else pin_clean
-            if (":" in pin_clean and not pin_clean.startswith("workflow:")) or wf_id != expected:
+        pin = _extract_pinned_workflow(search_ctx)
+        if pin is not None:
+            expected = pin.split(":", 1)[1] if pin.startswith("workflow:") else pin
+            if (":" in pin and not pin.startswith("workflow:")) or wf_id != expected:
                 raise PluginError(DECLINED, f"Workflow '{wf_id}' does not match pinned workflow.", reason="denied")
 
-        write = bool(req.get("write", True))
+        provider_mode = has_search_ctx or str(req.get("mode") or "").strip().lower() == "provider"
+        if provider_mode:
+            if req.get("write") is True:
+                raise PluginError(DECLINED, "Subtitle writes are not permitted during provider search.", reason="denied")
+            write = False
+        else:
+            write = bool(req.get("write", True))
         return await execute_workflow(wf, req, ctx, write=write)
 
     async def on_task(self, task_id: str, config: dict[str, Any], ctx: PluginContext) -> dict[str, Any]:

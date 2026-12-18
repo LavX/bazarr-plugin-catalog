@@ -164,6 +164,27 @@ class SchemaV03ManifestTests(unittest.TestCase):
         with self.assertRaisesRegex(cli.CatalogError, "cannot provide a host capability"):
             cli.validate_plugin_envelope(WHERE, bad)
 
+    def test_ui_media_panel_types_match_mounted_canonical_set(self):
+        self.assertEqual(cli.PLUGIN_UI_MEDIA_TYPES, frozenset({"movie", "series", "source", "sports"}))
+        manifest = _base_manifest()
+        manifest["ui"] = {
+            "entry": "ui/index.html",
+            "media_panel": {
+                "label": "Panel",
+                "media_types": ["movie", "series", "source", "sports"],
+            },
+        }
+        cli.validate_plugin_envelope(WHERE, manifest)
+        for unmounted in ("episode", "source_group"):
+            with self.subTest(media_type=unmounted):
+                bad = _base_manifest()
+                bad["ui"] = {
+                    "entry": "ui/index.html",
+                    "media_panel": {"label": "Panel", "media_types": [unmounted]},
+                }
+                with self.assertRaisesRegex(cli.CatalogError, "unsupported types"):
+                    cli.validate_plugin_envelope(WHERE, bad)
+
     def test_schema_2_subtitle_provider_accepted_in_plugins(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -207,6 +228,18 @@ class SchemaV03ManifestTests(unittest.TestCase):
             bad_cfg = dict(manifest, config_schema={"type": "array"})
             with self.assertRaisesRegex(cli.CatalogError, "config_schema.type must be object"):
                 cli.validate_plugin_envelope(WHERE, bad_cfg)
+
+            empty_secrets = dict(manifest, secret_fields=[])
+            cli.validate_plugin_envelope(WHERE, empty_secrets)
+
+            orphan_secrets = dict(manifest, secret_fields=["api_key"])
+            with self.assertRaisesRegex(cli.CatalogError, "secret_fields requires a matching config_schema declaration"):
+                cli.validate_plugin_envelope(WHERE, orphan_secrets)
+
+            for bad_secrets in ("api_key", [123], None):
+                with self.subTest(bad_secrets=bad_secrets):
+                    with self.assertRaisesRegex(cli.CatalogError, "secret_fields must be a string list"):
+                        cli.validate_plugin_envelope(WHERE, dict(manifest, secret_fields=bad_secrets))
 
             bad_api = dict(manifest, kind_api="bazarr.translator.v1")
             with self.assertRaisesRegex(cli.CatalogError, "does not belong to kind subtitle_provider"):

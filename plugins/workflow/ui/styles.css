@@ -719,11 +719,10 @@ textarea:focus-visible,
   left: 0;
   width: 236px;
   min-height: 76px;
-  padding: 11px 14px 11px 13px;
+  padding: 11px 14px;
   border-radius: 9px;
   background: var(--card);
   border: 1px solid var(--border-strong);
-  border-left: 3px solid var(--node-color);
   box-shadow: var(--shadow-node);
   cursor: grab;
   display: flex;
@@ -734,11 +733,11 @@ textarea:focus-visible,
 
 .node:hover {
   background: var(--card-hover);
+  border-color: color-mix(in srgb, var(--node-color) 42%, var(--border-strong));
 }
 
 .node.selected {
   border-color: var(--accent);
-  border-left-color: var(--accent);
   box-shadow: 0 0 0 2px var(--accent-soft), var(--shadow-node);
 }
 
@@ -751,7 +750,6 @@ textarea:focus-visible,
 
 .node.has-error {
   border-color: var(--danger);
-  border-left-color: var(--danger);
   box-shadow: 0 0 0 2px var(--danger-soft), var(--shadow-node);
 }
 
@@ -1510,8 +1508,7 @@ textarea:focus-visible,
   padding: 9px 12px;
   border-radius: 8px;
   background: var(--card);
-  border: 1px solid var(--accent);
-  border-left: 3px solid var(--node-color, var(--accent));
+  border: 1px solid var(--node-color, var(--accent));
   box-shadow: var(--shadow-node-drag);
   pointer-events: none;
   z-index: 200;

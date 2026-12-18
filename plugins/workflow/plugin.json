@@ -1,5 +1,5 @@
 {
-  "bundle_sha256": "2cf974aaf613057e6a9c5f66f9ece9774f858f91e14a0d84c4156d8afc236e7e",
+  "bundle_sha256": "7bfc40ed17da4a498d3baad559863e38ea07d119062efa1fdf29fdc329383979",
   "dependencies": {
     "requirements": []
   },
@@ -12,7 +12,7 @@
     "ui/graph.js": "ab9ea38fffb77752e8127440b879539d99b2fb30edf70be05404413393bfe6c2",
     "ui/index.html": "59e2594c06cd0fd49a0e6aba22514d2517c74165572436ea0af66170544e501e",
     "ui/inspector.js": "ffc838750c4b89e1df02c7361e32fa781e3d280d54e633a8d38c828cfd9c3ac9",
-    "ui/styles.css": "89778e7d77c8b9955ac85cbec95d725bf78d7a49ce9c417ea0ba9e900f31d96f",
+    "ui/styles.css": "4a6060fdbe6bad79101f0589ab905632cf8fe383ac0e2c31c688acf881d9c406",
     "workflow.py": "fc66bd011b22771602ff344a443b7c1f968f90b4b60cde97b1744f76d69bcc08",
     "workflow_lib/__init__.py": "d0172475a3ad71a2b026be26b8b71427c50b3aee37a29c9630d88bf2afdc6d0c",
     "workflow_lib/executor.py": "7e0f45c188d5f58dc6fbb5a75c09bf13797cbfc0d52af01f1e886d08c95c3ba9",

@@ -138,7 +138,7 @@ class PluginManifestTests(PluginFeedTestCase):
             "id differs from provider_id": ({"provider_id": "other_one"}, "provider_id, when present, must equal id"),
             "missing kind": ({"kind": None}, "kind must be a non-empty string"),
             "bad kind": ({"kind": "Translator"}, "kind must use lowercase kind syntax"),
-            "subtitle provider kind": ({"kind": "subtitle_provider", "kind_api": "bazarr.subtitle_provider.v1"}, "belong under providers/"),
+            "subtitle provider legacy kind_api": ({"kind": "subtitle_provider", "kind_api": "bazarr.provider-hub.v1"}, "kind_api must look like"),
             "bad kind_api": ({"kind_api": "translator.v1"}, "kind_api must look like"),
             "kind_api of another kind": ({"kind_api": "bazarr.other.v1"}, "does not belong to kind translator"),
             "kind_api major zero": ({"kind_api": "bazarr.translator.v0"}, "kind_api must look like"),

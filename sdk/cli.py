@@ -71,7 +71,7 @@ BUNDLED_ARCHIVE_PACKAGES = frozenset({"py7zz", "py7zr", "rarfile"})
 # so a providers entry that carries one would install without the behavior it
 # asks for. A schema 2 entry cannot ship in this catalog yet.
 SCHEMA_2_ONLY_FIELDS = frozenset({
-    "id", "kind", "kind_api", "min_host_version", "platforms", "runtime", "settings",
+    "id", "kind", "kind_api", "min_host_version", "min_sdk_version", "platforms", "runtime", "settings",
     "settings_version", "requires", "provides", "extends", "permissions", "endpoints", "login",
     "settings_page", "service_spec", "ui",
 })
@@ -658,6 +658,10 @@ _FALLBACK_KIND_API_METHODS = {
         "describe", "validate", "migrate", "contributions", "options", "test", "process", "on_task", "on_event",
         "on_webhook", "run_action",
     }),
+    "bazarr.subtitle_provider.v1": frozenset({
+        "describe", "validate", "test", "search", "download",
+        "on_install", "on_upgrade", "on_uninstall", "on_enable", "on_disable",
+    }),
     "bazarr.transcriber.v1": frozenset({
         "describe", "validate", "options", "test", "detect_language", "transcribe", "download_model",
         "delete_model",
@@ -689,6 +693,11 @@ _FALLBACK_KIND_API_METHOD_PARAMS = {
         "on_event": frozenset({"event"}),
         "on_webhook": frozenset({"request"}),
         "run_action": frozenset({"action"}),
+    },
+    "bazarr.subtitle_provider.v1": {
+        "search": frozenset({"video", "languages"}),
+        "download": frozenset({"subtitle"}),
+        "on_upgrade": frozenset({"from_version"}),
     },
     "bazarr.transcriber.v1": {
         "options": frozenset({"field"}),
@@ -1498,6 +1507,11 @@ def validate_plugin_ui(where, manifest):
 
 def validate_plugin_envelope(where, manifest):
     """Check a plugin manifest's envelope the way the 2.8 host's manifest parser does."""
+    schema_ref = manifest.get("$schema")
+    if schema_ref is not None:
+        schema_ref = _plugin_text(where, schema_ref, "$schema")
+        if len(schema_ref) > 2048 or any(ord(ch) < 32 for ch in schema_ref):
+            raise CatalogError(f"{where} $schema must be a clean string")
     if manifest.get("schema_version") != PLUGIN_SCHEMA_VERSION:
         raise CatalogError(f"{where} schema_version must be {PLUGIN_SCHEMA_VERSION}")
     plugin_id = _plugin_text(where, manifest.get("id"), "id")
@@ -1509,8 +1523,6 @@ def validate_plugin_envelope(where, manifest):
     kind = _plugin_text(where, manifest.get("kind"), "kind")
     if not _PLUGIN_KIND_RE.match(kind):
         raise CatalogError(f"{where} kind must use lowercase kind syntax")
-    if kind == "subtitle_provider":
-        raise CatalogError(f"{where} is a subtitle provider: providers belong under providers/, not plugins/")
     kind_api = _plugin_text(where, manifest.get("kind_api"), "kind_api")
     api_match = _PLUGIN_KIND_API_RE.match(kind_api)
     if not api_match:
@@ -1527,6 +1539,10 @@ def validate_plugin_envelope(where, manifest):
     if min_host_version is not None:
         if not isinstance(min_host_version, str) or not _SEMVER_RE.match(min_host_version):
             raise CatalogError(f"{where} min_host_version must be a semantic version such as 2.8.0")
+    min_sdk_version = manifest.get("min_sdk_version")
+    if min_sdk_version is not None:
+        if not isinstance(min_sdk_version, str) or not _SEMVER_RE.match(min_sdk_version):
+            raise CatalogError(f"{where} min_sdk_version must be a semantic version such as 0.3.0")
 
     runtime = manifest.get("runtime")
     if runtime is None:
@@ -1540,6 +1556,27 @@ def validate_plugin_envelope(where, manifest):
             raise CatalogError(f"{where} runtime {artifact} run as {process} is not a supported combination")
 
     _validate_plugin_settings(where, manifest)
+    if kind == "subtitle_provider":
+        if manifest.get("config_schema") is not None:
+            config_schema = manifest["config_schema"]
+            if not isinstance(config_schema, dict):
+                raise CatalogError(f"{where} config_schema must be an object")
+            secret_fields = manifest.get("secret_fields", [])
+            if not isinstance(secret_fields, list) or any(not isinstance(item, str) for item in secret_fields):
+                raise CatalogError(f"{where} secret_fields must be a string list")
+            validate_config_schema(where, config_schema, secret_fields)
+        if manifest.get("supported_media") is not None:
+            supported_media = manifest["supported_media"]
+            if (
+                not isinstance(supported_media, list)
+                or not supported_media
+                or any(item not in ALLOWED_MEDIA for item in supported_media)
+            ):
+                raise CatalogError(f"{where} supported_media is invalid")
+        if manifest.get("languages") is not None:
+            languages = manifest["languages"]
+            if not isinstance(languages, list) or any(not isinstance(item, str) for item in languages):
+                raise CatalogError(f"{where} languages must be a string list")
     provides = _plugin_capabilities(where, manifest.get("provides"), "provides")
     if any(item.startswith("host.") for item in provides):
         raise CatalogError(f"{where} a plugin cannot provide a host capability")
@@ -2159,8 +2196,17 @@ def command_validate(args):
 
 
 def command_hash(args):
-    provider_dir = Path(args.provider_dir).resolve()
-    manifest = refresh_manifest_hashes(provider_dir)
+    target_dir = Path(args.provider_dir).resolve()
+    has_plugin = (target_dir / PLUGIN_MANIFEST_FILE).is_file()
+    has_provider = (target_dir / "provider.json").is_file()
+    if has_plugin and has_provider:
+        raise CatalogError(f"{target_dir} contains both {PLUGIN_MANIFEST_FILE} and provider.json")
+    if has_plugin:
+        manifest = refresh_plugin_manifest(target_dir)
+    elif has_provider:
+        manifest = refresh_manifest_hashes(target_dir)
+    else:
+        raise CatalogError(f"missing {PLUGIN_MANIFEST_FILE} or provider.json in {target_dir}")
     print(manifest["bundle_sha256"])
     return 0
 
@@ -2325,8 +2371,8 @@ def build_parser():
     validate.add_argument("root", nargs="?", default=".", help="catalog root directory")
     validate.set_defaults(func=command_validate)
 
-    hash_command = subparsers.add_parser("hash", help="print a provider bundle SHA256")
-    hash_command.add_argument("provider_dir", help="provider directory to hash")
+    hash_command = subparsers.add_parser("hash", help="print a provider or plugin bundle SHA256")
+    hash_command.add_argument("provider_dir", help="provider or plugin directory to hash")
     hash_command.set_defaults(func=command_hash)
 
     build = subparsers.add_parser("build-catalog", help="build catalog.json from providers/*/provider.json")

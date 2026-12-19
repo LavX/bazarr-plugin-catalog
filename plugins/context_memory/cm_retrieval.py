@@ -525,10 +525,11 @@ def build_context_pack(
     # Sort deterministically: trust_tier desc, prominence desc, name asc.
     matched_entities.sort(key=lambda x: (-trust_rank(x["trust_tier"]), -x["prominence"], x["name"].lower()))
     core_cast.sort(key=lambda x: (-trust_rank(x["trust_tier"]), -x["prominence"], x["name"].lower()))
-    # Include matched entities plus top 3 to 5 core cast if room permits.
+    # Include matched entities plus core cast (up to 25 when no cue filter is given, e.g. ASR/OCR spelling reference).
     selected_characters = list(matched_entities)
     existing_char_names = {c["name"].lower() for c in selected_characters}
-    for cc in core_cast[:5]:
+    core_limit = 25 if not haystack else 5
+    for cc in core_cast[:core_limit]:
         if cc["name"].lower() not in existing_char_names:
             selected_characters.append(cc)
             existing_char_names.add(cc["name"].lower())

@@ -198,6 +198,7 @@ _SAFE_PARAM_OVERRIDES = frozenset({
     "fix_timing_cps",
     "target_max_cps",
     "max_timing_shift_ms",
+    "use_context_memory",
     "custom_instructions",
     "chunk_size",
     "overlap_context",
@@ -669,6 +670,131 @@ def _resolve_passes(effective: Mapping[str, Any], params: Mapping[str, Any]) -> 
     return profile, passes
 
 
+def _format_context_memory_section(context_pack: Mapping[str, Any] | None) -> tuple[str, int]:
+    """Render verified Context Memory entries as an ASR/OCR canonical spelling reference."""
+    if not isinstance(context_pack, Mapping):
+        return "", 0
+    lines: list[str] = []
+    count = 0
+    characters = list(context_pack.get("characters") or context_pack.get("entities") or [])
+    glossary = list(context_pack.get("glossary") or [])
+    notes = list(context_pack.get("notes") or [])
+
+    if characters:
+        lines.append("Canonical names, teams, venues, and terms:")
+        for c in characters[:30]:
+            if not isinstance(c, Mapping):
+                continue
+            name = str(c.get("name") or "").strip()
+            if not name:
+                continue
+            bits = [str(b).strip() for b in (c.get("type"), c.get("role")) if str(b or "").strip()]
+            entry = f"- {name}" + (f" ({', '.join(bits)})" if bits else "")
+            lines.append(entry)
+            count += 1
+    if glossary:
+        lines.append("Canonical glossary and domain jargon:")
+        for g in glossary[:30]:
+            if not isinstance(g, Mapping):
+                continue
+            src = str(g.get("source") or "").strip()
+            if not src:
+                continue
+            note = str(g.get("note") or "").strip()
+            lines.append(f"- {src}" + (f" ({note})" if note else ""))
+            count += 1
+    if notes:
+        lines.append("Title context notes:")
+        for n in notes[:4]:
+            text_n = str(n.get("summary") or n) if isinstance(n, Mapping) else str(n)
+            text_n = text_n.strip()
+            if text_n:
+                lines.append(f"- {text_n}")
+                count += 1
+
+    if count == 0:
+        return "", 0
+    header = (
+        "Per-Title Context Memory (ASR/OCR Spelling Reference):\n"
+        "Fix Whisper, ASR, or OCR phonetic misspellings of the listed character names, athlete or driver names, "
+        "team or club names, venues, places, and domain jargon to their exact canonical spellings below. "
+        "Keep the original language and cue timing intact; do not translate into another language.\n"
+        "<<<CONTEXT_MEMORY_REFERENCE>>>\n"
+    )
+    return header + "\n".join(lines) + "\n<<<END_CONTEXT_MEMORY_REFERENCE>>>", count
+
+
+async def _query_optional_context_memory(
+    ctx: PluginContext,
+    *,
+    media: Mapping[str, Any],
+    target: Mapping[str, Any] | None,
+    language: str,
+    token_budget: int = 550,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Discover and query optional context_memory.v1 via host.plugins.v1; degrade silently if unavailable."""
+    try:
+        listed = await ctx.host_call(
+            "host.plugins.v1",
+            {"op": "list", "provides": "context_memory.v1"},
+            timeout=5.0,
+            cancellable=True,
+        )
+    except Exception:
+        return None, None
+    plugins = listed.get("plugins") if isinstance(listed, Mapping) else []
+    cm_id = ""
+    for item in plugins or []:
+        if isinstance(item, Mapping) and str(item.get("id") or "").strip():
+            cm_id = str(item["id"]).strip()
+            break
+    if not cm_id:
+        return None, None
+
+    target_media = dict(media or {})
+    if isinstance(target, Mapping):
+        mtype = str(target.get("media_type") or target_media.get("media_type") or "").strip().lower()
+        if mtype:
+            target_media["media_type"] = mtype
+        if target.get("id") is not None:
+            target_media.setdefault("media_id", target.get("id"))
+            target_media.setdefault("id", target.get("id"))
+        if target.get("arr_instance_id") is not None:
+            target_media.setdefault("arr_instance_id", target.get("arr_instance_id"))
+        if target.get("entity"):
+            target_media.setdefault("entity", target.get("entity"))
+    if not target_media:
+        return None, None
+
+    try:
+        reply = await ctx.host_call(
+            "host.plugins.v1",
+            {
+                "op": "call",
+                "plugin_id": cm_id,
+                "target_op": "run",
+                "request": {
+                    "op": "query",
+                    "media": target_media,
+                    "target_lang": language,
+                    "cues": [],
+                    "token_budget": token_budget,
+                },
+            },
+            timeout=8.0,
+            cancellable=True,
+        )
+    except Exception:
+        return None, None
+    if not isinstance(reply, Mapping) or not reply.get("ok"):
+        return None, None
+    pack = reply.get("context_pack")
+    if not isinstance(pack, Mapping):
+        return None, None
+    title_key = str(reply.get("title_key") or "").strip() or None
+    return dict(pack), title_key
+
+
 def _build_system_prompt(
     *,
     profile: str,
@@ -680,6 +806,7 @@ def _build_system_prompt(
     allow_hallucination_drop: bool,
     repeat_loop_indices: Sequence[int],
     custom_instructions: str,
+    context_memory_section: str = "",
 ) -> str:
     tasks: list[str] = []
     if passes["fix_punctuation_casing"]:
@@ -724,6 +851,8 @@ def _build_system_prompt(
             + cleaned_custom[:2000]
             + "\n<<<END_CUSTOM_INSTRUCTIONS_DATA>>>"
         )
+    if context_memory_section.strip():
+        sections.append(context_memory_section.strip())
     return "\n\n".join(sections)
 
 
@@ -922,7 +1051,9 @@ class AiRepairPlugin(PostProcessorPlugin):
         custom_instructions = str(effective.get("custom_instructions") or "")[:2000]
         conn_id = str(effective.get("connection_id") or "").strip()
         model_override = str(effective.get("model_override") or "").strip() or None
+        use_context_memory = _as_bool(effective.get("use_context_memory"), True)
         media = dict(req["media"]) if isinstance(req.get("media"), Mapping) else {}
+        target_obj = req.get("target") if isinstance(req.get("target"), Mapping) else None
 
         dialogue_event_indices = [
             idx for idx, ev in enumerate(subs.events) if not ev.is_comment and ev.text.strip()
@@ -975,7 +1106,26 @@ class AiRepairPlugin(PostProcessorPlugin):
         ) or bool(custom_instructions.strip())
 
         model_used = ""
+        context_memory_used = False
+        context_memory_entries = 0
+        context_memory_title_key: str | None = None
         if needs_llm:
+            cm_section = ""
+            if use_context_memory:
+                cm_pack, cm_tk = await _query_optional_context_memory(
+                    ctx,
+                    media=media,
+                    target=target_obj,
+                    language=language,
+                    token_budget=550,
+                )
+                if cm_pack is not None:
+                    cm_section, cm_count = _format_context_memory_section(cm_pack)
+                    if cm_count > 0:
+                        context_memory_used = True
+                        context_memory_entries = cm_count
+                        context_memory_title_key = cm_tk
+
             system_prompt = _build_system_prompt(
                 profile=profile,
                 passes=passes,
@@ -986,6 +1136,7 @@ class AiRepairPlugin(PostProcessorPlugin):
                 allow_hallucination_drop=can_drop,
                 repeat_loop_indices=sorted(repeat_flagged),
                 custom_instructions=custom_instructions,
+                context_memory_section=cm_section,
             )
             call_params: dict[str, Any] = {
                 "op": "transform_lines",
@@ -1277,7 +1428,13 @@ class AiRepairPlugin(PostProcessorPlugin):
                 "repeat_loop_flagged": len(repeat_flagged),
                 "model": model_used,
                 "profile": profile,
+                "context_memory_used": context_memory_used,
+                "context_memory_entries": context_memory_entries,
+                "context_memory_title_key": context_memory_title_key,
             },
+            "context_memory_used": context_memory_used,
+            "context_memory_entries": context_memory_entries,
+            "context_memory_title_key": context_memory_title_key,
             "diff": diff,
             "summary": summary,
             "warnings": warnings,

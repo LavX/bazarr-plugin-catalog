@@ -1,8 +1,8 @@
 {
   "channel": "beta",
-  "expires": "2027-03-15T10:10:35Z",
+  "expires": "2027-03-19T14:31:53Z",
   "name": "Bazarr+ Plugin Catalog",
-  "not_before": "2026-12-15T10:10:35Z",
+  "not_before": "2026-12-19T14:31:53Z",
   "plugins": [
     {
       "manifest": {
@@ -74,6 +74,725 @@
     },
     {
       "manifest": {
+        "bundle_sha256": "5f2775a45aeec8bdab381c7b86056f2e2f9e90a13e1eae70ad2cda7efc4da4dd",
+        "dependencies": {
+          "requirements": [
+            {
+              "hashes": [
+                "sha256:4210ebedc54e8272e741fc5888a1721f74056bbd91b7aac7cc90b6559cd055b4"
+              ],
+              "name": "pysubs2",
+              "version": "1.9.1"
+            }
+          ]
+        },
+        "description": "Repair subtitle punctuation, hallucinations, OCR artifacts, line wrapping, and timing using your configured AI Subtitle Translator backend.",
+        "endpoints": [],
+        "entry_class": "AiRepairPlugin",
+        "entry_module": "ai_repair",
+        "files": {
+          "ai_repair.py": "33a05fedb7ca1454fd528cf5e90c01d001810c37788337f213e10c1ce9ccea30"
+        },
+        "id": "ai_repair",
+        "kind": "post_processor",
+        "kind_api": "bazarr.post_processor.v1",
+        "min_host_version": "2.8.3",
+        "name": "AI Subtitle Repair",
+        "permissions": [],
+        "platforms": [
+          "any"
+        ],
+        "provides": [
+          "subtitle.repair.v1"
+        ],
+        "python_tags": [
+          "py3"
+        ],
+        "requires": [
+          "host.ai_transform.v1",
+          "host.subtitles.v1"
+        ],
+        "runtime": {
+          "artifact": "python",
+          "process": "worker"
+        },
+        "schema_version": 2,
+        "settings": {
+          "fields": [
+            {
+              "default": "",
+              "description": "Translator connection to use for repair. Leave blank to follow the AI Subtitle Translator default and failover order.",
+              "key": "connection_id",
+              "label": "Connection",
+              "type": "options"
+            },
+            {
+              "default": "",
+              "description": "Optional model identifier overriding the selected connection's default model.",
+              "key": "model_override",
+              "label": "Model Override",
+              "type": "options"
+            },
+            {
+              "choices": [
+                {
+                  "label": "ASR Cleanup",
+                  "value": "asr_cleanup"
+                },
+                {
+                  "label": "Whisper Hallucination Cleanup",
+                  "value": "whisper_hallucination"
+                },
+                {
+                  "label": "Formatting and Timing",
+                  "value": "formatting_timing"
+                },
+                {
+                  "label": "OCR Cleanup",
+                  "value": "ocr_cleanup"
+                },
+                {
+                  "label": "Comprehensive",
+                  "value": "comprehensive"
+                },
+                {
+                  "label": "Custom",
+                  "value": "custom"
+                }
+              ],
+              "default": "asr_cleanup",
+              "description": "Default repair preset controlling which cleanup passes run.",
+              "key": "profile",
+              "label": "Repair Profile",
+              "type": "choice"
+            },
+            {
+              "default": true,
+              "description": "Fix punctuation, capitalization, sentence boundaries, and obvious grammar errors.",
+              "key": "fix_punctuation_casing",
+              "label": "Fix Punctuation and Casing",
+              "type": "toggle"
+            },
+            {
+              "default": false,
+              "description": "Remove or flag speech-to-text repeat loops and phantom filler phrases.",
+              "key": "strip_hallucinations",
+              "label": "Strip Hallucinations",
+              "type": "toggle"
+            },
+            {
+              "default": false,
+              "description": "Correct common OCR look-alike errors, broken diacritics, and stray symbols.",
+              "key": "fix_ocr_artifacts",
+              "label": "Fix OCR Artifacts",
+              "type": "toggle"
+            },
+            {
+              "default": false,
+              "description": "Re-wrap long cues to fit the configured line width and line count limits.",
+              "key": "fix_line_wrapping",
+              "label": "Fix Line Wrapping",
+              "type": "toggle"
+            },
+            {
+              "default": 42,
+              "description": "Maximum target characters per subtitle line when wrapping.",
+              "key": "max_line_chars",
+              "label": "Max Characters per Line",
+              "max": 64,
+              "min": 24,
+              "type": "integer"
+            },
+            {
+              "default": 2,
+              "description": "Maximum number of lines per cue when wrapping.",
+              "key": "max_lines_per_cue",
+              "label": "Max Lines per Cue",
+              "max": 3,
+              "min": 1,
+              "type": "integer"
+            },
+            {
+              "default": false,
+              "description": "Apply bounded deterministic timestamp adjustments for reading speed and overlaps.",
+              "key": "fix_timing_cps",
+              "label": "Adjust Timing and CPS",
+              "type": "toggle"
+            },
+            {
+              "default": 20,
+              "description": "Target upper reading speed in characters per second when adjusting timing.",
+              "key": "target_max_cps",
+              "label": "Target Max CPS",
+              "max": 30,
+              "min": 12,
+              "type": "integer"
+            },
+            {
+              "default": 500,
+              "description": "Maximum shift in milliseconds allowed on either boundary of a cue.",
+              "key": "max_timing_shift_ms",
+              "label": "Max Timing Shift (ms)",
+              "max": 2000,
+              "min": 0,
+              "type": "integer"
+            },
+            {
+              "default": "",
+              "description": "Optional glossary, character names, or style rules passed as reference data.",
+              "key": "custom_instructions",
+              "label": "Custom Instructions",
+              "type": "text"
+            },
+            {
+              "default": 40,
+              "description": "Target number of cues per batch (subject to backend model ceilings).",
+              "key": "chunk_size",
+              "label": "Chunk Size",
+              "max": 200,
+              "min": 10,
+              "type": "integer"
+            },
+            {
+              "default": 3,
+              "description": "Read-only surrounding cues included before and after each batch for continuity.",
+              "key": "overlap_context",
+              "label": "Overlap Context Cues",
+              "max": 10,
+              "min": 0,
+              "type": "integer"
+            },
+            {
+              "default": false,
+              "description": "Allow dropping cues flagged as hallucinations or repeat loops when a hallucination-stripping pass is active. Disabled keeps a strict 1:1 cue count.",
+              "key": "allow_hallucination_drop",
+              "label": "Allow Dropping Hallucination Cues",
+              "type": "toggle"
+            },
+            {
+              "default": 5,
+              "description": "Maximum percentage of dialogue cues that may be dropped in a single file.",
+              "key": "max_cue_drop_pct",
+              "label": "Max Dropped Cues (%)",
+              "max": 25,
+              "min": 0,
+              "type": "integer"
+            },
+            {
+              "default": 2.5,
+              "description": "Maximum output-to-input length ratio allowed per cue before rejecting the pass.",
+              "key": "max_length_ratio",
+              "label": "Max Length Ratio",
+              "max": 4.0,
+              "min": 1.2,
+              "type": "number"
+            },
+            {
+              "default": true,
+              "description": "Require strict preservation of ASS override blocks and safe inline HTML markup.",
+              "key": "preserve_formatting_tags",
+              "label": "Preserve Formatting Tags",
+              "type": "toggle"
+            },
+            {
+              "default": true,
+              "description": "Keep cue timestamps strictly unchanged, overriding timing and CPS adjustments from profiles or custom passes. Disable to allow timing adjustments.",
+              "key": "preserve_timestamps",
+              "label": "Preserve Timestamps",
+              "type": "toggle"
+            },
+            {
+              "default": true,
+              "description": "Save a host-managed backup snapshot before overwriting an existing subtitle.",
+              "key": "create_backup",
+              "label": "Create Backup Before Overwriting",
+              "type": "toggle"
+            },
+            {
+              "choices": [
+                {
+                  "label": "Overwrite with Backup",
+                  "value": "overwrite_with_backup"
+                },
+                {
+                  "label": "Keep Original and Save Copy",
+                  "value": "keep_original_and_save_copy"
+                }
+              ],
+              "default": "overwrite_with_backup",
+              "description": "Default output behavior when applying a repair.",
+              "key": "default_output_mode",
+              "label": "Default Output Mode",
+              "type": "choice"
+            },
+            {
+              "default": false,
+              "description": "Automatically repair subtitles after they are downloaded or upgraded.",
+              "key": "auto_run_on_download",
+              "label": "Run Automatically on Download",
+              "type": "toggle"
+            },
+            {
+              "default": "",
+              "description": "Optional comma-separated language codes to repair automatically. Leave blank for all languages.",
+              "key": "auto_run_languages",
+              "label": "Languages",
+              "type": "text"
+            },
+            {
+              "default": "",
+              "description": "Optional comma-separated media types (episode, movie, sports, source). Leave blank for all.",
+              "key": "auto_run_media_types",
+              "label": "Media Types",
+              "type": "text"
+            },
+            {
+              "default": 0,
+              "description": "Minimum subtitle score (0 to 100) eligible for automatic repair.",
+              "key": "auto_run_min_score",
+              "label": "Minimum Score",
+              "max": 100,
+              "min": 0,
+              "type": "integer"
+            },
+            {
+              "default": 100,
+              "description": "Maximum subtitle score (0 to 100) eligible for automatic repair.",
+              "key": "auto_run_max_score",
+              "label": "Maximum Score",
+              "max": 100,
+              "min": 0,
+              "type": "integer"
+            },
+            {
+              "default": true,
+              "description": "Skip subtitles created by generated-subtitle or auto-translation providers.",
+              "key": "auto_run_skip_generated",
+              "label": "Skip Generated Subtitles",
+              "type": "toggle"
+            },
+            {
+              "default": false,
+              "description": "Skip subtitles downloaded manually by a user.",
+              "key": "auto_run_skip_manual",
+              "label": "Skip Manual Downloads",
+              "type": "toggle"
+            },
+            {
+              "default": false,
+              "description": "Skip subtitles fetched as upgrades over an existing subtitle.",
+              "key": "auto_run_skip_upgrade",
+              "label": "Skip Upgrades",
+              "type": "toggle"
+            }
+          ]
+        },
+        "settings_page": {
+          "description": "Configure AI-assisted subtitle cleanup backed by AI Subtitle Translator without duplicating credentials.",
+          "sections": [
+            {
+              "description": "Reuses configured connections, spend caps, and failover order from AI Subtitle Translator.",
+              "fields": [
+                {
+                  "default": "",
+                  "description": "Leave blank to follow the AI Subtitle Translator default and failover order.",
+                  "key": "connection_id",
+                  "label": "Connection",
+                  "options_autoload": true,
+                  "options_op": "options",
+                  "placeholder": "Default (AI Subtitle Translator failover order)",
+                  "type": "choice"
+                },
+                {
+                  "default": "",
+                  "description": "Optional model override for the chosen connection. Leave blank to use the connection default.",
+                  "free_text": true,
+                  "key": "model_override",
+                  "label": "Model Override",
+                  "options_depends_on": [
+                    "connection_id"
+                  ],
+                  "options_op": "options",
+                  "placeholder": "Use connection default model",
+                  "type": "choice"
+                }
+              ],
+              "id": "backend",
+              "title": "Backend"
+            },
+            {
+              "description": "Select a built-in repair profile or customize individual cleanup passes.",
+              "fields": [
+                {
+                  "default": "asr_cleanup",
+                  "description": "Controls which cleanup passes run by default.",
+                  "key": "profile",
+                  "label": "Repair Profile",
+                  "options": [
+                    {
+                      "description": "Fix ASR punctuation, capitalization, sentence boundaries, and obvious homophone or grammar errors.",
+                      "label": "ASR Cleanup",
+                      "value": "asr_cleanup"
+                    },
+                    {
+                      "description": "Target Whisper repeat loops and silence or music phantom phrases alongside ASR cleanup.",
+                      "label": "Whisper Hallucination Cleanup",
+                      "value": "whisper_hallucination"
+                    },
+                    {
+                      "description": "Apply balanced line wrapping and light punctuation polish, plus CPS reduction and duration clamping when Preserve Timestamps is disabled.",
+                      "label": "Formatting and Timing",
+                      "value": "formatting_timing"
+                    },
+                    {
+                      "description": "Clean VobSub and PGS OCR artifacts such as look-alike characters, broken diacritics, and stray symbols.",
+                      "label": "OCR Cleanup",
+                      "value": "ocr_cleanup"
+                    },
+                    {
+                      "description": "Combine ASR cleanup, hallucination stripping, OCR cleanup, and line wrapping.",
+                      "label": "Comprehensive",
+                      "value": "comprehensive"
+                    },
+                    {
+                      "description": "Choose each repair pass and numeric threshold manually.",
+                      "label": "Custom",
+                      "value": "custom"
+                    }
+                  ],
+                  "required": true,
+                  "type": "choice"
+                },
+                {
+                  "default": true,
+                  "description": "Fix punctuation, capitalization, sentence boundaries, and obvious grammar errors.",
+                  "key": "fix_punctuation_casing",
+                  "label": "Fix Punctuation and Casing",
+                  "type": "toggle",
+                  "visible_when": {
+                    "profile": "custom"
+                  }
+                },
+                {
+                  "default": false,
+                  "description": "Target repeat loops and phantom filler phrases during silence or music.",
+                  "key": "strip_hallucinations",
+                  "label": "Strip Hallucinations",
+                  "type": "toggle",
+                  "visible_when": {
+                    "profile": "custom"
+                  }
+                },
+                {
+                  "default": false,
+                  "description": "Correct common OCR look-alike errors, broken diacritics, and stray symbols.",
+                  "key": "fix_ocr_artifacts",
+                  "label": "Fix OCR Artifacts",
+                  "type": "toggle",
+                  "visible_when": {
+                    "profile": "custom"
+                  }
+                },
+                {
+                  "default": false,
+                  "description": "Balance subtitle lines to fit the configured character width and line count.",
+                  "key": "fix_line_wrapping",
+                  "label": "Fix Line Wrapping",
+                  "type": "toggle",
+                  "visible_when": {
+                    "profile": "custom"
+                  }
+                },
+                {
+                  "default": 42,
+                  "description": "Target maximum characters per line when wrapping.",
+                  "key": "max_line_chars",
+                  "label": "Max Characters per Line",
+                  "max": 64,
+                  "min": 24,
+                  "step": 1,
+                  "type": "integer",
+                  "visible_when": {
+                    "profile": "custom"
+                  }
+                },
+                {
+                  "default": 2,
+                  "description": "Maximum number of lines allowed per cue.",
+                  "key": "max_lines_per_cue",
+                  "label": "Max Lines per Cue",
+                  "max": 3,
+                  "min": 1,
+                  "step": 1,
+                  "type": "integer",
+                  "visible_when": {
+                    "profile": "custom"
+                  }
+                },
+                {
+                  "default": false,
+                  "description": "Compute bounded deterministic timestamp shifts to reduce reading speed and fix overlaps.",
+                  "key": "fix_timing_cps",
+                  "label": "Adjust Timing and CPS",
+                  "type": "toggle",
+                  "visible_when": {
+                    "profile": "custom"
+                  }
+                },
+                {
+                  "default": 20,
+                  "description": "Target reading speed ceiling in characters per second.",
+                  "key": "target_max_cps",
+                  "label": "Target Max CPS",
+                  "max": 30,
+                  "min": 12,
+                  "step": 1,
+                  "type": "integer",
+                  "visible_when": {
+                    "profile": "custom"
+                  }
+                },
+                {
+                  "default": 500,
+                  "description": "Maximum shift in milliseconds permitted on either end of a cue.",
+                  "key": "max_timing_shift_ms",
+                  "label": "Max Timing Shift (ms)",
+                  "max": 2000,
+                  "min": 0,
+                  "step": 50,
+                  "type": "integer",
+                  "visible_when": {
+                    "profile": "custom"
+                  }
+                },
+                {
+                  "default": "",
+                  "description": "Optional glossary, character names, or style rules inserted strictly as reference data.",
+                  "key": "custom_instructions",
+                  "label": "Custom Instructions",
+                  "max_length": 2000,
+                  "placeholder": "Character names, preferred spellings, or punctuation notes",
+                  "type": "textarea"
+                }
+              ],
+              "id": "profile",
+              "title": "Repair Profile and Passes"
+            },
+            {
+              "description": "Controls batching hints passed to the translator backend.",
+              "fields": [
+                {
+                  "default": 40,
+                  "description": "Target cues per batch, capped by the backend model output budget.",
+                  "key": "chunk_size",
+                  "label": "Chunk Size",
+                  "max": 200,
+                  "min": 10,
+                  "step": 1,
+                  "type": "integer"
+                },
+                {
+                  "default": 3,
+                  "description": "Read-only leading and trailing cues sent around each batch for continuity.",
+                  "key": "overlap_context",
+                  "label": "Overlap Context Cues",
+                  "max": 10,
+                  "min": 0,
+                  "step": 1,
+                  "type": "integer"
+                }
+              ],
+              "id": "chunking",
+              "title": "Chunking and Context"
+            },
+            {
+              "description": "Deterministic checks enforced before any repaired subtitle is returned or saved.",
+              "fields": [
+                {
+                  "default": false,
+                  "description": "When disabled, the exact cue count must be preserved. When enabled alongside a hallucination-stripping pass, flagged cues may be dropped.",
+                  "key": "allow_hallucination_drop",
+                  "label": "Allow Dropping Hallucination Cues",
+                  "type": "toggle"
+                },
+                {
+                  "default": 5,
+                  "description": "Maximum percentage of dialogue cues that may be dropped per file before failing the pass.",
+                  "key": "max_cue_drop_pct",
+                  "label": "Max Dropped Cues (%)",
+                  "max": 25,
+                  "min": 0,
+                  "step": 1,
+                  "type": "integer",
+                  "visible_when": {
+                    "allow_hallucination_drop": true
+                  }
+                },
+                {
+                  "default": 2.5,
+                  "description": "Rejects cues whose output length exceeds min(5000, max(200, ratio * source length)).",
+                  "key": "max_length_ratio",
+                  "label": "Max Length Ratio",
+                  "max": 4.0,
+                  "min": 1.2,
+                  "step": 0.1,
+                  "type": "number"
+                },
+                {
+                  "default": true,
+                  "description": "Shields and strictly restores ASS override blocks and safe inline HTML markup.",
+                  "key": "preserve_formatting_tags",
+                  "label": "Preserve Formatting Tags",
+                  "type": "toggle"
+                },
+                {
+                  "default": true,
+                  "description": "Keeps cue timestamps strictly identical, overriding timing and CPS adjustments from profiles or custom passes. Disable to allow timing adjustments.",
+                  "key": "preserve_timestamps",
+                  "label": "Preserve Timestamps",
+                  "type": "toggle"
+                },
+                {
+                  "default": true,
+                  "description": "Saves a host-managed backup snapshot before overwriting an existing subtitle file.",
+                  "key": "create_backup",
+                  "label": "Create Backup Before Overwriting",
+                  "type": "toggle"
+                },
+                {
+                  "default": "overwrite_with_backup",
+                  "description": "Default output behavior when applying a repair.",
+                  "key": "default_output_mode",
+                  "label": "Default Output Mode",
+                  "options": [
+                    {
+                      "label": "Overwrite with Backup",
+                      "value": "overwrite_with_backup"
+                    },
+                    {
+                      "label": "Keep Original and Save Copy",
+                      "value": "keep_original_and_save_copy"
+                    }
+                  ],
+                  "type": "choice"
+                }
+              ],
+              "id": "integrity",
+              "title": "Integrity Guardrails"
+            },
+            {
+              "description": "Optionally run repair automatically after subtitles are downloaded or upgraded.",
+              "fields": [
+                {
+                  "default": false,
+                  "description": "Subscribe to subtitle download and upgrade events and repair matching files.",
+                  "key": "auto_run_on_download",
+                  "label": "Run Automatically on Download",
+                  "type": "toggle"
+                },
+                {
+                  "default": "",
+                  "description": "Comma-separated language codes (for example en, hu). Leave blank for all languages.",
+                  "key": "auto_run_languages",
+                  "label": "Languages",
+                  "placeholder": "en, hu",
+                  "type": "text",
+                  "visible_when": {
+                    "auto_run_on_download": true
+                  }
+                },
+                {
+                  "default": "",
+                  "description": "Comma-separated media types (episode, movie, sports, source). Leave blank for all.",
+                  "key": "auto_run_media_types",
+                  "label": "Media Types",
+                  "placeholder": "episode, movie",
+                  "type": "text",
+                  "visible_when": {
+                    "auto_run_on_download": true
+                  }
+                },
+                {
+                  "default": 0,
+                  "description": "Minimum subtitle score eligible for automatic repair.",
+                  "key": "auto_run_min_score",
+                  "label": "Minimum Score",
+                  "max": 100,
+                  "min": 0,
+                  "step": 1,
+                  "type": "integer",
+                  "visible_when": {
+                    "auto_run_on_download": true
+                  }
+                },
+                {
+                  "default": 100,
+                  "description": "Maximum subtitle score eligible for automatic repair.",
+                  "key": "auto_run_max_score",
+                  "label": "Maximum Score",
+                  "max": 100,
+                  "min": 0,
+                  "step": 1,
+                  "type": "integer",
+                  "visible_when": {
+                    "auto_run_on_download": true
+                  }
+                },
+                {
+                  "default": true,
+                  "description": "Skip generated subtitles and outputs marked to skip auto-translation.",
+                  "key": "auto_run_skip_generated",
+                  "label": "Skip Generated Subtitles",
+                  "type": "toggle",
+                  "visible_when": {
+                    "auto_run_on_download": true
+                  }
+                },
+                {
+                  "default": false,
+                  "description": "Skip subtitles downloaded manually.",
+                  "key": "auto_run_skip_manual",
+                  "label": "Skip Manual Downloads",
+                  "type": "toggle",
+                  "visible_when": {
+                    "auto_run_on_download": true
+                  }
+                },
+                {
+                  "default": false,
+                  "description": "Skip subtitles downloaded as upgrades.",
+                  "key": "auto_run_skip_upgrade",
+                  "label": "Skip Upgrades",
+                  "type": "toggle",
+                  "visible_when": {
+                    "auto_run_on_download": true
+                  }
+                }
+              ],
+              "id": "auto_run",
+              "title": "Automatic Post-Download"
+            }
+          ],
+          "slug": "ai_repair",
+          "test_action": {
+            "label": "Test AI Backend",
+            "op": "test"
+          },
+          "title": "AI Subtitle Repair"
+        },
+        "settings_version": 1,
+        "source": {
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "plugins/ai_repair",
+          "ref": "main",
+          "repo": "LavX/bazarr-plugin-catalog",
+          "type": "github"
+        },
+        "version": "0.1.0"
+      }
+    },
+    {
+      "manifest": {
         "bundle_sha256": "e3ccd1c706c6335685cc20a3817e837ee2e96efe7703e9278b8cd5b321925091",
         "dependencies": {
           "requirements": [
@@ -135,10 +854,10 @@
             },
             {
               "hashes": [
-                "sha256:8926327225756b6852bd915c121fc5c5dbf9bc7668049c4f2234ac2feb4fde8a"
+                "sha256:3f4e9e0caff8a41666c980f5a0744f51d8b9b3c1b24fddde37c51b574328eec4"
               ],
               "name": "lavx-ai-subtitle-translator",
-              "version": "2.4.0"
+              "version": "2.5.0"
             },
             {
               "hashes": [
@@ -239,6 +958,9 @@
           "macos-arm64",
           "macos-x86_64",
           "windows-x86_64"
+        ],
+        "provides": [
+          "ai_translator.backend.v1"
         ],
         "python_tags": [
           "cp313",
@@ -898,7 +1620,7 @@
                   "default": null,
                   "destination": true,
                   "group": null,
-                  "help": "Inside a container, localhost is the container itself: for a server on your machine use its LAN address or host.docker.internal.",
+                  "help": "Inside a container, localhost is the container itself: for a server on your machine use its LAN address or host.docker.internal. Under a spend cap, local presets reached via Docker Compose or LAN hostnames require localhost or an explicit local IP literal for automatic zero-cost model overrides; otherwise use the configured model with explicit prices.",
                   "help_url": null,
                   "key": "base_url",
                   "label": "Server address",
@@ -1462,7 +2184,7 @@
           "repo": "LavX/bazarr-plugin-catalog",
           "type": "github"
         },
-        "version": "2.4.0"
+        "version": "2.5.0"
       }
     },
     {
@@ -1662,7 +2384,7 @@
     },
     {
       "manifest": {
-        "bundle_sha256": "4d217cf6c0036a0ad9bdc42c895a7a6e658254f5dad82f0e90a532feff95ccea",
+        "bundle_sha256": "1d67402eb831ce809e9839227fcc0159deca76d27eb08a3a603bbc171ae300ed",
         "dependencies": {
           "requirements": [
             {
@@ -1786,7 +2508,7 @@
         "entry_class": "WhisperPlugin",
         "entry_module": "whisper",
         "files": {
-          "whisper.py": "ab088343c48a4449a2c96170cfdf8b975f3d805064ada6e22c6bb43a5036909b"
+          "whisper.py": "9ff721fbfe8faacdedfe209633d67023284f08a9d4699c4d0b69fdf9fa5e728e"
         },
         "id": "whisper",
         "kind": "transcriber",
@@ -2457,7 +3179,7 @@
           "repo": "LavX/bazarr-plugin-catalog",
           "type": "github"
         },
-        "version": "2.4.2"
+        "version": "2.5.0"
       }
     },
     {
@@ -2608,10 +3330,234 @@
         },
         "version": "0.10.1"
       }
+    },
+    {
+      "manifest": {
+        "bundle_sha256": "fbba3070e43f8d2c8fe610a0c82581d619081da71bcda5c58575d93016b7a485",
+        "dependencies": {
+          "requirements": []
+        },
+        "description": "Define and run multi-step subtitle pipelines with conditional gates, fallback branches, scheduled sweeps, event triggers, and authenticated inbound webhooks.",
+        "endpoints": [],
+        "entry_class": "WorkflowPlugin",
+        "entry_module": "workflow",
+        "files": {
+          "ui/app.js": "b28fac5c07d7e1a248770eeee30bd9e709c9e7681d11c7ecd37ed05c3d5f6c08",
+          "ui/graph.js": "ab9ea38fffb77752e8127440b879539d99b2fb30edf70be05404413393bfe6c2",
+          "ui/index.html": "15b46f903cd281aebc54bef2d393a881210303511579e55d07f0f92c8c917115",
+          "ui/inspector.js": "ffc838750c4b89e1df02c7361e32fa781e3d280d54e633a8d38c828cfd9c3ac9",
+          "ui/styles.css": "9577553ed0b883113ca229a5342f29996fb4f44554c4cf559d960cf37f192b56",
+          "workflow.py": "de29edb28b034a8db34222f501fa7fc8c267722f1c11228293374e4b9b1fa0ad",
+          "workflow_lib/__init__.py": "d0172475a3ad71a2b026be26b8b71427c50b3aee37a29c9630d88bf2afdc6d0c",
+          "workflow_lib/executor.py": "87867a82a2ca9381f1e790941854eb8e4a8844ec26d26da0fd3f2995533c9328",
+          "workflow_lib/presets.py": "04568fb625625b9b533cdad8e610e191a3a88f54b3755da323d2df2b89bc92ad",
+          "workflow_lib/schema.py": "99689320915e902c8a9c961ec9a34e785e219c0a58c44dff41c5ce68fa5fa24e",
+          "workflow_lib/state.py": "9ff1bcc5072a75511809ba919c5ed89a42b2c10e18f328d9c94d6593843d066f"
+        },
+        "id": "workflow",
+        "kind": "workflow",
+        "kind_api": "bazarr.workflow.v1",
+        "min_host_version": "2.8.3",
+        "name": "Subtitle Workflows",
+        "permissions": [
+          "data_dir"
+        ],
+        "platforms": [
+          "any"
+        ],
+        "provides": [
+          "workflow.v1"
+        ],
+        "python_tags": [
+          "py3"
+        ],
+        "requires": [
+          "host.media.v1",
+          "host.subtitles.v1",
+          "host.plugins.v1",
+          "host.jobs.v1"
+        ],
+        "runtime": {
+          "artifact": "python",
+          "process": "worker"
+        },
+        "schema_version": 2,
+        "settings": {
+          "fields": [
+            {
+              "default": "[]",
+              "description": "JSON array of workflow definitions.",
+              "key": "workflows_json",
+              "label": "Workflows (JSON)",
+              "type": "text"
+            },
+            {
+              "choices": [
+                {
+                  "label": "Transcribe, Repair, and Translate",
+                  "value": "transcribe_repair_translate"
+                },
+                {
+                  "label": "Sync and Repair",
+                  "value": "sync_repair"
+                },
+                {
+                  "label": "Repair and Translate",
+                  "value": "repair_translate"
+                },
+                {
+                  "label": "Search (with Transcribe Fallback) and Repair",
+                  "value": "search_repair"
+                }
+              ],
+              "default": "transcribe_repair_translate",
+              "description": "Built-in workflow template inserted by the Add Preset button.",
+              "key": "preset_to_add",
+              "label": "Preset Template",
+              "type": "choice"
+            },
+            {
+              "description": "Optional HMAC-SHA256 signing secret checked by Bazarr+ for webhook triggers with require_signature enabled. Never sent to the plugin worker.",
+              "key": "webhook_secret",
+              "label": "Webhook Signing Secret",
+              "required": false,
+              "secret": true,
+              "type": "secret"
+            }
+          ]
+        },
+        "settings_page": {
+          "actions": [
+            {
+              "description": "Append the selected preset template to the workflow definitions JSON.",
+              "heavy": false,
+              "id": "add_preset",
+              "label": "Add Preset",
+              "network": false,
+              "op": "run_action",
+              "params": {
+                "action": "add_preset"
+              },
+              "result_field": "workflows_json",
+              "section": "workflows"
+            },
+            {
+              "description": "Validate every workflow definition, DAG edge, schedule, and trigger without saving.",
+              "heavy": false,
+              "id": "validate_all",
+              "label": "Validate All",
+              "network": false,
+              "op": "run_action",
+              "params": {
+                "action": "validate_all"
+              },
+              "section": "workflows"
+            },
+            {
+              "description": "Show the resolved topological execution plan and check live plugin availability.",
+              "heavy": false,
+              "id": "dry_run_plan",
+              "label": "Dry Run Plan",
+              "network": false,
+              "op": "run_action",
+              "params": {
+                "action": "dry_run_plan"
+              },
+              "section": "workflows"
+            }
+          ],
+          "description": "Configure composable multi-step subtitle pipelines, scheduled sweeps, event triggers, and inbound webhooks.",
+          "sections": [
+            {
+              "description": "Store up to 32 workflow definitions with up to 12 steps and 8 triggers each.",
+              "fields": [
+                {
+                  "default": "transcribe_repair_translate",
+                  "description": "Choose a starter pipeline template and click Add Preset to append it below.",
+                  "key": "preset_to_add",
+                  "label": "Preset Template",
+                  "options": [
+                    {
+                      "description": "Transcribe audio, run AI repair on the transcript, then translate when needed.",
+                      "label": "Transcribe, Repair, and Translate",
+                      "value": "transcribe_repair_translate"
+                    },
+                    {
+                      "description": "Synchronize an existing subtitle to the video, then run formatting and timing repair.",
+                      "label": "Sync and Repair",
+                      "value": "sync_repair"
+                    },
+                    {
+                      "description": "Repair an existing subtitle, then translate it to the requested language.",
+                      "label": "Repair and Translate",
+                      "value": "repair_translate"
+                    },
+                    {
+                      "description": "Search regular subtitle providers, fall back to transcription if none match, then repair.",
+                      "label": "Search (with Transcribe Fallback) and Repair",
+                      "value": "search_repair"
+                    }
+                  ],
+                  "type": "choice"
+                },
+                {
+                  "default": "[]",
+                  "description": "JSON array defining workflows, matching rules, steps, optional scheduled task, and triggers.",
+                  "key": "workflows_json",
+                  "label": "Workflows (JSON)",
+                  "max_length": 65536,
+                  "placeholder": "[]",
+                  "type": "textarea"
+                }
+              ],
+              "id": "workflows",
+              "title": "Workflow Definitions"
+            },
+            {
+              "description": "Used by the host to verify X-Bazarr-Signature-256 HMAC signatures on inbound webhooks.",
+              "fields": [
+                {
+                  "description": "Optional HMAC-SHA256 secret kept strictly inside Bazarr+. The workflow worker never reads or receives this value.",
+                  "host_only": true,
+                  "key": "webhook_secret",
+                  "label": "Webhook Signing Secret (Optional)",
+                  "placeholder": "Shared HMAC signing secret",
+                  "type": "secret"
+                }
+              ],
+              "id": "webhooks",
+              "title": "Inbound Webhooks"
+            }
+          ],
+          "slug": "workflow",
+          "test_action": {
+            "label": "Test Workflows",
+            "op": "test"
+          },
+          "title": "Subtitle Workflows"
+        },
+        "settings_version": 1,
+        "source": {
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "plugins/workflow",
+          "ref": "main",
+          "repo": "LavX/bazarr-plugin-catalog",
+          "type": "github"
+        },
+        "ui": {
+          "entry": "ui/index.html",
+          "settings_panel": {
+            "entry": "ui/index.html",
+            "full_bleed": true,
+            "label": "Subtitle Workflows"
+          }
+        },
+        "version": "0.1.0"
+      }
     }
   ],
   "providers": [],
   "schema_version": 2,
-  "signed_version": 1797329435,
-  "source_commit": "935238b3204c5198c0f7d054ed824aab98d12e3b"
+  "signed_version": 1797690713,
+  "source_commit": "6e578e4c915b327d1cc09b4f522606381271b638"
 }

@@ -453,7 +453,7 @@ class SchemaV03ManifestTests(unittest.TestCase):
         html = b"<!doctype html><html></html>\n"
         built = _build_with_ui(
             {
-                "pages": [{"id": "main", "label": "Main", "entry": "ui//page.html"}],
+                "pages": [{"id": "main", "label": "Main", "entry": "ui/page.html"}],
                 "widgets": [{"id": "card", "label": "Card", "entry": "ui/sub/widget.html"}],
             },
             {"ui/page.html": html, "ui/sub/widget.html": html},
@@ -572,6 +572,28 @@ class SchemaV03ManifestTests(unittest.TestCase):
                 files_map, computed_bundle = manifest_schema.compute_manifest_hashes(manifest, plugin_dir)
                 self.assertEqual(files_map, manifest["files"])
                 self.assertEqual(computed_bundle, expected)
+
+    def test_ui_entry_rejects_non_canonical_and_url_chars_and_null_blocks(self):
+        for bad_entry in (
+            "ui/a//b.html",
+            "ui/a/./b.html",
+            "ui/a#b.html",
+            "ui/a?b.html",
+            "ui/a%20b.html",
+            "ui/a/b.HTML",
+            "ui/.html",
+        ):
+            with self.assertRaises(cli.CatalogError):
+                cli.validate_plugin_ui("demo", {"ui": {"pages": [{"id": "h", "label": "H", "entry": bad_entry}]}})
+        for bad_ui in (
+            {"entry": "ui/index.html", "media_panel": None},
+            {"entry": "ui/index.html", "pages": None},
+            {"entry": "ui/index.html", "pages": [{"id": "h", "label": "H\nI"}]},
+            {"entry": "ui/index.html", "pages": [{"id": "h", "label": "H\x00I"}]},
+            {"entry": "ui/index.html", "pages": [{"id": "h", "label": " " + "a" * 48}]},
+        ):
+            with self.assertRaises(cli.CatalogError):
+                cli.validate_plugin_ui("demo", {"ui": bad_ui})
 
 
 if __name__ == "__main__":

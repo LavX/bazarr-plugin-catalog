@@ -519,7 +519,7 @@ def build_context_pack(
             matched_names.add(e["canonical_name"])
             for s in surfaces:
                 matched_names.add(s)
-        elif ent_obj["entity_type"] in ("person", "team", "athlete", "venue", "jargon"):
+        elif not haystack or ent_obj["entity_type"] in ("person", "team", "athlete", "venue", "jargon"):
             core_cast.append(ent_obj)
 
     # Sort deterministically: trust_tier desc, prominence desc, name asc.

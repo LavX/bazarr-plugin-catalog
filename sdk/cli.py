@@ -1487,7 +1487,13 @@ def _validate_ui_html_entry(where, value, field):
     ):
         raise CatalogError(f"{where} {field} must be a clean relative path under ui/")
     safe_entry = safe_rel_path(value, allow_python=False)
-    if not safe_entry.startswith("ui/") or PurePosixPath(safe_entry).suffix != ".html":
+    filename = PurePosixPath(safe_entry).name
+    if (
+        not safe_entry.startswith("ui/")
+        or not filename.endswith(".html")
+        or len(filename) <= 5
+        or set(filename[:-5]) == {"."}
+    ):
         raise CatalogError(f"{where} {field} must be a relative path under ui/ ending in .html")
     return safe_entry
 
@@ -1528,9 +1534,9 @@ def _validate_ui_slot_items(where, raw_items, kind, *, allowed_keys, max_items, 
 
 def validate_plugin_ui(where, manifest):
     """Validate optional schema-2 plugin 'ui' block (sandboxed static assets under ui/)."""
-    ui = manifest.get("ui")
-    if ui is None:
+    if "ui" not in manifest:
         return
+    ui = manifest["ui"]
     if not isinstance(ui, dict):
         raise CatalogError(f"{where} ui must be an object")
     unknown = sorted(str(k) for k in ui if k not in PLUGIN_UI_KEYS)

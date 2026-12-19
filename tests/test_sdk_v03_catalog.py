@@ -591,6 +591,10 @@ class SchemaV03ManifestTests(unittest.TestCase):
             {"entry": "ui/index.html", "pages": [{"id": "h", "label": "H\nI"}]},
             {"entry": "ui/index.html", "pages": [{"id": "h", "label": "H\x00I"}]},
             {"entry": "ui/index.html", "pages": [{"id": "h", "label": " " + "a" * 48}]},
+            {"entry": "ui/..html"},
+            {"entry": "ui/.html"},
+            {"entry": "ui/...html"},
+            None,
         ):
             with self.assertRaises(cli.CatalogError):
                 cli.validate_plugin_ui("demo", {"ui": bad_ui})

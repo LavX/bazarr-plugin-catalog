@@ -60,10 +60,10 @@
       },
       {
         "hashes": [
-          "sha256:8926327225756b6852bd915c121fc5c5dbf9bc7668049c4f2234ac2feb4fde8a"
+          "sha256:3f4e9e0caff8a41666c980f5a0744f51d8b9b3c1b24fddde37c51b574328eec4"
         ],
         "name": "lavx-ai-subtitle-translator",
-        "version": "2.4.0"
+        "version": "2.5.0"
       },
       {
         "hashes": [
@@ -823,7 +823,7 @@
             "default": null,
             "destination": true,
             "group": null,
-            "help": "Inside a container, localhost is the container itself: for a server on your machine use its LAN address or host.docker.internal.",
+            "help": "Inside a container, localhost is the container itself: for a server on your machine use its LAN address or host.docker.internal. Under a spend cap, local presets reached via Docker Compose or LAN hostnames require localhost or an explicit local IP literal for automatic zero-cost model overrides; otherwise use the configured model with explicit prices.",
             "help_url": null,
             "key": "base_url",
             "label": "Server address",
@@ -1387,5 +1387,5 @@
     "repo": "LavX/bazarr-plugin-catalog",
     "type": "github"
   },
-  "version": "2.4.0"
+  "version": "2.5.0"
 }

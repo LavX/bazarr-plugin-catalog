@@ -1,0 +1,275 @@
+{
+  "bundle_sha256": "99f7a59416aa9e24eb7512b225b1d8d75e9521164e323c589a77480da1f21bb7",
+  "dependencies": {
+    "requirements": []
+  },
+  "description": "Optional on-demand per-title translation memory for movies, series, sports leagues, and sports events with structured character and roster glossaries, T/V address registers, dual FTS5 search, pure-Python hybrid vector retrieval, and AI-only context-aware translation. Runs offline with zero network permissions.",
+  "endpoints": [],
+  "entry_class": "ContextMemoryStorePlugin",
+  "entry_module": "context_memory",
+  "files": {
+    "cm_matching.py": "7d94ef41f51e449844151009d9fb55ccc1ff4608d7f8fe5afa447070f47a8806",
+    "cm_retrieval.py": "2041fd15c9e93984d0007ebeacb7b33365df6feda926c99746f84b99d72d4c70",
+    "cm_security.py": "81479cb3e67b2e704b0b0c25664259844f34f8062d5b84c4b3697a37618c3714",
+    "cm_storage.py": "d787fb301254d54fb2e81703cb739888e9bdc406c33f4cce694224817816db7d",
+    "cm_subtitles.py": "46a4e12e2b40b4d047acc590c1df19430da3e051deaa4080e80962816108a685",
+    "cm_tmdb.py": "bbcc7ed70a44242ccb38d7acedcb6d442d8f4e5fb3f68c98759c03ff74cc78ba",
+    "context_memory.py": "7972c82272709dc6be92422e5e27f4e2f0c2a2daefed883afcab2300370ef331",
+    "ui/app.js": "2f9352f37e90284b73c214aabd955c7c224e07b38f4022b1cc3bfa5cb51c082f",
+    "ui/index.html": "924fa7cee10314400ffbe17fa8a38870b05d81e403b01ba771a4fb7f139efdbb",
+    "ui/styles.css": "b35e69034203d588feea045551a89a879bfb8d0a840a3c54d7dce723ffe9d35f"
+  },
+  "id": "context_memory",
+  "kind": "extension",
+  "kind_api": "bazarr.extension.v1",
+  "min_host_version": "2.8.3",
+  "min_sdk_version": "0.3.0",
+  "name": "Per-Title Context Memory",
+  "permissions": [
+    "data_dir"
+  ],
+  "platforms": [
+    "any"
+  ],
+  "provides": [
+    "context_memory.v1"
+  ],
+  "python_tags": [
+    "py3"
+  ],
+  "requires": [
+    "host.ai_transform.v1",
+    "host.events.v1",
+    "host.jobs.v1",
+    "host.media.v1",
+    "host.plugins.v1",
+    "host.subtitles.v1"
+  ],
+  "runtime": {
+    "artifact": "python",
+    "process": "worker"
+  },
+  "schema_version": 2,
+  "settings": {
+    "fields": [
+      {
+        "default": false,
+        "description": "Bootstrap Context Memory automatically when new media is imported. Off by default for explicit on-demand use.",
+        "key": "auto_translate_opt_in",
+        "label": "Auto-Bootstrap on Media Import",
+        "type": "toggle"
+      },
+      {
+        "default": 550,
+        "description": "Default token ceiling for injected per-title context packs (capped at 250 tokens for small <= 8K context models).",
+        "key": "default_token_budget",
+        "label": "Default Token Budget",
+        "max": 1000,
+        "min": 120,
+        "type": "integer"
+      },
+      {
+        "default": "",
+        "description": "Optional default AI Subtitle Translator connection for context-aware translation and extraction. Leave blank to follow host default order.",
+        "key": "default_connection_id",
+        "label": "Default AI Connection",
+        "type": "options"
+      },
+      {
+        "default": "",
+        "description": "Optional model override for the selected AI Subtitle Translator connection.",
+        "key": "default_model_override",
+        "label": "Default Model Override",
+        "type": "options"
+      },
+      {
+        "default": 40,
+        "description": "Number of subtitle cues sent per AI translation batch.",
+        "key": "translation_chunk_size",
+        "label": "Translation Batch Size",
+        "max": 120,
+        "min": 10,
+        "type": "integer"
+      },
+      {
+        "default": false,
+        "description": "Use configured host AI connections out-of-band to extract candidate names and distill wiki prose into the Review Inbox.",
+        "key": "enable_llm_extraction",
+        "label": "Enable Out-of-Band LLM Extraction",
+        "type": "toggle"
+      },
+      {
+        "default": true,
+        "description": "Use optional embeddings from External Context Sources with pure-Python hybrid RRF ranking on titles with more than 30 approved Fact Cards. Falls back to FTS5 when unconfigured.",
+        "key": "enable_vector_retrieval",
+        "label": "Enable Hybrid Vector Retrieval",
+        "type": "toggle"
+      },
+      {
+        "default": false,
+        "description": "Optionally attach up to 2 compact per-batch lore notes without altering the cached system prompt.",
+        "key": "enable_batch_recall",
+        "label": "Enable Per-Batch Lore Recall",
+        "type": "toggle"
+      },
+      {
+        "default": 512,
+        "description": "Requested embedding vector dimensions stored as compact int8 blobs.",
+        "key": "vector_dimensions",
+        "label": "Vector Dimensions",
+        "max": 3072,
+        "min": 64,
+        "type": "integer"
+      }
+    ]
+  },
+  "settings_page": {
+    "actions": [
+      {
+        "description": "Prune stale candidates and reclaim SQLite space incrementally without full VACUUM disk spikes.",
+        "heavy": false,
+        "id": "compact_store",
+        "label": "Compact Storage",
+        "network": false,
+        "op": "run_action",
+        "params": {
+          "action": "compact"
+        },
+        "section": "retrieval"
+      }
+    ],
+    "description": "Per-movie, per-series, and per-sports-league glossaries, rosters, registers, distilled lore, and context-aware AI subtitle translation",
+    "sections": [
+      {
+        "description": "Control context pack sizing, default AI Subtitle Translator backend selection, and on-demand translation behavior.",
+        "fields": [
+          {
+            "default": false,
+            "description": "Off by default. When enabled, Context Memory runs local Season Pre-Scan when new media is imported.",
+            "key": "auto_translate_opt_in",
+            "label": "Auto-Bootstrap on Media Import",
+            "type": "toggle"
+          },
+          {
+            "default": 550,
+            "description": "Default token budget per episode (automatically reduced to 250 tokens on models with <= 8K context windows).",
+            "key": "default_token_budget",
+            "label": "Default Token Budget",
+            "max": 1000,
+            "min": 120,
+            "step": 50,
+            "type": "integer"
+          },
+          {
+            "default": "",
+            "description": "Default AI Subtitle Translator connection (only ai_translator.backend.v1 connections are selectable).",
+            "key": "default_connection_id",
+            "label": "Default AI Connection",
+            "options_autoload": true,
+            "options_op": "options",
+            "placeholder": "Default (AI Subtitle Translator failover order)",
+            "type": "choice"
+          },
+          {
+            "default": "",
+            "description": "Optional model override for the selected AI connection.",
+            "free_text": true,
+            "key": "default_model_override",
+            "label": "Default Model Override",
+            "options_depends_on": [
+              "default_connection_id"
+            ],
+            "options_op": "options",
+            "placeholder": "Use connection default model",
+            "type": "choice"
+          },
+          {
+            "default": 40,
+            "description": "Subtitle cues translated per batch request.",
+            "key": "translation_chunk_size",
+            "label": "Translation Batch Size",
+            "max": 120,
+            "min": 10,
+            "step": 5,
+            "type": "integer"
+          }
+        ],
+        "id": "general",
+        "title": "Translation and Injection"
+      },
+      {
+        "description": "Optional host-mediated AI extraction and pure-Python hybrid vector retrieval over approved Fact Cards.",
+        "fields": [
+          {
+            "default": false,
+            "description": "Extract post-translation candidates and distill wiki prose into the quarantined Review Inbox via host AI connections.",
+            "key": "enable_llm_extraction",
+            "label": "Enable Out-of-Band LLM Extraction",
+            "type": "toggle"
+          },
+          {
+            "default": true,
+            "description": "Use optional embeddings from External Context Sources with hybrid RRF when a title has over 30 approved Fact Cards. Automatically falls back to FTS5 when unavailable.",
+            "key": "enable_vector_retrieval",
+            "label": "Enable Hybrid Vector Retrieval",
+            "type": "toggle"
+          },
+          {
+            "default": false,
+            "description": "Attach up to 2 compact per-batch lore notes while keeping the system prompt cache-invariant.",
+            "key": "enable_batch_recall",
+            "label": "Enable Per-Batch Lore Recall",
+            "type": "toggle"
+          },
+          {
+            "default": 512,
+            "description": "Compact int8 vector dimensions requested when semantic embeddings are enabled.",
+            "key": "vector_dimensions",
+            "label": "Vector Dimensions",
+            "max": 3072,
+            "min": 64,
+            "step": 64,
+            "type": "integer",
+            "visible_when": {
+              "enable_vector_retrieval": [
+                true
+              ]
+            }
+          }
+        ],
+        "id": "retrieval",
+        "title": "Extraction and Vector Retrieval"
+      }
+    ],
+    "slug": "context_memory",
+    "test_action": {
+      "label": "Check Storage and Capabilities",
+      "op": "test"
+    },
+    "title": "Per-Title Context Memory"
+  },
+  "settings_version": 1,
+  "source": {
+    "commit": "0000000000000000000000000000000000000000",
+    "path": "plugins/context_memory",
+    "ref": "main",
+    "repo": "LavX/bazarr-plugin-catalog",
+    "type": "github"
+  },
+  "ui": {
+    "entry": "ui/index.html",
+    "media_panel": {
+      "icon": "database",
+      "label": "Context Memory",
+      "media_types": [
+        "movie",
+        "series",
+        "episode",
+        "source",
+        "sports",
+        "sports_event"
+      ]
+    }
+  },
+  "version": "1.0.0"
+}

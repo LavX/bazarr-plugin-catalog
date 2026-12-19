@@ -1,5 +1,5 @@
 {
-  "bundle_sha256": "5f2775a45aeec8bdab381c7b86056f2e2f9e90a13e1eae70ad2cda7efc4da4dd",
+  "bundle_sha256": "949e6f35f7b2b596d3f3241f1887f32f457190b0169d7214eebe8b68ae405495",
   "dependencies": {
     "requirements": [
       {
@@ -16,7 +16,7 @@
   "entry_class": "AiRepairPlugin",
   "entry_module": "ai_repair",
   "files": {
-    "ai_repair.py": "33a05fedb7ca1454fd528cf5e90c01d001810c37788337f213e10c1ce9ccea30"
+    "ai_repair.py": "25d8a14b38c9655805ea4c73883231366c02aa02e79cf81248a4cddb257a0859"
   },
   "id": "ai_repair",
   "kind": "post_processor",
@@ -35,6 +35,7 @@
   ],
   "requires": [
     "host.ai_transform.v1",
+    "host.plugins.v1",
     "host.subtitles.v1"
   ],
   "runtime": {
@@ -57,6 +58,13 @@
         "key": "model_override",
         "label": "Model Override",
         "type": "options"
+      },
+      {
+        "default": true,
+        "description": "Query the optional Per-Title Context Memory plugin when installed to fix ASR or OCR misspellings of canonical character names, teams, venues, and domain jargon.",
+        "key": "use_context_memory",
+        "label": "Use Per-Title Context Memory",
+        "type": "toggle"
       },
       {
         "choices": [
@@ -340,6 +348,13 @@
             "options_op": "options",
             "placeholder": "Use connection default model",
             "type": "choice"
+          },
+          {
+            "default": true,
+            "description": "When the optional Per-Title Context Memory plugin is installed, inject verified character names, rosters, venues, and jargon as an ASR/OCR spelling reference.",
+            "key": "use_context_memory",
+            "label": "Use Per-Title Context Memory",
+            "type": "toggle"
           }
         ],
         "id": "backend",

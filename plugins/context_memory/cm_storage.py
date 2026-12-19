@@ -1,0 +1,2190 @@
+"""SQLite WAL storage engine for Context Memory (auto_vacuum=INCREMENTAL, BEGIN IMMEDIATE, dual FTS5, 40/50 MiB guard)."""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterator
+
+from cm_matching import detect_script
+from cm_security import (
+    MAX_FACT_SUMMARY_CHARS,
+    MAX_NAME_CHARS,
+    MAX_NOTE_CHARS,
+    MAX_ROLE_CHARS,
+    VALID_ENTITY_TYPES,
+    VALID_FACT_CATEGORIES,
+    VALID_TRUST_TIERS,
+    can_overwrite,
+    clean_text,
+    fingerprint_text,
+    normalize_gender,
+    normalize_lang,
+    sanitize_pack_export_entry,
+    trust_rank,
+    validate_no_injection,
+)
+
+DB_FILENAME = "context_memory.sqlite"
+SCHEMA_VERSION = "2"
+PACK_SCHEMA = "bazarr.context_memory.pack.v1"
+
+MAX_ENTITIES_PER_TITLE = 500
+MAX_FACT_CARDS_PER_TITLE = 300
+
+WARN_BYTES = 40 * 1024 * 1024      # 40 MiB warning threshold
+LIMIT_BYTES = 50 * 1024 * 1024     # 50 MiB auto-compaction trigger
+TARGET_BYTES = 45 * 1024 * 1024    # 45 MiB post-compaction target
+HARD_CAP_BYTES = 64 * 1024 * 1024  # 64 MiB host PROBE_COPY_MAX_BYTES ceiling
+
+
+def _ensure_dir(path: Path) -> None:
+    """Create data_dir using bazarr_plugin_sdk.fs when available (seccomp-safe)."""
+    try:
+        from bazarr_plugin_sdk import fs as sdk_fs  # type: ignore[import-not-found]
+        if hasattr(sdk_fs, "ensure_dir"):
+            sdk_fs.ensure_dir(path)
+            return
+    except Exception:
+        pass
+    os.makedirs(path, exist_ok=True)
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def canonical_title_key(media: dict[str, Any]) -> str:
+    """Compute canonical title_key across all 4 Bazarr+ owner kinds (Radarr, Sonarr, Local, Sportarr)."""
+    if media.get("title_key"):
+        return clean_text(str(media["title_key"]), max_chars=128)
+    media_type = str(media.get("media_type") or media.get("type") or "movie").strip().lower()
+    if media_type in ("episode", "show", "tv"):
+        media_type = "series"
+    elif media_type in ("source_group", "local"):
+        media_type = "source"
+    elif media_type in ("sports", "sports_event", "sports_operation", "sport"):
+        entity = str(media.get("entity") or "").strip().lower()
+        if not entity:
+            entity = "event" if media_type == "sports_event" else "event"
+        if entity not in ("league", "event"):
+            entity = "event"
+        owner_id = str(
+            media.get("owner_id")
+            or media.get("media_id")
+            or media.get("sportarr_event_id")
+            or media.get("sportarr_league_id")
+            or media.get("id")
+            or "unknown"
+        ).strip()
+        arr_inst = str(media.get("arr_instance_id") if media.get("arr_instance_id") is not None else "").strip()
+        if arr_inst:
+            return f"sports:{entity}:{arr_inst}:{owner_id}"
+        return f"sports:{entity}:{owner_id}"
+
+    tvdb_id = str(media.get("tvdb_id") or media.get("tvdbId") or "").strip()
+    tmdb_id = str(media.get("tmdb_id") or media.get("tmdbId") or "").strip()
+    imdb_id = str(media.get("imdb_id") or media.get("imdbId") or "").strip()
+
+    if media_type == "series" and tvdb_id and tvdb_id != "0":
+        return f"series:tvdb:{tvdb_id}"
+    if tmdb_id and tmdb_id != "0":
+        prefix = "series" if media_type == "series" else "movie"
+        return f"{prefix}:tmdb:{tmdb_id}"
+    if imdb_id:
+        prefix = "series" if media_type == "series" else "movie"
+        return f"{prefix}:imdb:{imdb_id}"
+
+    owner_kind = str(media.get("owner_kind") or media_type or "local").strip().lower()
+    owner_id = str(
+        media.get("owner_id")
+        or media.get("media_id")
+        or media.get("series_id")
+        or media.get("movie_id")
+        or media.get("radarr_id")
+        or media.get("sonarr_series_id")
+        or "unknown"
+    ).strip()
+    arr_inst = str(media.get("arr_instance_id") or "").strip()
+    if arr_inst:
+        return f"local:{owner_kind}:{arr_inst}:{owner_id}"
+    return f"local:{owner_kind}:{owner_id}"
+
+
+def owner_binding_key(media: dict[str, Any]) -> tuple[str, str, str] | None:
+    """Extract (owner_kind, owner_id, arr_instance_id) when present."""
+    owner_kind = str(media.get("owner_kind") or "").strip().lower()
+    media_type = str(media.get("media_type") or media.get("type") or "").strip().lower()
+    if not owner_kind:
+        if media.get("radarr_id") is not None or media_type == "movie":
+            owner_kind = "radarr"
+        elif media.get("sonarr_series_id") is not None or media_type in ("series", "episode"):
+            owner_kind = "sonarr"
+        elif media_type in ("source", "source_group", "local"):
+            owner_kind = "local"
+        elif media_type in ("sports", "sports_event", "sports_operation", "sport"):
+            entity = str(media.get("entity") or "").strip().lower()
+            owner_kind = "sportarr_league" if entity == "league" else "sportarr"
+    owner_id = (
+        media.get("owner_id")
+        if media.get("owner_id") is not None
+        else media.get("media_id")
+        if media.get("media_id") is not None
+        else media.get("radarr_id")
+        if media.get("radarr_id") is not None
+        else media.get("sonarr_series_id")
+    )
+    if not owner_kind or owner_id is None or str(owner_id).strip() == "":
+        return None
+    arr_inst = str(media.get("arr_instance_id") or "").strip()
+    return owner_kind, str(owner_id).strip(), arr_inst
+
+
+_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS titles (
+    title_key TEXT PRIMARY KEY,
+    media_type TEXT NOT NULL DEFAULT 'movie',
+    title TEXT NOT NULL DEFAULT '',
+    original_title TEXT NOT NULL DEFAULT '',
+    year INTEGER,
+    original_lang TEXT NOT NULL DEFAULT '',
+    overview TEXT NOT NULL DEFAULT '',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    tmdb_id TEXT NOT NULL DEFAULT '',
+    tvdb_id TEXT NOT NULL DEFAULT '',
+    imdb_id TEXT NOT NULL DEFAULT '',
+    parent_title_key TEXT NOT NULL DEFAULT '',
+    sport TEXT NOT NULL DEFAULT '',
+    drift_flagged INTEGER NOT NULL DEFAULT 0,
+    drift_detail TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS title_bindings (
+    owner_kind TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    arr_instance_id TEXT NOT NULL DEFAULT '',
+    title_key TEXT NOT NULL REFERENCES titles(title_key) ON DELETE CASCADE,
+    bound_tmdb_id TEXT NOT NULL DEFAULT '',
+    bound_tvdb_id TEXT NOT NULL DEFAULT '',
+    bound_imdb_id TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (owner_kind, owner_id, arr_instance_id)
+);
+
+CREATE TABLE IF NOT EXISTS external_bindings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title_key TEXT NOT NULL REFERENCES titles(title_key) ON DELETE CASCADE,
+    provider TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    season_from INTEGER NOT NULL DEFAULT 0,
+    season_to INTEGER NOT NULL DEFAULT 0,
+    verified INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    UNIQUE(title_key, provider, external_id, season_from, season_to)
+);
+
+CREATE TABLE IF NOT EXISTS entities (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title_key TEXT NOT NULL REFERENCES titles(title_key) ON DELETE CASCADE,
+    canonical_name TEXT NOT NULL,
+    entity_type TEXT NOT NULL DEFAULT 'person',
+    gender TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT '',
+    short_desc TEXT NOT NULL DEFAULT '',
+    prominence REAL NOT NULL DEFAULT 0.0,
+    trust_tier TEXT NOT NULL DEFAULT 'candidate',
+    distinct_episodes_json TEXT NOT NULL DEFAULT '[]',
+    origin TEXT NOT NULL DEFAULT 'metadata',
+    source_kind TEXT NOT NULL DEFAULT '',
+    model_id TEXT NOT NULL DEFAULT '',
+    source_sub_sha256 TEXT NOT NULL DEFAULT '',
+    license_info TEXT NOT NULL DEFAULT '',
+    stale INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(title_key, canonical_name COLLATE NOCASE)
+);
+
+CREATE TABLE IF NOT EXISTS entity_aliases (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entity_id INTEGER NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+    title_key TEXT NOT NULL REFERENCES titles(title_key) ON DELETE CASCADE,
+    lang TEXT NOT NULL DEFAULT '',
+    surface_form TEXT NOT NULL,
+    script TEXT NOT NULL DEFAULT 'latin',
+    is_canonical INTEGER NOT NULL DEFAULT 0,
+    trust_tier TEXT NOT NULL DEFAULT 'candidate',
+    UNIQUE(entity_id, lang, surface_form COLLATE NOCASE)
+);
+
+CREATE TABLE IF NOT EXISTS glossary_rules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title_key TEXT NOT NULL REFERENCES titles(title_key) ON DELETE CASCADE,
+    entity_id INTEGER REFERENCES entities(id) ON DELETE SET NULL,
+    source_lang TEXT NOT NULL DEFAULT '',
+    target_lang TEXT NOT NULL,
+    source_term TEXT NOT NULL,
+    target_term TEXT NOT NULL DEFAULT '',
+    dnt INTEGER NOT NULL DEFAULT 0,
+    note TEXT NOT NULL DEFAULT '',
+    trust_tier TEXT NOT NULL DEFAULT 'candidate',
+    origin TEXT NOT NULL DEFAULT 'user',
+    source_kind TEXT NOT NULL DEFAULT '',
+    model_id TEXT NOT NULL DEFAULT '',
+    source_sub_sha256 TEXT NOT NULL DEFAULT '',
+    license_info TEXT NOT NULL DEFAULT '',
+    stale INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(title_key, source_lang, target_lang, source_term COLLATE NOCASE)
+);
+
+CREATE TABLE IF NOT EXISTS register_rules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title_key TEXT NOT NULL REFERENCES titles(title_key) ON DELETE CASCADE,
+    from_entity TEXT NOT NULL,
+    to_entity TEXT NOT NULL,
+    target_lang TEXT NOT NULL,
+    register TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    trust_tier TEXT NOT NULL DEFAULT 'candidate',
+    origin TEXT NOT NULL DEFAULT 'user',
+    source_kind TEXT NOT NULL DEFAULT '',
+    model_id TEXT NOT NULL DEFAULT '',
+    source_sub_sha256 TEXT NOT NULL DEFAULT '',
+    stale INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(title_key, from_entity COLLATE NOCASE, to_entity COLLATE NOCASE, target_lang)
+);
+
+CREATE TABLE IF NOT EXISTS fact_cards (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title_key TEXT NOT NULL REFERENCES titles(title_key) ON DELETE CASCADE,
+    category TEXT NOT NULL DEFAULT 'lore',
+    subject_entities_json TEXT NOT NULL DEFAULT '[]',
+    season_from INTEGER NOT NULL DEFAULT 0,
+    episode_from INTEGER NOT NULL DEFAULT 0,
+    summary TEXT NOT NULL,
+    summary_fingerprint TEXT NOT NULL,
+    trust_tier TEXT NOT NULL DEFAULT 'candidate',
+    origin TEXT NOT NULL DEFAULT 'external_prose',
+    source_kind TEXT NOT NULL DEFAULT '',
+    external_url TEXT NOT NULL DEFAULT '',
+    license_info TEXT NOT NULL DEFAULT '',
+    model_id TEXT NOT NULL DEFAULT '',
+    source_sub_sha256 TEXT NOT NULL DEFAULT '',
+    content_sha256 TEXT NOT NULL DEFAULT '',
+    stale INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(title_key, summary_fingerprint)
+);
+
+CREATE TABLE IF NOT EXISTS fact_vectors (
+    card_id INTEGER PRIMARY KEY REFERENCES fact_cards(id) ON DELETE CASCADE,
+    title_key TEXT NOT NULL REFERENCES titles(title_key) ON DELETE CASCADE,
+    embed_model TEXT NOT NULL,
+    embed_dim INTEGER NOT NULL,
+    scale_f32 REAL NOT NULL,
+    vec_int8_blob BLOB NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS provenance (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title_key TEXT NOT NULL REFERENCES titles(title_key) ON DELETE CASCADE,
+    record_type TEXT NOT NULL,
+    record_id INTEGER NOT NULL,
+    origin TEXT NOT NULL,
+    source_kind TEXT NOT NULL DEFAULT '',
+    external_url TEXT NOT NULL DEFAULT '',
+    model_id TEXT NOT NULL DEFAULT '',
+    source_sub_sha256 TEXT NOT NULL DEFAULT '',
+    content_sha256 TEXT NOT NULL DEFAULT '',
+    season INTEGER NOT NULL DEFAULT 0,
+    episode INTEGER NOT NULL DEFAULT 0,
+    confidence REAL NOT NULL DEFAULT 0.0,
+    stale INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS fact_cards_fts_u61 USING fts5(
+    title_key UNINDEXED,
+    card_id UNINDEXED,
+    summary,
+    entities_text,
+    tokenize='unicode61 remove_diacritics 2'
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS fact_cards_fts_tri USING fts5(
+    title_key UNINDEXED,
+    card_id UNINDEXED,
+    summary,
+    entities_text,
+    tokenize='trigram'
+);
+
+CREATE INDEX IF NOT EXISTS idx_entities_title ON entities(title_key, trust_tier);
+CREATE INDEX IF NOT EXISTS idx_aliases_title ON entity_aliases(title_key, lang);
+CREATE INDEX IF NOT EXISTS idx_glossary_title_lang ON glossary_rules(title_key, target_lang, trust_tier);
+CREATE INDEX IF NOT EXISTS idx_register_title_lang ON register_rules(title_key, target_lang, trust_tier);
+CREATE INDEX IF NOT EXISTS idx_facts_title_tier ON fact_cards(title_key, trust_tier, season_from);
+CREATE INDEX IF NOT EXISTS idx_vectors_title_model ON fact_vectors(title_key, embed_model);
+CREATE INDEX IF NOT EXISTS idx_prov_title_sha ON provenance(title_key, source_sub_sha256);
+"""
+
+
+class ContextMemoryStore:
+    """Thread-safe, WAL-enabled SQLite store inside plugin data_dir."""
+
+    def __init__(
+        self,
+        data_dir: str | Path,
+        *,
+        warn_bytes: int = WARN_BYTES,
+        limit_bytes: int = LIMIT_BYTES,
+        target_bytes: int = TARGET_BYTES,
+        hard_cap_bytes: int = HARD_CAP_BYTES,
+    ) -> None:
+        self.data_dir = Path(data_dir)
+        _ensure_dir(self.data_dir)
+        self.db_path = self.data_dir / DB_FILENAME
+        self.warn_bytes = warn_bytes
+        self.limit_bytes = limit_bytes
+        self.target_bytes = target_bytes
+        self.hard_cap_bytes = hard_cap_bytes
+        self._init_db()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(
+            str(self.db_path),
+            timeout=5.0,
+            isolation_level=None,  # explicit BEGIN IMMEDIATE on every write
+            check_same_thread=False,
+        )
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON;")
+        conn.execute("PRAGMA busy_timeout = 5000;")
+        conn.execute("PRAGMA synchronous = NORMAL;")
+        conn.execute("PRAGMA temp_store = MEMORY;")
+        return conn
+
+    def _init_db(self) -> None:
+        conn = self._connect()
+        try:
+            # auto_vacuum=INCREMENTAL must be configured before initial schema creation.
+            mode = conn.execute("PRAGMA auto_vacuum;").fetchone()[0]
+            if mode == 0:
+                existing = conn.execute(
+                    "SELECT count(*) FROM sqlite_master WHERE type='table';"
+                ).fetchone()[0]
+                if existing == 0:
+                    conn.execute("PRAGMA auto_vacuum = INCREMENTAL;")
+            conn.execute("PRAGMA journal_mode = WAL;")
+            conn.execute("BEGIN IMMEDIATE;")
+            try:
+                for stmt in _SCHEMA_SQL.split(";"):
+                    s = stmt.strip()
+                    if s:
+                        conn.execute(s + ";")
+                # Idempotent schema migration for existing v2 DBs (sports league inheritance + sport label).
+                existing_cols = {
+                    row["name"] for row in conn.execute("PRAGMA table_info(titles);").fetchall()
+                }
+                if "parent_title_key" not in existing_cols:
+                    conn.execute("ALTER TABLE titles ADD COLUMN parent_title_key TEXT NOT NULL DEFAULT '';")
+                if "sport" not in existing_cols:
+                    conn.execute("ALTER TABLE titles ADD COLUMN sport TEXT NOT NULL DEFAULT '';")
+                conn.execute(
+                    "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?);",
+                    (SCHEMA_VERSION,),
+                )
+                conn.execute("COMMIT;")
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
+        finally:
+            conn.close()
+
+    @contextmanager
+    def read_conn(self) -> Iterator[sqlite3.Connection]:
+        conn = self._connect()
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    @contextmanager
+    def write_tx(self) -> Iterator[sqlite3.Connection]:
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE;")
+            try:
+                yield conn
+                conn.execute("COMMIT;")
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
+        finally:
+            conn.close()
+
+    # ------------------------------------------------------------------ storage & compaction
+
+    def db_size_bytes(self) -> int:
+        total = 0
+        for suffix in ("", "-wal", "-shm"):
+            p = Path(f"{self.db_path}{suffix}")
+            try:
+                if p.exists():
+                    total += p.stat().st_size
+            except OSError:
+                pass
+        return total
+
+    def storage_status(self) -> dict[str, Any]:
+        db_bytes = self.db_size_bytes()
+        if db_bytes >= self.limit_bytes:
+            state = "compacting"
+        elif db_bytes >= self.warn_bytes:
+            state = "warning"
+        else:
+            state = "ok"
+        return {
+            "db_bytes": db_bytes,
+            "warn_bytes": self.warn_bytes,
+            "limit_bytes": self.limit_bytes,
+            "hard_cap_bytes": self.hard_cap_bytes,
+            "status": state,
+        }
+
+    def compact(self, *, force: bool = False, pages_per_step: int = 256) -> dict[str, Any]:
+        """Reclaim space safely via incremental_vacuum + wal_checkpoint(TRUNCATE).
+
+        Never invokes full VACUUM (which spikes disk usage 2x under the 64 MiB probe wall).
+        Prunes oldest unpinned stale/candidate/external_prose entries when above limit_bytes.
+        """
+        before = self.db_size_bytes()
+        pruned_cards = 0
+        pruned_entities = 0
+        pruned_glossary = 0
+        pruned_provenance = 0
+
+        if force or before >= self.limit_bytes:
+            with self.write_tx() as conn:
+                # 1. Remove stale candidates first (never pinned/metadata).
+                cur = conn.execute(
+                    "DELETE FROM fact_cards WHERE stale = 1 AND trust_tier = 'candidate';"
+                )
+                pruned_cards += cur.rowcount
+                cur = conn.execute(
+                    "DELETE FROM glossary_rules WHERE stale = 1 AND trust_tier = 'candidate';"
+                )
+                pruned_glossary += cur.rowcount
+                cur = conn.execute(
+                    "DELETE FROM entities WHERE stale = 1 AND trust_tier = 'candidate';"
+                )
+                pruned_entities += cur.rowcount
+                cur = conn.execute("DELETE FROM provenance WHERE stale = 1;")
+                pruned_provenance += cur.rowcount
+                self._resync_deleted_fts(conn)
+
+            self._incremental_reclaim(pages_per_step)
+
+            # 2. If still above target_bytes, LRU-evict oldest unpinned candidate / external_prose cards.
+            rounds = 0
+            while self.db_size_bytes() > self.target_bytes and rounds < 20:
+                rounds += 1
+                with self.write_tx() as conn:
+                    rows = conn.execute(
+                        """
+                        SELECT id FROM fact_cards
+                        WHERE trust_tier NOT IN ('pinned', 'metadata', 'human_sub', 'banned')
+                          AND (origin IN ('external_prose', 'ai_translated', 'external_pack') OR trust_tier = 'candidate')
+                        ORDER BY updated_at ASC
+                        LIMIT 100;
+                        """
+                    ).fetchall()
+                    if not rows:
+                        # Also prune oldest non-pinned candidate entities/glossary if cards exhausted.
+                        g_rows = conn.execute(
+                            "SELECT id FROM glossary_rules WHERE trust_tier = 'candidate' ORDER BY updated_at ASC LIMIT 100;"
+                        ).fetchall()
+                        e_rows = conn.execute(
+                            "SELECT id FROM entities WHERE trust_tier = 'candidate' ORDER BY updated_at ASC LIMIT 100;"
+                        ).fetchall()
+                        if not g_rows and not e_rows:
+                            break
+                        if g_rows:
+                            ids = [r["id"] for r in g_rows]
+                            conn.execute(
+                                f"DELETE FROM glossary_rules WHERE id IN ({','.join('?' * len(ids))});", ids
+                            )
+                            pruned_glossary += len(ids)
+                        if e_rows:
+                            ids = [r["id"] for r in e_rows]
+                            conn.execute(
+                                f"DELETE FROM entities WHERE id IN ({','.join('?' * len(ids))});", ids
+                            )
+                            pruned_entities += len(ids)
+                    else:
+                        ids = [r["id"] for r in rows]
+                        conn.execute(
+                            f"DELETE FROM fact_cards WHERE id IN ({','.join('?' * len(ids))});", ids
+                        )
+                        pruned_cards += len(ids)
+                        self._resync_deleted_fts(conn)
+                self._incremental_reclaim(pages_per_step)
+        else:
+            self._incremental_reclaim(pages_per_step)
+
+        after = self.db_size_bytes()
+        return {
+            "ok": True,
+            "before_bytes": before,
+            "after_bytes": after,
+            "reclaimed_bytes": max(0, before - after),
+            "pruned": {
+                "fact_cards": pruned_cards,
+                "entities": pruned_entities,
+                "glossary": pruned_glossary,
+                "provenance": pruned_provenance,
+            },
+            "storage": self.storage_status(),
+        }
+
+    def _incremental_reclaim(self, pages: int) -> None:
+        conn = self._connect()
+        try:
+            # PRAGMA incremental_vacuum and wal_checkpoint must be stepped via fetchall() in sqlite3.
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);").fetchall()
+            conn.execute(f"PRAGMA incremental_vacuum({max(1, int(pages))});").fetchall()
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);").fetchall()
+        finally:
+            conn.close()
+
+    def _maybe_auto_compact(self) -> None:
+        if self.db_size_bytes() >= self.limit_bytes:
+            self.compact(force=False)
+
+    # ------------------------------------------------------------------ FTS5 maintenance
+
+    def _upsert_fts(self, conn: sqlite3.Connection, title_key: str, card_id: int, summary: str, entities_list: list[str]) -> None:
+        entities_text = " ".join(entities_list)
+        conn.execute("DELETE FROM fact_cards_fts_u61 WHERE card_id = ?;", (card_id,))
+        conn.execute("DELETE FROM fact_cards_fts_tri WHERE card_id = ?;", (card_id,))
+        conn.execute(
+            "INSERT INTO fact_cards_fts_u61(title_key, card_id, summary, entities_text) VALUES (?, ?, ?, ?);",
+            (title_key, card_id, summary, entities_text),
+        )
+        conn.execute(
+            "INSERT INTO fact_cards_fts_tri(title_key, card_id, summary, entities_text) VALUES (?, ?, ?, ?);",
+            (title_key, card_id, summary, entities_text),
+        )
+
+    def _delete_fts_for_title(self, conn: sqlite3.Connection, title_key: str) -> None:
+        conn.execute("DELETE FROM fact_cards_fts_u61 WHERE title_key = ?;", (title_key,))
+        conn.execute("DELETE FROM fact_cards_fts_tri WHERE title_key = ?;", (title_key,))
+
+    def _resync_deleted_fts(self, conn: sqlite3.Connection) -> None:
+        conn.execute("DELETE FROM fact_cards_fts_u61 WHERE card_id NOT IN (SELECT id FROM fact_cards);")
+        conn.execute("DELETE FROM fact_cards_fts_tri WHERE card_id NOT IN (SELECT id FROM fact_cards);")
+        conn.execute("INSERT INTO fact_cards_fts_u61(fact_cards_fts_u61) VALUES('optimize');")
+        conn.execute("INSERT INTO fact_cards_fts_tri(fact_cards_fts_tri) VALUES('optimize');")
+
+    # ------------------------------------------------------------------ titles, bindings & drift
+
+    def ensure_title(self, media: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        """Upsert a title and detect external-ID drift on existing owner bindings.
+
+        Returns (title_key, drift_info).
+        """
+        expected_key = canonical_title_key(media)
+        binding = owner_binding_key(media)
+        now = _now_iso()
+
+        media_type = str(media.get("media_type") or media.get("type") or "movie").strip().lower()
+        if media_type in ("episode", "show", "tv"):
+            media_type = "series"
+        title_str = clean_text(media.get("title") or "", max_chars=200)
+        original_title = clean_text(media.get("original_title") or "", max_chars=200)
+        year = media.get("year")
+        year_int = int(year) if isinstance(year, int) and not isinstance(year, bool) else None
+        orig_lang = normalize_lang(media.get("original_lang") or media.get("original_language") or "")
+        overview = clean_text(media.get("overview") or "", max_chars=1000)
+        tags = [clean_text(t, max_chars=40) for t in (media.get("tags") or []) if clean_text(t, max_chars=40)]
+        tmdb_id = str(media.get("tmdb_id") or media.get("tmdbId") or "").strip()
+        tvdb_id = str(media.get("tvdb_id") or media.get("tvdbId") or "").strip()
+        imdb_id = str(media.get("imdb_id") or media.get("imdbId") or "").strip()
+
+        drift = {
+            "detected": False,
+            "stored_title_key": None,
+            "expected_title_key": expected_key,
+            "reason": None,
+        }
+
+        with self.write_tx() as conn:
+            if binding is not None:
+                owner_kind, owner_id, arr_inst = binding
+                existing_b = conn.execute(
+                    """
+                    SELECT title_key, bound_tmdb_id, bound_tvdb_id, bound_imdb_id
+                    FROM title_bindings
+                    WHERE owner_kind = ? AND owner_id = ? AND arr_instance_id = ?;
+                    """,
+                    (owner_kind, owner_id, arr_inst),
+                ).fetchone()
+                if existing_b is not None:
+                    stored_key = existing_b["title_key"]
+                    conflict_reasons: list[str] = []
+                    if stored_key != expected_key:
+                        if tmdb_id and existing_b["bound_tmdb_id"] and tmdb_id != existing_b["bound_tmdb_id"]:
+                            conflict_reasons.append(f"tmdb_id changed {existing_b['bound_tmdb_id']} -> {tmdb_id}")
+                        if tvdb_id and existing_b["bound_tvdb_id"] and tvdb_id != existing_b["bound_tvdb_id"]:
+                            conflict_reasons.append(f"tvdb_id changed {existing_b['bound_tvdb_id']} -> {tvdb_id}")
+                        if imdb_id and existing_b["bound_imdb_id"] and imdb_id != existing_b["bound_imdb_id"]:
+                            conflict_reasons.append(f"imdb_id changed {existing_b['bound_imdb_id']} -> {imdb_id}")
+                        if not conflict_reasons and not stored_key.startswith("local:"):
+                            conflict_reasons.append(f"title_key changed {stored_key} -> {expected_key}")
+                    if conflict_reasons:
+                        reason_text = "; ".join(conflict_reasons)
+                        drift = {
+                            "detected": True,
+                            "stored_title_key": stored_key,
+                            "expected_title_key": expected_key,
+                            "reason": reason_text,
+                        }
+                        conn.execute(
+                            "UPDATE titles SET drift_flagged = 1, drift_detail = ?, updated_at = ? WHERE title_key = ?;",
+                            (reason_text, now, stored_key),
+                        )
+                        return stored_key, drift
+
+            existing_t = conn.execute(
+                "SELECT title_key, drift_flagged, drift_detail FROM titles WHERE title_key = ?;",
+                (expected_key,),
+            ).fetchone()
+            if existing_t is None:
+                conn.execute(
+                    """
+                    INSERT INTO titles(
+                        title_key, media_type, title, original_title, year, original_lang,
+                        overview, tags_json, tmdb_id, tvdb_id, imdb_id, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    (
+                        expected_key, media_type, title_str, original_title, year_int, orig_lang,
+                        overview, json.dumps(tags), tmdb_id, tvdb_id, imdb_id, now, now,
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE titles SET
+                        title = CASE WHEN ? != '' THEN ? ELSE title END,
+                        original_title = CASE WHEN ? != '' THEN ? ELSE original_title END,
+                        year = COALESCE(?, year),
+                        original_lang = CASE WHEN ? != '' THEN ? ELSE original_lang END,
+                        overview = CASE WHEN ? != '' THEN ? ELSE overview END,
+                        tmdb_id = CASE WHEN ? != '' THEN ? ELSE tmdb_id END,
+                        tvdb_id = CASE WHEN ? != '' THEN ? ELSE tvdb_id END,
+                        imdb_id = CASE WHEN ? != '' THEN ? ELSE imdb_id END,
+                        updated_at = ?
+                    WHERE title_key = ?;
+                    """,
+                    (
+                        title_str, title_str, original_title, original_title, year_int,
+                        orig_lang, orig_lang, overview, overview,
+                        tmdb_id, tmdb_id, tvdb_id, tvdb_id, imdb_id, imdb_id,
+                        now, expected_key,
+                    ),
+                )
+                if existing_t["drift_flagged"]:
+                    drift = {
+                        "detected": True,
+                        "stored_title_key": expected_key,
+                        "expected_title_key": expected_key,
+                        "reason": existing_t["drift_detail"] or "External ID drift flagged",
+                    }
+
+            if binding is not None:
+                owner_kind, owner_id, arr_inst = binding
+                conn.execute(
+                    """
+                    INSERT INTO title_bindings(
+                        owner_kind, owner_id, arr_instance_id, title_key,
+                        bound_tmdb_id, bound_tvdb_id, bound_imdb_id, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(owner_kind, owner_id, arr_instance_id) DO UPDATE SET
+                        title_key = excluded.title_key,
+                        bound_tmdb_id = CASE WHEN excluded.bound_tmdb_id != '' THEN excluded.bound_tmdb_id ELSE title_bindings.bound_tmdb_id END,
+                        bound_tvdb_id = CASE WHEN excluded.bound_tvdb_id != '' THEN excluded.bound_tvdb_id ELSE title_bindings.bound_tvdb_id END,
+                        bound_imdb_id = CASE WHEN excluded.bound_imdb_id != '' THEN excluded.bound_imdb_id ELSE title_bindings.bound_imdb_id END,
+                        updated_at = excluded.updated_at;
+                    """,
+                    (owner_kind, owner_id, arr_inst, expected_key, tmdb_id, tvdb_id, imdb_id, now),
+                )
+
+        return expected_key, drift
+
+    def resolve_drift(self, media: dict[str, Any], resolution: str) -> dict[str, Any]:
+        """Resolve a detected external-ID drift by either 'rebind' or 'reset'."""
+        expected_key = canonical_title_key(media)
+        binding = owner_binding_key(media)
+        now = _now_iso()
+        tmdb_id = str(media.get("tmdb_id") or media.get("tmdbId") or "").strip()
+        tvdb_id = str(media.get("tvdb_id") or media.get("tvdbId") or "").strip()
+        imdb_id = str(media.get("imdb_id") or media.get("imdbId") or "").strip()
+
+        with self.write_tx() as conn:
+            stored_key = expected_key
+            if binding is not None:
+                row = conn.execute(
+                    "SELECT title_key FROM title_bindings WHERE owner_kind=? AND owner_id=? AND arr_instance_id=?;",
+                    binding,
+                ).fetchone()
+                if row is not None:
+                    stored_key = row["title_key"]
+
+            if resolution == "reset":
+                self._delete_fts_for_title(conn, stored_key)
+                conn.execute("DELETE FROM titles WHERE title_key = ?;", (stored_key,))
+                if binding is not None:
+                    conn.execute(
+                        "DELETE FROM title_bindings WHERE owner_kind=? AND owner_id=? AND arr_instance_id=?;",
+                        binding,
+                    )
+            else:
+                # Rebind: keep existing memory under expected_key (or clear drift flag).
+                if stored_key != expected_key:
+                    conn.execute("PRAGMA foreign_keys = OFF;")
+                    try:
+                        # If expected_key doesn't exist, rename stored_key to expected_key across tables.
+                        exists_new = conn.execute(
+                            "SELECT 1 FROM titles WHERE title_key = ?;", (expected_key,)
+                        ).fetchone()
+                        if exists_new is None:
+                            for tbl in (
+                                "titles", "title_bindings", "external_bindings", "entities",
+                                "entity_aliases", "glossary_rules", "register_rules",
+                                "fact_cards", "fact_vectors", "provenance",
+                                "fact_cards_fts_u61", "fact_cards_fts_tri",
+                            ):
+                                conn.execute(
+                                    f"UPDATE {tbl} SET title_key = ? WHERE title_key = ?;",
+                                    (expected_key, stored_key),
+                                )
+                    finally:
+                        conn.execute("PRAGMA foreign_keys = ON;")
+                conn.execute(
+                    """
+                    UPDATE titles SET drift_flagged = 0, drift_detail = '',
+                        tmdb_id = CASE WHEN ? != '' THEN ? ELSE tmdb_id END,
+                        tvdb_id = CASE WHEN ? != '' THEN ? ELSE tvdb_id END,
+                        imdb_id = CASE WHEN ? != '' THEN ? ELSE imdb_id END,
+                        updated_at = ?
+                    WHERE title_key = ?;
+                    """,
+                    (tmdb_id, tmdb_id, tvdb_id, tvdb_id, imdb_id, imdb_id, now, expected_key),
+                )
+                if binding is not None:
+                    conn.execute(
+                        """
+                        UPDATE title_bindings SET title_key = ?, bound_tmdb_id = ?, bound_tvdb_id = ?,
+                            bound_imdb_id = ?, updated_at = ?
+                        WHERE owner_kind=? AND owner_id=? AND arr_instance_id=?;
+                        """,
+                        (expected_key, tmdb_id, tvdb_id, imdb_id, now, *binding),
+                    )
+        if resolution == "reset":
+            self.ensure_title(media)
+        return {"ok": True, "resolution": resolution, "title_key": expected_key}
+
+    def add_external_binding(
+        self,
+        title_key: str,
+        provider: str,
+        external_id: str,
+        *,
+        season_from: int = 0,
+        season_to: int = 0,
+        verified: bool = True,
+    ) -> None:
+        now = _now_iso()
+        with self.write_tx() as conn:
+            conn.execute(
+                """
+                INSERT INTO external_bindings(
+                    title_key, provider, external_id, season_from, season_to, verified, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(title_key, provider, external_id, season_from, season_to) DO UPDATE SET
+                    verified = MAX(external_bindings.verified, excluded.verified),
+                    updated_at = excluded.updated_at;
+                """,
+                (title_key, provider, str(external_id), int(season_from), int(season_to), 1 if verified else 0, now),
+            )
+
+    def delete_title(self, title_key: str) -> bool:
+        with self.write_tx() as conn:
+            self._delete_fts_for_title(conn, title_key)
+            cur = conn.execute("DELETE FROM titles WHERE title_key = ?;", (title_key,))
+            deleted = cur.rowcount > 0
+        self._incremental_reclaim(64)
+        return deleted
+
+    # ------------------------------------------------------------------ staleness on subtitle replacement
+
+    def mark_episode_candidates_stale(
+        self,
+        title_key: str,
+        season: int,
+        episode: int,
+        new_source_sub_sha256: str,
+    ) -> int:
+        """Mark prior candidate rows for (season, episode) stale when source subtitle hash changes."""
+        if not new_source_sub_sha256:
+            return 0
+        marked = 0
+        with self.write_tx() as conn:
+            old_shas = [
+                r["source_sub_sha256"]
+                for r in conn.execute(
+                    """
+                    SELECT DISTINCT source_sub_sha256 FROM provenance
+                    WHERE title_key = ? AND season = ? AND episode = ?
+                      AND source_sub_sha256 != '' AND source_sub_sha256 != ?;
+                    """,
+                    (title_key, int(season), int(episode), new_source_sub_sha256),
+                ).fetchall()
+            ]
+            if not old_shas:
+                return 0
+            placeholders = ",".join("?" * len(old_shas))
+            for tbl in ("entities", "glossary_rules", "register_rules", "fact_cards"):
+                cur = conn.execute(
+                    f"""
+                    UPDATE {tbl} SET stale = 1
+                    WHERE title_key = ? AND trust_tier = 'candidate'
+                      AND source_sub_sha256 IN ({placeholders});
+                    """,
+                    [title_key, *old_shas],
+                )
+                marked += cur.rowcount
+            conn.execute(
+                f"""
+                UPDATE provenance SET stale = 1
+                WHERE title_key = ? AND season = ? AND episode = ?
+                  AND source_sub_sha256 IN ({placeholders});
+                """,
+                [title_key, int(season), int(episode), *old_shas],
+            )
+        return marked
+
+    # ------------------------------------------------------------------ entities & aliases
+
+    def upsert_entity(
+        self,
+        title_key: str,
+        canonical_name: str,
+        *,
+        entity_type: str = "person",
+        gender: str = "",
+        role: str = "",
+        short_desc: str = "",
+        prominence: float = 0.0,
+        trust_tier: str = "candidate",
+        origin: str = "metadata",
+        source_kind: str = "",
+        model_id: str = "",
+        source_sub_sha256: str = "",
+        license_info: str = "",
+        distinct_episodes: list[str] | None = None,
+        aliases: list[dict[str, Any] | str] | None = None,
+        season: int = 0,
+        episode: int = 0,
+    ) -> int | None:
+        """Upsert an entity respecting trust precedence, injection checks, and 500-entity cap."""
+        strict_ext = trust_tier == "external_structured"
+        name_cap = 50 if strict_ext else MAX_NAME_CHARS
+        name = clean_text(canonical_name, max_chars=name_cap)
+        ok, _ = validate_no_injection(name, strict_name=True)
+        if not ok:
+            return None
+        tier = trust_tier if trust_tier in VALID_TRUST_TIERS else "candidate"
+        etype = entity_type if entity_type in VALID_ENTITY_TYPES else "other"
+        g = normalize_gender(gender)
+        clean_role = clean_text(role, max_chars=MAX_ROLE_CHARS)
+        if clean_role and not validate_no_injection(clean_role)[0]:
+            clean_role = ""
+        # Free-text descriptions from publicly editable external_structured are quarantined unless pinned/metadata.
+        clean_desc = ""
+        if not strict_ext:
+            raw_desc = clean_text(short_desc, max_chars=MAX_NOTE_CHARS)
+            if raw_desc and validate_no_injection(raw_desc)[0]:
+                clean_desc = raw_desc
+
+        ep_set = set(distinct_episodes or [])
+        if season or episode:
+            ep_set.add(f"S{int(season):02d}E{int(episode):02d}")
+        now = _now_iso()
+
+        with self.write_tx() as conn:
+            existing = conn.execute(
+                "SELECT * FROM entities WHERE title_key = ? AND canonical_name = ? COLLATE NOCASE;",
+                (title_key, name),
+            ).fetchone()
+
+            if existing is not None:
+                ex_tier = existing["trust_tier"]
+                if ex_tier == "banned" and tier != "pinned":
+                    return None
+                merged_eps = sorted(set(json.loads(existing["distinct_episodes_json"] or "[]")) | ep_set)
+                # Source-side entity auto-promotion across >= 2 DISTINCT episodes (NEVER target_term).
+                effective_tier = tier
+                if (
+                    ex_tier == "candidate"
+                    and tier == "candidate"
+                    and origin in ("prescan", "ai_translated")
+                    and len(merged_eps) >= 2
+                ):
+                    effective_tier = "promoted"
+                if can_overwrite(ex_tier, effective_tier):
+                    new_tier = effective_tier if trust_rank(effective_tier) >= trust_rank(ex_tier) else ex_tier
+                    conn.execute(
+                        """
+                        UPDATE entities SET
+                            entity_type = CASE WHEN ? != 'other' THEN ? ELSE entity_type END,
+                            gender = CASE WHEN ? != '' THEN ? ELSE gender END,
+                            role = CASE WHEN ? != '' THEN ? ELSE role END,
+                            short_desc = CASE WHEN ? != '' THEN ? ELSE short_desc END,
+                            prominence = MAX(prominence, ?),
+                            trust_tier = ?,
+                            distinct_episodes_json = ?,
+                            stale = 0,
+                            updated_at = ?
+                        WHERE id = ?;
+                        """,
+                        (
+                            etype, etype, g, g, clean_role, clean_role,
+                            clean_desc, clean_desc, float(prominence),
+                            new_tier, json.dumps(merged_eps), now, existing["id"],
+                        ),
+                    )
+                else:
+                    # Preserve higher-tier fields; only merge episode evidence & prominence.
+                    conn.execute(
+                        """
+                        UPDATE entities SET
+                            distinct_episodes_json = ?,
+                            prominence = MAX(prominence, ?),
+                            updated_at = ?
+                        WHERE id = ?;
+                        """,
+                        (json.dumps(merged_eps), float(prominence), now, existing["id"]),
+                    )
+                entity_id = int(existing["id"])
+            else:
+                self._enforce_entity_cap(conn, title_key)
+                cur = conn.execute(
+                    """
+                    INSERT INTO entities(
+                        title_key, canonical_name, entity_type, gender, role, short_desc,
+                        prominence, trust_tier, distinct_episodes_json, origin, source_kind,
+                        model_id, source_sub_sha256, license_info, stale, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?);
+                    """,
+                    (
+                        title_key, name, etype, g, clean_role, clean_desc,
+                        float(prominence), tier, json.dumps(sorted(ep_set)), origin, source_kind,
+                        model_id, source_sub_sha256, license_info, now, now,
+                    ),
+                )
+                entity_id = int(cur.lastrowid)
+
+            # Always ensure canonical_name is indexed as an alias too.
+            self._insert_alias_conn(conn, entity_id, title_key, "", name, is_canonical=True, trust_tier=tier)
+            for item in aliases or []:
+                if isinstance(item, str):
+                    a_form = item
+                    a_lang = ""
+                    a_canon = False
+                elif isinstance(item, dict):
+                    a_form = str(item.get("surface_form") or item.get("name") or "")
+                    a_lang = normalize_lang(item.get("lang") or "")
+                    a_canon = bool(item.get("is_canonical", False))
+                else:
+                    continue
+                self._insert_alias_conn(conn, entity_id, title_key, a_lang, a_form, is_canonical=a_canon, trust_tier=tier)
+
+            conn.execute(
+                """
+                INSERT INTO provenance(
+                    title_key, record_type, record_id, origin, source_kind, model_id,
+                    source_sub_sha256, season, episode, created_at
+                ) VALUES (?, 'entity', ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (title_key, entity_id, origin, source_kind, model_id, source_sub_sha256, int(season), int(episode), now),
+            )
+        self._maybe_auto_compact()
+        return entity_id
+
+    def _insert_alias_conn(
+        self,
+        conn: sqlite3.Connection,
+        entity_id: int,
+        title_key: str,
+        lang: str,
+        surface_form: str,
+        *,
+        is_canonical: bool = False,
+        trust_tier: str = "candidate",
+    ) -> None:
+        cleaned = clean_text(surface_form, max_chars=MAX_NAME_CHARS)
+        ok, _ = validate_no_injection(cleaned, strict_name=True)
+        if not ok:
+            return
+        norm_lang = normalize_lang(lang)
+        script = detect_script(cleaned)
+        conn.execute(
+            """
+            INSERT INTO entity_aliases(entity_id, title_key, lang, surface_form, script, is_canonical, trust_tier)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(entity_id, lang, surface_form) DO UPDATE SET
+                is_canonical = MAX(entity_aliases.is_canonical, excluded.is_canonical);
+            """,
+            (entity_id, title_key, norm_lang, cleaned, script, 1 if is_canonical else 0, trust_tier),
+        )
+
+    def _enforce_entity_cap(self, conn: sqlite3.Connection, title_key: str) -> None:
+        count = conn.execute(
+            "SELECT count(*) FROM entities WHERE title_key = ?;", (title_key,)
+        ).fetchone()[0]
+        if count < MAX_ENTITIES_PER_TITLE:
+            return
+        drop = conn.execute(
+            """
+            SELECT id FROM entities
+            WHERE title_key = ? AND trust_tier NOT IN ('pinned', 'banned')
+            ORDER BY
+                CASE trust_tier
+                    WHEN 'candidate' THEN 1
+                    WHEN 'promoted' THEN 2
+                    WHEN 'external_structured' THEN 3
+                    ELSE 4
+                END ASC,
+                prominence ASC,
+                updated_at ASC
+            LIMIT 1;
+            """,
+            (title_key,),
+        ).fetchone()
+        if drop is not None:
+            conn.execute("DELETE FROM entities WHERE id = ?;", (drop["id"],))
+
+    # ------------------------------------------------------------------ glossary & register rules
+
+    def upsert_glossary_rule(
+        self,
+        title_key: str,
+        source_term: str,
+        target_lang: str,
+        *,
+        target_term: str = "",
+        source_lang: str = "",
+        dnt: bool = False,
+        note: str = "",
+        trust_tier: str = "candidate",
+        origin: str = "user",
+        source_kind: str = "",
+        model_id: str = "",
+        source_sub_sha256: str = "",
+        license_info: str = "",
+        entity_id: int | None = None,
+        season: int = 0,
+        episode: int = 0,
+    ) -> int | None:
+        """Upsert a language-scoped glossary rule.
+
+        Anti-poisoning invariant:
+        - AI-translated outputs (origin='ai_translated') are ALWAYS quarantined to trust_tier='candidate'
+          (NEVER auto-promoted!).
+        - Unverified target-language label overrides from publicly editable external_structured
+          are quarantined to 'candidate' unless explicitly corroborated or user-pinned.
+        """
+        src = clean_text(source_term, max_chars=MAX_NAME_CHARS)
+        tgt = clean_text(target_term, max_chars=MAX_NAME_CHARS)
+        t_lang = normalize_lang(target_lang)
+        s_lang = normalize_lang(source_lang)
+        if not src or not t_lang:
+            return None
+        if not validate_no_injection(src, strict_name=True)[0]:
+            return None
+        if tgt and not validate_no_injection(tgt, strict_name=True)[0]:
+            return None
+        clean_note = clean_text(note, max_chars=MAX_NOTE_CHARS)
+        if clean_note and not validate_no_injection(clean_note)[0]:
+            clean_note = ""
+
+        tier = trust_tier if trust_tier in VALID_TRUST_TIERS else "candidate"
+        # Hard anti-poisoning gate: AI-translated target terms can NEVER bypass candidate quarantine.
+        if origin == "ai_translated" and tier not in ("candidate", "banned"):
+            tier = "candidate"
+        # Unverified external_structured target overrides stay quarantined unless pinned/metadata/human_sub.
+        if origin == "external_structured" and tgt and not dnt and tier not in ("candidate", "pinned", "banned"):
+            tier = "candidate"
+
+        now = _now_iso()
+        with self.write_tx() as conn:
+            existing = conn.execute(
+                """
+                SELECT * FROM glossary_rules
+                WHERE title_key = ? AND source_lang = ? AND target_lang = ?
+                  AND source_term = ? COLLATE NOCASE;
+                """,
+                (title_key, s_lang, t_lang, src),
+            ).fetchone()
+            if existing is not None:
+                if not can_overwrite(existing["trust_tier"], tier):
+                    return int(existing["id"])
+                conn.execute(
+                    """
+                    UPDATE glossary_rules SET
+                        target_term = CASE WHEN ? != '' THEN ? ELSE target_term END,
+                        dnt = ?,
+                        note = CASE WHEN ? != '' THEN ? ELSE note END,
+                        trust_tier = ?,
+                        origin = ?,
+                        source_kind = CASE WHEN ? != '' THEN ? ELSE source_kind END,
+                        model_id = CASE WHEN ? != '' THEN ? ELSE model_id END,
+                        source_sub_sha256 = CASE WHEN ? != '' THEN ? ELSE source_sub_sha256 END,
+                        license_info = CASE WHEN ? != '' THEN ? ELSE license_info END,
+                        stale = 0,
+                        updated_at = ?
+                    WHERE id = ?;
+                    """,
+                    (
+                        tgt, tgt, 1 if dnt else 0, clean_note, clean_note,
+                        tier, origin, source_kind, source_kind, model_id, model_id,
+                        source_sub_sha256, source_sub_sha256, license_info, license_info,
+                        now, existing["id"],
+                    ),
+                )
+                rule_id = int(existing["id"])
+            else:
+                cur = conn.execute(
+                    """
+                    INSERT INTO glossary_rules(
+                        title_key, entity_id, source_lang, target_lang, source_term, target_term,
+                        dnt, note, trust_tier, origin, source_kind, model_id, source_sub_sha256,
+                        license_info, stale, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?);
+                    """,
+                    (
+                        title_key, entity_id, s_lang, t_lang, src, tgt, 1 if dnt else 0,
+                        clean_note, tier, origin, source_kind, model_id, source_sub_sha256,
+                        license_info, now, now,
+                    ),
+                )
+                rule_id = int(cur.lastrowid)
+
+            conn.execute(
+                """
+                INSERT INTO provenance(
+                    title_key, record_type, record_id, origin, source_kind, model_id,
+                    source_sub_sha256, season, episode, created_at
+                ) VALUES (?, 'glossary', ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (title_key, rule_id, origin, source_kind, model_id, source_sub_sha256, int(season), int(episode), now),
+            )
+        self._maybe_auto_compact()
+        return rule_id
+
+    def upsert_register_rule(
+        self,
+        title_key: str,
+        from_entity: str,
+        to_entity: str,
+        target_lang: str,
+        register: str,
+        *,
+        note: str = "",
+        trust_tier: str = "candidate",
+        origin: str = "user",
+        source_kind: str = "",
+        model_id: str = "",
+        source_sub_sha256: str = "",
+        season: int = 0,
+        episode: int = 0,
+    ) -> int | None:
+        """Upsert a directed pairwise T/V register rule (from_entity -> to_entity in target_lang)."""
+        f_ent = clean_text(from_entity, max_chars=MAX_NAME_CHARS)
+        t_ent = clean_text(to_entity, max_chars=MAX_NAME_CHARS)
+        t_lang = normalize_lang(target_lang)
+        reg = clean_text(register, max_chars=40)
+        if not f_ent or not t_ent or not t_lang or not reg:
+            return None
+        for val in (f_ent, t_ent, reg):
+            if not validate_no_injection(val, strict_name=True)[0]:
+                return None
+        clean_note = clean_text(note, max_chars=MAX_NOTE_CHARS)
+        if clean_note and not validate_no_injection(clean_note)[0]:
+            clean_note = ""
+
+        tier = trust_tier if trust_tier in VALID_TRUST_TIERS else "candidate"
+        # Hard anti-poisoning gate: AI-translated register rules NEVER auto-promote.
+        if origin == "ai_translated" and tier not in ("candidate", "banned"):
+            tier = "candidate"
+
+        now = _now_iso()
+        with self.write_tx() as conn:
+            existing = conn.execute(
+                """
+                SELECT * FROM register_rules
+                WHERE title_key = ? AND from_entity = ? COLLATE NOCASE
+                  AND to_entity = ? COLLATE NOCASE AND target_lang = ?;
+                """,
+                (title_key, f_ent, t_ent, t_lang),
+            ).fetchone()
+            if existing is not None:
+                if not can_overwrite(existing["trust_tier"], tier):
+                    return int(existing["id"])
+                conn.execute(
+                    """
+                    UPDATE register_rules SET
+                        register = ?, note = ?, trust_tier = ?, origin = ?,
+                        model_id = ?, source_sub_sha256 = ?, stale = 0, updated_at = ?
+                    WHERE id = ?;
+                    """,
+                    (reg, clean_note, tier, origin, model_id, source_sub_sha256, now, existing["id"]),
+                )
+                rule_id = int(existing["id"])
+            else:
+                cur = conn.execute(
+                    """
+                    INSERT INTO register_rules(
+                        title_key, from_entity, to_entity, target_lang, register, note,
+                        trust_tier, origin, source_kind, model_id, source_sub_sha256,
+                        stale, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?);
+                    """,
+                    (
+                        title_key, f_ent, t_ent, t_lang, reg, clean_note,
+                        tier, origin, source_kind, model_id, source_sub_sha256, now, now,
+                    ),
+                )
+                rule_id = int(cur.lastrowid)
+        self._maybe_auto_compact()
+        return rule_id
+
+    # ------------------------------------------------------------------ fact cards & vectors
+
+    def upsert_fact_card(
+        self,
+        title_key: str,
+        summary: str,
+        *,
+        category: str = "lore",
+        subject_entities: list[str] | None = None,
+        season_from: int = 0,
+        episode_from: int = 0,
+        trust_tier: str = "candidate",
+        origin: str = "external_prose",
+        source_kind: str = "",
+        external_url: str = "",
+        license_info: str = "",
+        model_id: str = "",
+        source_sub_sha256: str = "",
+        content_sha256: str = "",
+    ) -> int | None:
+        """Upsert an atomic Fact Card (<= 180 chars) with deterministic injection validation & FTS5 sync."""
+        clean_sum = clean_text(summary, max_chars=MAX_FACT_SUMMARY_CHARS)
+        ok, _ = validate_no_injection(clean_sum, check_diegetic=(origin == "external_prose"))
+        if not ok:
+            return None
+        cat = category if category in VALID_FACT_CATEGORIES else "lore"
+        subjects = [
+            clean_text(s, max_chars=MAX_NAME_CHARS)
+            for s in (subject_entities or [])
+            if clean_text(s, max_chars=MAX_NAME_CHARS) and validate_no_injection(s, strict_name=True)[0]
+        ][:12]
+        tier = trust_tier if trust_tier in VALID_TRUST_TIERS else "candidate"
+        # Hard anti-poisoning gate: prose-derived cards and AI-extracted cards quarantine in Review Inbox.
+        if origin in ("external_prose", "ai_translated", "external_pack") and tier not in ("candidate", "pinned", "banned"):
+            tier = "candidate"
+
+        fp = fingerprint_text(clean_sum)
+        now = _now_iso()
+        with self.write_tx() as conn:
+            existing = conn.execute(
+                "SELECT * FROM fact_cards WHERE title_key = ? AND summary_fingerprint = ?;",
+                (title_key, fp),
+            ).fetchone()
+            if existing is not None:
+                if not can_overwrite(existing["trust_tier"], tier):
+                    return int(existing["id"])
+                conn.execute(
+                    """
+                    UPDATE fact_cards SET
+                        category = ?, subject_entities_json = ?, season_from = ?, episode_from = ?,
+                        summary = ?, trust_tier = ?, stale = 0, updated_at = ?
+                    WHERE id = ?;
+                    """,
+                    (
+                        cat, json.dumps(subjects), int(season_from), int(episode_from),
+                        clean_sum, tier, now, existing["id"],
+                    ),
+                )
+                card_id = int(existing["id"])
+            else:
+                self._enforce_fact_card_cap(conn, title_key)
+                cur = conn.execute(
+                    """
+                    INSERT INTO fact_cards(
+                        title_key, category, subject_entities_json, season_from, episode_from,
+                        summary, summary_fingerprint, trust_tier, origin, source_kind, external_url,
+                        license_info, model_id, source_sub_sha256, content_sha256, stale, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?);
+                    """,
+                    (
+                        title_key, cat, json.dumps(subjects), int(season_from), int(episode_from),
+                        clean_sum, fp, tier, origin, source_kind, clean_text(external_url, max_chars=300),
+                        clean_text(license_info, max_chars=120), model_id, source_sub_sha256,
+                        content_sha256, now, now,
+                    ),
+                )
+                card_id = int(cur.lastrowid)
+            self._upsert_fts(conn, title_key, card_id, clean_sum, subjects)
+        self._maybe_auto_compact()
+        return card_id
+
+    def _enforce_fact_card_cap(self, conn: sqlite3.Connection, title_key: str) -> None:
+        count = conn.execute(
+            "SELECT count(*) FROM fact_cards WHERE title_key = ?;", (title_key,)
+        ).fetchone()[0]
+        if count < MAX_FACT_CARDS_PER_TITLE:
+            return
+        drop = conn.execute(
+            """
+            SELECT id FROM fact_cards
+            WHERE title_key = ? AND trust_tier NOT IN ('pinned', 'banned')
+            ORDER BY
+                CASE trust_tier
+                    WHEN 'candidate' THEN 1
+                    WHEN 'promoted' THEN 2
+                    ELSE 3
+                END ASC,
+                updated_at ASC
+            LIMIT 1;
+            """,
+            (title_key,),
+        ).fetchone()
+        if drop is not None:
+            conn.execute("DELETE FROM fact_cards WHERE id = ?;", (drop["id"],))
+            conn.execute("DELETE FROM fact_cards_fts_u61 WHERE card_id = ?;", (drop["id"],))
+            conn.execute("DELETE FROM fact_cards_fts_tri WHERE card_id = ?;", (drop["id"],))
+
+    def upsert_fact_vectors_batch(
+        self,
+        title_key: str,
+        embed_model: str,
+        items: list[tuple[int, int, float, bytes]],
+    ) -> int:
+        """Persist a batch of (card_id, embed_dim, scale_f32, vec_int8_blob) in one BEGIN IMMEDIATE tx."""
+        if not items:
+            return 0
+        now = _now_iso()
+        with self.write_tx() as conn:
+            conn.executemany(
+                """
+                INSERT INTO fact_vectors(card_id, title_key, embed_model, embed_dim, scale_f32, vec_int8_blob, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(card_id) DO UPDATE SET
+                    embed_model = excluded.embed_model,
+                    embed_dim = excluded.embed_dim,
+                    scale_f32 = excluded.scale_f32,
+                    vec_int8_blob = excluded.vec_int8_blob,
+                    updated_at = excluded.updated_at;
+                """,
+                [(cid, title_key, embed_model, int(dim), float(scale), blob, now) for cid, dim, scale, blob in items],
+            )
+        self._maybe_auto_compact()
+        return len(items)
+
+    def upsert_fact_vector(
+        self,
+        card_id: int,
+        title_key: str,
+        embed_model: str,
+        embed_dim: int,
+        scale_f32: float,
+        vec_int8_blob: bytes,
+    ) -> None:
+        now = _now_iso()
+        with self.write_tx() as conn:
+            conn.execute(
+                """
+                INSERT INTO fact_vectors(card_id, title_key, embed_model, embed_dim, scale_f32, vec_int8_blob, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(card_id) DO UPDATE SET
+                    embed_model = excluded.embed_model,
+                    embed_dim = excluded.embed_dim,
+                    scale_f32 = excluded.scale_f32,
+                    vec_int8_blob = excluded.vec_int8_blob,
+                    updated_at = excluded.updated_at;
+                """,
+                (card_id, title_key, embed_model, int(embed_dim), float(scale_f32), vec_int8_blob, now),
+            )
+        self._maybe_auto_compact()
+
+    # ------------------------------------------------------------------ inspection & review
+
+    def get_title_entries(
+        self,
+        title_key: str,
+        *,
+        target_lang: str | None = None,
+    ) -> dict[str, Any]:
+        t_lang = normalize_lang(target_lang) if target_lang else ""
+        with self.read_conn() as conn:
+            t_row = conn.execute("SELECT * FROM titles WHERE title_key = ?;", (title_key,)).fetchone()
+            e_rows = conn.execute(
+                "SELECT * FROM entities WHERE title_key = ? ORDER BY prominence DESC, canonical_name ASC;",
+                (title_key,),
+            ).fetchall()
+            a_rows = conn.execute(
+                "SELECT * FROM entity_aliases WHERE title_key = ?;", (title_key,)
+            ).fetchall()
+            if t_lang:
+                g_rows = conn.execute(
+                    "SELECT * FROM glossary_rules WHERE title_key = ? AND target_lang = ? ORDER BY source_term ASC;",
+                    (title_key, t_lang),
+                ).fetchall()
+                r_rows = conn.execute(
+                    "SELECT * FROM register_rules WHERE title_key = ? AND target_lang = ? ORDER BY from_entity ASC;",
+                    (title_key, t_lang),
+                ).fetchall()
+            else:
+                g_rows = conn.execute(
+                    "SELECT * FROM glossary_rules WHERE title_key = ? ORDER BY target_lang ASC, source_term ASC;",
+                    (title_key,),
+                ).fetchall()
+                r_rows = conn.execute(
+                    "SELECT * FROM register_rules WHERE title_key = ? ORDER BY target_lang ASC, from_entity ASC;",
+                    (title_key,),
+                ).fetchall()
+            f_rows = conn.execute(
+                "SELECT * FROM fact_cards WHERE title_key = ? ORDER BY season_from ASC, episode_from ASC, id ASC;",
+                (title_key,),
+            ).fetchall()
+            ext_rows = conn.execute(
+                "SELECT * FROM external_bindings WHERE title_key = ? ORDER BY provider, season_from;",
+                (title_key,),
+            ).fetchall()
+
+        aliases_by_ent: dict[int, list[dict[str, Any]]] = {}
+        for a in a_rows:
+            aliases_by_ent.setdefault(int(a["entity_id"]), []).append({
+                "lang": a["lang"],
+                "surface_form": a["surface_form"],
+                "script": a["script"],
+                "is_canonical": bool(a["is_canonical"]),
+            })
+
+        entities = []
+        review_inbox = []
+        for e in e_rows:
+            eid = int(e["id"])
+            prov = {
+                "origin": e["origin"],
+                "source_kind": e["source_kind"],
+                "model_id": e["model_id"] or None,
+                "stale": bool(e["stale"]),
+                "source_sub_sha256": e["source_sub_sha256"] or None,
+            }
+            item = {
+                "id": eid,
+                "name": e["canonical_name"],
+                "canonical_name": e["canonical_name"],
+                "entity_type": e["entity_type"],
+                "gender": e["gender"] or None,
+                "role": e["role"] or None,
+                "short_desc": e["short_desc"] or None,
+                "prominence": e["prominence"],
+                "trust_tier": e["trust_tier"],
+                "distinct_episodes": json.loads(e["distinct_episodes_json"] or "[]"),
+                "aliases": aliases_by_ent.get(eid, []),
+                "provenance": prov,
+            }
+            entities.append(item)
+            if e["trust_tier"] == "candidate":
+                review_inbox.append({
+                    "item_type": "entity",
+                    "id": eid,
+                    "summary": e["canonical_name"],
+                    "payload": item,
+                    "trust_tier": e["trust_tier"],
+                    "provenance": prov,
+                })
+
+        glossary = []
+        for g in g_rows:
+            gid = int(g["id"])
+            prov = {
+                "origin": g["origin"],
+                "source_kind": g["source_kind"],
+                "model_id": g["model_id"] or None,
+                "stale": bool(g["stale"]),
+                "source_sub_sha256": g["source_sub_sha256"] or None,
+            }
+            item = {
+                "id": gid,
+                "source_lang": g["source_lang"],
+                "target_lang": g["target_lang"],
+                "source_term": g["source_term"],
+                "target_term": g["target_term"],
+                "dnt": bool(g["dnt"]),
+                "note": g["note"] or None,
+                "trust_tier": g["trust_tier"],
+                "license_info": g["license_info"] or None,
+                "provenance": prov,
+            }
+            glossary.append(item)
+            if g["trust_tier"] == "candidate":
+                review_inbox.append({
+                    "item_type": "glossary",
+                    "id": gid,
+                    "summary": f"{g['source_term']} -> {g['target_term'] or '(DNT)'}",
+                    "payload": item,
+                    "trust_tier": g["trust_tier"],
+                    "provenance": prov,
+                })
+
+        registers = []
+        for r in r_rows:
+            rid = int(r["id"])
+            prov = {
+                "origin": r["origin"],
+                "source_kind": r["source_kind"],
+                "model_id": r["model_id"] or None,
+                "stale": bool(r["stale"]),
+                "source_sub_sha256": r["source_sub_sha256"] or None,
+            }
+            item = {
+                "id": rid,
+                "from_entity": r["from_entity"],
+                "to_entity": r["to_entity"],
+                "target_lang": r["target_lang"],
+                "register": r["register"],
+                "note": r["note"] or None,
+                "trust_tier": r["trust_tier"],
+                "provenance": prov,
+            }
+            registers.append(item)
+            if r["trust_tier"] == "candidate":
+                review_inbox.append({
+                    "item_type": "register",
+                    "id": rid,
+                    "summary": f"{r['from_entity']} -> {r['to_entity']}: {r['register']}",
+                    "payload": item,
+                    "trust_tier": r["trust_tier"],
+                    "provenance": prov,
+                })
+
+        fact_cards = []
+        for f in f_rows:
+            fid = int(f["id"])
+            prov = {
+                "origin": f["origin"],
+                "source_kind": f["source_kind"],
+                "external_url": f["external_url"] or None,
+                "license_info": f["license_info"] or None,
+                "model_id": f["model_id"] or None,
+                "stale": bool(f["stale"]),
+                "source_sub_sha256": f["source_sub_sha256"] or None,
+            }
+            item = {
+                "id": fid,
+                "category": f["category"],
+                "subject_entities": json.loads(f["subject_entities_json"] or "[]"),
+                "season_from": f["season_from"] or None,
+                "episode_from": f["episode_from"] or None,
+                "summary": f["summary"],
+                "trust_tier": f["trust_tier"],
+                "provenance": prov,
+            }
+            fact_cards.append(item)
+            if f["trust_tier"] == "candidate":
+                review_inbox.append({
+                    "item_type": "fact_card",
+                    "id": fid,
+                    "summary": f["summary"],
+                    "payload": item,
+                    "trust_tier": f["trust_tier"],
+                    "provenance": prov,
+                })
+
+        storage = self.storage_status()
+        parent_key = str(t_row["parent_title_key"] or "").strip() if t_row and "parent_title_key" in t_row.keys() else ""
+        sport_label = str(t_row["sport"] or "").strip() if t_row and "sport" in t_row.keys() else ""
+        linked_league: dict[str, Any] | None = None
+        available_leagues: list[dict[str, Any]] = []
+
+        if parent_key and parent_key != title_key:
+            parent_data = self.get_title_entries(parent_key, target_lang=target_lang)
+            parent_meta = self.get_title_meta(parent_key)
+            linked_league = {
+                "title_key": parent_key,
+                "title": (parent_meta or {}).get("title") or parent_key,
+                "sport": (parent_meta or {}).get("sport") or "",
+            }
+            local_ent_names = {e["name"].lower() for e in entities}
+            for pe in parent_data.get("entities") or []:
+                if pe["trust_tier"] in ("banned", "candidate"):
+                    continue
+                if pe["name"].lower() not in local_ent_names:
+                    inherited_e = dict(pe)
+                    inherited_e["inherited"] = True
+                    inherited_e["inherited_from"] = parent_key
+                    entities.append(inherited_e)
+
+            local_gl_keys = {(g["source_term"].lower(), g["target_lang"]) for g in glossary}
+            for pg in parent_data.get("glossary") or []:
+                if pg["trust_tier"] in ("banned", "candidate"):
+                    continue
+                if (pg["source_term"].lower(), pg["target_lang"]) not in local_gl_keys:
+                    inherited_g = dict(pg)
+                    inherited_g["inherited"] = True
+                    inherited_g["inherited_from"] = parent_key
+                    glossary.append(inherited_g)
+
+            local_reg_keys = {(r["from_entity"].lower(), r["to_entity"].lower(), r["target_lang"]) for r in registers}
+            for pr in parent_data.get("registers") or []:
+                if pr["trust_tier"] in ("banned", "candidate"):
+                    continue
+                if (pr["from_entity"].lower(), pr["to_entity"].lower(), pr["target_lang"]) not in local_reg_keys:
+                    inherited_r = dict(pr)
+                    inherited_r["inherited"] = True
+                    inherited_r["inherited_from"] = parent_key
+                    registers.append(inherited_r)
+
+            local_fc_keys = {f["summary"].lower() for f in fact_cards}
+            for pf in parent_data.get("fact_cards") or []:
+                if pf["trust_tier"] in ("banned", "candidate"):
+                    continue
+                if pf["summary"].lower() not in local_fc_keys:
+                    inherited_f = dict(pf)
+                    inherited_f["inherited"] = True
+                    inherited_f["inherited_from"] = parent_key
+                    fact_cards.append(inherited_f)
+
+        if title_key.startswith("sports:"):
+            available_leagues = self.list_leagues()
+
+        drift = {
+            "detected": bool(t_row["drift_flagged"]) if t_row else False,
+            "stored_title_key": title_key if t_row else None,
+            "expected_title_key": title_key,
+            "reason": (t_row["drift_detail"] or None) if t_row else None,
+        }
+        return {
+            "title_key": title_key,
+            "title": str(t_row["title"] or "") if t_row else "",
+            "sport": sport_label,
+            "parent_title_key": parent_key or None,
+            "linked_league": linked_league,
+            "available_leagues": available_leagues,
+            "drift": drift,
+            "external_bindings": [dict(x) for x in ext_rows],
+            "stats": {
+                "entities_count": len(entities),
+                "glossary_count": len(glossary),
+                "registers_count": len(registers),
+                "fact_cards_count": len(fact_cards),
+                "pending_review_count": len(review_inbox),
+                "db_bytes": storage["db_bytes"],
+                "hard_cap_bytes": storage["hard_cap_bytes"],
+            },
+            "entities": entities,
+            "glossary": glossary,
+            "registers": registers,
+            "fact_cards": fact_cards,
+            "review_inbox": review_inbox,
+        }
+
+    def review_item(
+        self,
+        title_key: str,
+        action: str,
+        item_type: str | None,
+        item_id: int | None,
+        fields: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Handle pin, approve, edit, ban, add, or delete on an item."""
+        fields = dict(fields or {})
+        now = _now_iso()
+
+        if action == "add":
+            if item_type == "entity":
+                eid = self.upsert_entity(
+                    title_key,
+                    str(fields.get("name") or fields.get("canonical_name") or ""),
+                    entity_type=str(fields.get("entity_type") or "person"),
+                    gender=str(fields.get("gender") or ""),
+                    role=str(fields.get("role") or ""),
+                    short_desc=str(fields.get("short_desc") or ""),
+                    prominence=float(fields.get("prominence") or 10.0),
+                    trust_tier="pinned",
+                    origin="user",
+                    aliases=fields.get("aliases"),
+                )
+                return {"ok": eid is not None, "item_type": "entity", "id": eid, "trust_tier": "pinned"}
+            if item_type == "glossary":
+                gid = self.upsert_glossary_rule(
+                    title_key,
+                    str(fields.get("source_term") or ""),
+                    str(fields.get("target_lang") or ""),
+                    target_term=str(fields.get("target_term") or ""),
+                    source_lang=str(fields.get("source_lang") or ""),
+                    dnt=bool(fields.get("dnt", False)),
+                    note=str(fields.get("note") or ""),
+                    trust_tier="pinned",
+                    origin="user",
+                )
+                return {"ok": gid is not None, "item_type": "glossary", "id": gid, "trust_tier": "pinned"}
+            if item_type == "register":
+                rid = self.upsert_register_rule(
+                    title_key,
+                    str(fields.get("from_entity") or ""),
+                    str(fields.get("to_entity") or ""),
+                    str(fields.get("target_lang") or ""),
+                    str(fields.get("register") or ""),
+                    note=str(fields.get("note") or ""),
+                    trust_tier="pinned",
+                    origin="user",
+                )
+                return {"ok": rid is not None, "item_type": "register", "id": rid, "trust_tier": "pinned"}
+            if item_type == "fact_card":
+                fid = self.upsert_fact_card(
+                    title_key,
+                    str(fields.get("summary") or ""),
+                    category=str(fields.get("category") or "lore"),
+                    subject_entities=fields.get("subject_entities") or [],
+                    season_from=int(fields.get("season_from") or 0),
+                    episode_from=int(fields.get("episode_from") or 0),
+                    trust_tier="pinned",
+                    origin="user",
+                )
+                return {"ok": fid is not None, "item_type": "fact_card", "id": fid, "trust_tier": "pinned"}
+            return {"ok": False, "error": "unsupported_item_type"}
+
+        table_map = {
+            "entity": "entities",
+            "glossary": "glossary_rules",
+            "register": "register_rules",
+            "fact_card": "fact_cards",
+        }
+        table = table_map.get(item_type or "")
+        if not table or item_id is None:
+            return {"ok": False, "error": "invalid_target"}
+
+        with self.write_tx() as conn:
+            if action == "delete":
+                cur = conn.execute(
+                    f"DELETE FROM {table} WHERE id = ? AND title_key = ?;",
+                    (int(item_id), title_key),
+                )
+                if table == "fact_cards":
+                    conn.execute("DELETE FROM fact_cards_fts_u61 WHERE card_id = ?;", (int(item_id),))
+                    conn.execute("DELETE FROM fact_cards_fts_tri WHERE card_id = ?;", (int(item_id),))
+                return {"ok": cur.rowcount > 0, "deleted": cur.rowcount > 0, "id": int(item_id)}
+
+            if action in ("pin", "approve", "ban", "unban"):
+                if action == "ban":
+                    new_tier = "banned"
+                elif action == "unban":
+                    new_tier = "candidate"
+                else:
+                    new_tier = "pinned"
+                cur = conn.execute(
+                    f"UPDATE {table} SET trust_tier = ?, stale = 0, updated_at = ? WHERE id = ? AND title_key = ?;",
+                    (new_tier, now, int(item_id), title_key),
+                )
+                return {"ok": cur.rowcount > 0, "id": int(item_id), "trust_tier": new_tier}
+
+            if action == "edit":
+                if table == "entities":
+                    name = clean_text(fields.get("name") or fields.get("canonical_name") or "", max_chars=MAX_NAME_CHARS)
+                    g = normalize_gender(fields.get("gender") or "")
+                    role = clean_text(fields.get("role") or "", max_chars=MAX_ROLE_CHARS)
+                    desc = clean_text(fields.get("short_desc") or "", max_chars=MAX_NOTE_CHARS)
+                    if name and not validate_no_injection(name, strict_name=True)[0]:
+                        return {"ok": False, "error": "invalid_name"}
+                    conn.execute(
+                        """
+                        UPDATE entities SET
+                            canonical_name = CASE WHEN ? != '' THEN ? ELSE canonical_name END,
+                            gender = CASE WHEN ? != '' THEN ? ELSE gender END,
+                            role = ?, short_desc = ?, trust_tier = 'pinned', stale = 0, updated_at = ?
+                        WHERE id = ? AND title_key = ?;
+                        """,
+                        (name, name, g, g, role, desc, now, int(item_id), title_key),
+                    )
+                elif table == "glossary_rules":
+                    tgt = clean_text(fields.get("target_term") or "", max_chars=MAX_NAME_CHARS)
+                    note = clean_text(fields.get("note") or "", max_chars=MAX_NOTE_CHARS)
+                    if tgt and not validate_no_injection(tgt, strict_name=True)[0]:
+                        return {"ok": False, "error": "invalid_target_term"}
+                    dnt = 1 if fields.get("dnt") else 0
+                    conn.execute(
+                        """
+                        UPDATE glossary_rules SET
+                            target_term = ?, dnt = ?, note = ?, trust_tier = 'pinned', stale = 0, updated_at = ?
+                        WHERE id = ? AND title_key = ?;
+                        """,
+                        (tgt, dnt, note, now, int(item_id), title_key),
+                    )
+                elif table == "register_rules":
+                    reg = clean_text(fields.get("register") or "", max_chars=40)
+                    note = clean_text(fields.get("note") or "", max_chars=MAX_NOTE_CHARS)
+                    if not reg or not validate_no_injection(reg, strict_name=True)[0]:
+                        return {"ok": False, "error": "invalid_register"}
+                    conn.execute(
+                        """
+                        UPDATE register_rules SET
+                            register = ?, note = ?, trust_tier = 'pinned', stale = 0, updated_at = ?
+                        WHERE id = ? AND title_key = ?;
+                        """,
+                        (reg, note, now, int(item_id), title_key),
+                    )
+                elif table == "fact_cards":
+                    summary = clean_text(fields.get("summary") or "", max_chars=MAX_FACT_SUMMARY_CHARS)
+                    if not summary or not validate_no_injection(summary)[0]:
+                        return {"ok": False, "error": "invalid_summary"}
+                    subjects = [clean_text(s, max_chars=MAX_NAME_CHARS) for s in (fields.get("subject_entities") or []) if clean_text(s)]
+                    conn.execute(
+                        """
+                        UPDATE fact_cards SET
+                            summary = ?, summary_fingerprint = ?, subject_entities_json = ?,
+                            trust_tier = 'pinned', stale = 0, updated_at = ?
+                        WHERE id = ? AND title_key = ?;
+                        """,
+                        (summary, fingerprint_text(summary), json.dumps(subjects), now, int(item_id), title_key),
+                    )
+                    self._upsert_fts(conn, title_key, int(item_id), summary, subjects)
+                return {"ok": True, "id": int(item_id), "trust_tier": "pinned"}
+
+        return {"ok": False, "error": "unknown_action"}
+
+    # ------------------------------------------------------------------ portable JSON pack export/import
+
+    def export_pack(self, title_key: str, *, include_external: bool = False) -> dict[str, Any]:
+        """Export portable bazarr.context_memory.pack.v1 JSON pack (default: pinned entries only)."""
+        data = self.get_title_entries(title_key)
+        entities_out = []
+        for e in data["entities"]:
+            entry = {
+                "name": e["name"],
+                "entity_type": e["entity_type"],
+                "gender": e["gender"] or "",
+                "role": e["role"] or "",
+                "short_desc": e["short_desc"] or "",
+                "aliases": e["aliases"],
+                "trust_tier": e["trust_tier"],
+                "origin": e["provenance"]["origin"],
+                "source_kind": e["provenance"]["source_kind"],
+            }
+            kept = sanitize_pack_export_entry(entry, include_external=include_external)
+            if kept is not None:
+                entities_out.append(kept)
+
+        glossary_out = []
+        for g in data["glossary"]:
+            entry = {
+                "source_lang": g["source_lang"],
+                "target_lang": g["target_lang"],
+                "source_term": g["source_term"],
+                "target_term": g["target_term"],
+                "dnt": g["dnt"],
+                "note": g["note"] or "",
+                "trust_tier": g["trust_tier"],
+                "origin": g["provenance"]["origin"],
+                "source_kind": g["provenance"]["source_kind"],
+                "license_info": g.get("license_info") or "",
+            }
+            kept = sanitize_pack_export_entry(entry, include_external=include_external)
+            if kept is not None:
+                glossary_out.append(kept)
+
+        registers_out = []
+        for r in data["registers"]:
+            entry = {
+                "from_entity": r["from_entity"],
+                "to_entity": r["to_entity"],
+                "target_lang": r["target_lang"],
+                "register": r["register"],
+                "note": r["note"] or "",
+                "trust_tier": r["trust_tier"],
+                "origin": r["provenance"]["origin"],
+                "source_kind": r["provenance"]["source_kind"],
+            }
+            kept = sanitize_pack_export_entry(entry, include_external=include_external)
+            if kept is not None:
+                registers_out.append(kept)
+
+        cards_out = []
+        for f in data["fact_cards"]:
+            entry = {
+                "category": f["category"],
+                "subject_entities": f["subject_entities"],
+                "season_from": f["season_from"] or 0,
+                "episode_from": f["episode_from"] or 0,
+                "summary": f["summary"],
+                "trust_tier": f["trust_tier"],
+                "origin": f["provenance"]["origin"],
+                "source_kind": f["provenance"]["source_kind"],
+                "external_url": f["provenance"].get("external_url") or "",
+                "license_info": f["provenance"].get("license_info") or "",
+            }
+            kept = sanitize_pack_export_entry(entry, include_external=include_external)
+            if kept is not None:
+                cards_out.append(kept)
+
+        with self.read_conn() as conn:
+            t_row = conn.execute("SELECT * FROM titles WHERE title_key = ?;", (title_key,)).fetchone()
+        media_meta = (
+            {
+                "media_type": t_row["media_type"],
+                "title": t_row["title"],
+                "year": t_row["year"],
+                "imdb_id": t_row["imdb_id"] or None,
+                "tmdb_id": t_row["tmdb_id"] or None,
+                "tvdb_id": t_row["tvdb_id"] or None,
+            }
+            if t_row
+            else {}
+        )
+
+        return {
+            "schema": PACK_SCHEMA,
+            "version": "1",
+            "title_key": title_key,
+            "media": media_meta,
+            "include_external": bool(include_external),
+            "exported_at": _now_iso(),
+            "entities": entities_out,
+            "glossary": glossary_out,
+            "relationships": registers_out,
+            "registers": registers_out,
+            "fact_cards": cards_out,
+            "provenance": [],
+        }
+
+    def import_pack(self, title_key: str, pack: dict[str, Any]) -> dict[str, Any]:
+        """Import a bazarr.context_memory.pack.v1 JSON pack into Review Inbox quarantine."""
+        if not isinstance(pack, dict):
+            return {"ok": False, "error": "pack_must_be_object", "imported": {}, "warnings": []}
+        schema = pack.get("schema")
+        if schema and schema != PACK_SCHEMA:
+            return {"ok": False, "error": f"unsupported_pack_schema:{schema}", "imported": {}, "warnings": []}
+
+        warnings: list[str] = []
+        counts = {"entities": 0, "glossary": 0, "registers": 0, "fact_cards": 0}
+        # All imported pack entries land in candidate quarantine with origin="external_pack"
+        # so untrusted community packs never bypass user review or overwrite pinned items.
+        for e in pack.get("entities") or []:
+            if not isinstance(e, dict):
+                continue
+            eid = self.upsert_entity(
+                title_key,
+                str(e.get("name") or e.get("canonical_name") or ""),
+                entity_type=str(e.get("entity_type") or "person"),
+                gender=str(e.get("gender") or ""),
+                role=str(e.get("role") or ""),
+                short_desc=str(e.get("short_desc") or ""),
+                trust_tier="candidate",
+                origin="external_pack",
+                source_kind="pack_import",
+                aliases=e.get("aliases"),
+            )
+            if eid is not None:
+                counts["entities"] += 1
+            else:
+                warnings.append("rejected_invalid_entity")
+
+        for g in pack.get("glossary") or []:
+            if not isinstance(g, dict):
+                continue
+            gid = self.upsert_glossary_rule(
+                title_key,
+                str(g.get("source_term") or ""),
+                str(g.get("target_lang") or ""),
+                target_term=str(g.get("target_term") or ""),
+                source_lang=str(g.get("source_lang") or ""),
+                dnt=bool(g.get("dnt", False)),
+                note=str(g.get("note") or ""),
+                trust_tier="candidate",
+                origin="external_pack",
+                source_kind="pack_import",
+                license_info=str(g.get("license_info") or ""),
+            )
+            if gid is not None:
+                counts["glossary"] += 1
+            else:
+                warnings.append("rejected_invalid_glossary")
+
+        rel_items = pack.get("relationships") if pack.get("relationships") is not None else (pack.get("registers") or [])
+        for r in rel_items:
+            if not isinstance(r, dict):
+                continue
+            rid = self.upsert_register_rule(
+                title_key,
+                str(r.get("from_entity") or r.get("from") or ""),
+                str(r.get("to_entity") or r.get("to") or ""),
+                str(r.get("target_lang") or ""),
+                str(r.get("register") or ""),
+                note=str(r.get("note") or ""),
+                trust_tier="candidate",
+                origin="external_pack",
+                source_kind="pack_import",
+            )
+            if rid is not None:
+                counts["registers"] += 1
+            else:
+                warnings.append("rejected_invalid_register")
+
+        for f in pack.get("fact_cards") or []:
+            if not isinstance(f, dict):
+                continue
+            fid = self.upsert_fact_card(
+                title_key,
+                str(f.get("summary") or ""),
+                category=str(f.get("category") or "lore"),
+                subject_entities=f.get("subject_entities") or [],
+                season_from=int(f.get("season_from") or 0),
+                episode_from=int(f.get("episode_from") or 0),
+                trust_tier="candidate",
+                origin="external_pack",
+                source_kind="pack_import",
+                external_url=str(f.get("external_url") or ""),
+                license_info=str(f.get("license_info") or ""),
+            )
+            if fid is not None:
+                counts["fact_cards"] += 1
+            else:
+                warnings.append("rejected_invalid_fact_card")
+
+        return {"ok": True, "imported": counts, "warnings": sorted(set(warnings))}
+
+    # ------------------------------------------------------------------ sports league metadata & linking
+
+    def get_title_meta(self, title_key: str) -> dict[str, Any] | None:
+        with self.read_conn() as conn:
+            row = conn.execute(
+                "SELECT title_key, media_type, title, sport, parent_title_key FROM titles WHERE title_key = ?;",
+                (title_key,),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "title_key": str(row["title_key"]),
+            "media_type": str(row["media_type"] or ""),
+            "title": str(row["title"] or ""),
+            "sport": str(row["sport"] or ""),
+            "parent_title_key": str(row["parent_title_key"] or ""),
+        }
+
+    def set_title_meta(
+        self,
+        title_key: str,
+        *,
+        title: str | None = None,
+        sport: str | None = None,
+    ) -> dict[str, Any]:
+        now = _now_iso()
+        clean_title = clean_text(title, max_chars=120) if title is not None else None
+        clean_sport = clean_text(sport, max_chars=60) if sport is not None else None
+        with self.write_tx() as conn:
+            existing = conn.execute("SELECT title, sport FROM titles WHERE title_key = ?;", (title_key,)).fetchone()
+            if existing is None:
+                return {"ok": False, "error": "title_not_found"}
+            new_title = clean_title if clean_title is not None else str(existing["title"] or "")
+            new_sport = clean_sport if clean_sport is not None else str(existing["sport"] or "")
+            conn.execute(
+                "UPDATE titles SET title = ?, sport = ?, updated_at = ? WHERE title_key = ?;",
+                (new_title, new_sport, now, title_key),
+            )
+        return {"ok": True, "title_key": title_key, "title": new_title, "sport": new_sport}
+
+    def link_league(self, event_title_key: str, league_title_key: str | None) -> dict[str, Any]:
+        """Link or unlink a sports event memory to a parent sports:league:* memory."""
+        now = _now_iso()
+        target_league = clean_text(league_title_key or "", max_chars=128)
+        if target_league and not target_league.startswith("sports:league:"):
+            return {"ok": False, "error": "parent_must_be_sports_league"}
+        if target_league == event_title_key:
+            return {"ok": False, "error": "cannot_link_self"}
+        with self.write_tx() as conn:
+            ev = conn.execute("SELECT 1 FROM titles WHERE title_key = ?;", (event_title_key,)).fetchone()
+            if ev is None:
+                return {"ok": False, "error": "event_title_not_found"}
+            if target_league:
+                lg = conn.execute("SELECT title, sport FROM titles WHERE title_key = ?;", (target_league,)).fetchone()
+                if lg is None:
+                    return {"ok": False, "error": "league_title_not_found"}
+            conn.execute(
+                "UPDATE titles SET parent_title_key = ?, updated_at = ? WHERE title_key = ?;",
+                (target_league, now, event_title_key),
+            )
+        return {"ok": True, "title_key": event_title_key, "parent_title_key": target_league or None}
+
+    def list_leagues(self) -> list[dict[str, Any]]:
+        """List all stored sports:league:* memories with item counts."""
+        with self.read_conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT t.title_key, t.title, t.sport,
+                       (SELECT count(*) FROM entities e WHERE e.title_key = t.title_key AND e.stale = 0 AND e.trust_tier != 'banned') AS entities_count,
+                       (SELECT count(*) FROM glossary_rules g WHERE g.title_key = t.title_key AND g.stale = 0 AND g.trust_tier != 'banned') AS glossary_count
+                FROM titles t
+                WHERE t.title_key LIKE 'sports:league:%'
+                ORDER BY t.title COLLATE NOCASE ASC, t.title_key ASC;
+                """
+            ).fetchall()
+        return [
+            {
+                "title_key": str(r["title_key"]),
+                "title": str(r["title"] or r["title_key"]),
+                "sport": str(r["sport"] or ""),
+                "entities_count": int(r["entities_count"] or 0),
+                "glossary_count": int(r["glossary_count"] or 0),
+            }
+            for r in rows
+        ]
+
+    def global_stats(self) -> dict[str, Any]:
+        with self.read_conn() as conn:
+            titles_count = conn.execute("SELECT count(*) FROM titles;").fetchone()[0]
+            entities_count = conn.execute("SELECT count(*) FROM entities;").fetchone()[0]
+            glossary_count = conn.execute("SELECT count(*) FROM glossary_rules;").fetchone()[0]
+            cards_count = conn.execute("SELECT count(*) FROM fact_cards;").fetchone()[0]
+            vectors_count = conn.execute("SELECT count(*) FROM fact_vectors;").fetchone()[0]
+        return {
+            "titles": titles_count,
+            "entities": entities_count,
+            "glossary": glossary_count,
+            "fact_cards": cards_count,
+            "fact_vectors": vectors_count,
+            "storage": self.storage_status(),
+        }

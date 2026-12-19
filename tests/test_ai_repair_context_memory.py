@@ -1,0 +1,157 @@
+"""Unit tests for optional context_memory.v1 integration in plugins/ai_repair."""
+
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import json
+import sys
+import unittest
+from pathlib import Path
+
+from sdk import cli
+
+ROOT = Path(__file__).resolve().parents[1]
+PLUGIN_DIR = ROOT / "plugins" / "ai_repair"
+
+
+def _load_ai_repair():
+    if str(PLUGIN_DIR) not in sys.path:
+        sys.path.insert(0, str(PLUGIN_DIR))
+    spec = importlib.util.spec_from_file_location("ai_repair_plugin_under_test", PLUGIN_DIR / "ai_repair.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class _AsyncFakeCtx:
+    def __init__(self, *, cm_installed: bool, cm_pack: dict | None = None):
+        self.cm_installed = cm_installed
+        self.cm_pack = cm_pack
+        self.calls: list[tuple[str, dict]] = []
+        self.seen_system_prompts: list[str] = []
+
+    def raise_if_cancelled(self) -> None:
+        return None
+
+    def remaining_seconds(self) -> float:
+        return 60.0
+
+    async def host_call(self, capability: str, payload=None, *, timeout=None, cancellable=True):
+        del timeout, cancellable
+        p = dict(payload or {})
+        self.calls.append((capability, p))
+        if capability == "host.plugins.v1":
+            if p.get("op") == "list":
+                if self.cm_installed and p.get("provides") == "context_memory.v1":
+                    return {"plugins": [{"id": "context_memory", "kind": "extension", "provides": ["context_memory.v1"]}]}
+                return {"plugins": []}
+            if p.get("op") == "call" and p.get("plugin_id") == "context_memory":
+                return {
+                    "ok": True,
+                    "title_key": "sports:event:1:1",
+                    "context_pack": self.cm_pack or {},
+                }
+        if capability == "host.ai_transform.v1" and p.get("op") == "transform_lines":
+            self.seen_system_prompts.append(str(p.get("system_prompt") or ""))
+            lines = list(p.get("lines") or [])
+            return {"lines": [line.replace("First happen", "Verstappen") for line in lines], "model": "test-model"}
+        return {}
+
+
+class AiRepairContextMemoryTests(unittest.TestCase):
+    def test_manifest_keeps_zero_permissions_and_optional_host_plugins(self):
+        manifest = json.loads((PLUGIN_DIR / "plugin.json").read_text(encoding="utf-8"))
+        cli.validate_plugin_envelope("plugins/ai_repair/plugin.json", manifest)
+        self.assertEqual(manifest["permissions"], [])
+        self.assertIn("host.plugins.v1", manifest["requires"])
+        self.assertNotIn("context_memory", manifest["requires"])
+        self.assertEqual(manifest["bundle_sha256"], cli.bundle_sha256(manifest, PLUGIN_DIR))
+
+    def test_stage_a_fallback_when_context_memory_not_installed(self):
+        try:
+            import pysubs2  # noqa: F401
+        except ImportError:
+            self.skipTest("pysubs2 not installed in host test python")
+        mod = _load_ai_repair()
+        plugin = mod.AiRepairPlugin()
+        ctx = _AsyncFakeCtx(cm_installed=False)
+        srt = "1\n00:00:01,000 --> 00:00:03,000\nMax First happen takes the lead.\n"
+        res = asyncio.run(
+            plugin.process(
+                {
+                    "content": srt,
+                    "format": "srt",
+                    "language": "en",
+                    "media": {"media_type": "sports_event", "id": 1},
+                    "config": {"profile": "asr_cleanup", "use_context_memory": True},
+                },
+                ctx,
+            )
+        )
+        self.assertFalse(res["context_memory_used"])
+        self.assertEqual(res["context_memory_entries"], 0)
+        self.assertNotIn("CONTEXT_MEMORY_REFERENCE", ctx.seen_system_prompts[0])
+
+    def test_stage_b_skips_context_memory_when_disabled_and_stage_c_injects_when_enabled(self):
+        try:
+            import pysubs2  # noqa: F401
+        except ImportError:
+            self.skipTest("pysubs2 not installed in host test python")
+        mod = _load_ai_repair()
+        plugin = mod.AiRepairPlugin()
+        pack = {
+            "characters": [
+                {"name": "Max Verstappen", "type": "athlete", "role": "Red Bull Racing driver"},
+                {"name": "Sainte Dévote", "type": "venue", "role": "Turn 1"},
+            ],
+            "glossary": [{"source": "undercut", "target": "undercut", "dnt": True, "note": "pit strategy"}],
+            "notes": ["Monaco Grand Prix at Circuit de Monaco."],
+        }
+        srt = "1\n00:00:01,000 --> 00:00:03,000\nMax First happen enters Saint Devote.\n"
+
+        # Stage B: use_context_memory=False -> skips host.plugins.v1 query completely
+        ctx_b = _AsyncFakeCtx(cm_installed=True, cm_pack=pack)
+        res_b = asyncio.run(
+            plugin.process(
+                {
+                    "content": srt,
+                    "format": "srt",
+                    "language": "en",
+                    "media": {"media_type": "sports_event", "id": 1},
+                    "config": {"profile": "asr_cleanup", "use_context_memory": True},
+                    "params": {"use_context_memory": False},
+                },
+                ctx_b,
+            )
+        )
+        self.assertFalse(res_b["context_memory_used"])
+        self.assertFalse(any(cap == "host.plugins.v1" for cap, _ in ctx_b.calls))
+        self.assertNotIn("CONTEXT_MEMORY_REFERENCE", ctx_b.seen_system_prompts[0])
+
+        # Stage C: use_context_memory=True -> queries context_memory.v1 and injects verified terms
+        ctx_c = _AsyncFakeCtx(cm_installed=True, cm_pack=pack)
+        res_c = asyncio.run(
+            plugin.process(
+                {
+                    "content": srt,
+                    "format": "srt",
+                    "language": "en",
+                    "media": {"media_type": "sports_event", "id": 1},
+                    "config": {"profile": "asr_cleanup"},
+                    "params": {"use_context_memory": True},
+                },
+                ctx_c,
+            )
+        )
+        self.assertTrue(res_c["context_memory_used"])
+        self.assertEqual(res_c["context_memory_entries"], 4)
+        self.assertEqual(res_c["context_memory_title_key"], "sports:event:1:1")
+        self.assertIn("Max Verstappen", ctx_c.seen_system_prompts[0])
+        self.assertIn("Sainte Dévote", ctx_c.seen_system_prompts[0])
+        self.assertIn("undercut", ctx_c.seen_system_prompts[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

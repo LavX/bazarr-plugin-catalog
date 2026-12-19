@@ -56,6 +56,20 @@ class ContextSourcesManifestTests(unittest.TestCase):
         self.assertEqual(manifest["bundle_sha256"], cli.bundle_sha256(manifest, PLUGIN_DIR))
 
 
+def _has_ext_sdk() -> bool:
+    try:
+        from bazarr_plugin_sdk import HostClient, PluginContext  # noqa: F401
+        from bazarr_plugin_sdk.contributions import empty_contributions  # noqa: F401
+        from bazarr_plugin_sdk.extension.v1 import ExtensionPlugin  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+_HAS_EXT_SDK = _has_ext_sdk()
+
+
+@unittest.skipUnless(_HAS_EXT_SDK, "requires bazarr-plugin-sdk >= 0.3.0")
 class ContextSourcesSecurityAndAdapterTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -71,9 +71,9 @@ BUNDLED_ARCHIVE_PACKAGES = frozenset({"py7zz", "py7zr", "rarfile"})
 # so a providers entry that carries one would install without the behavior it
 # asks for. A schema 2 entry cannot ship in this catalog yet.
 SCHEMA_2_ONLY_FIELDS = frozenset({
-    "id", "kind", "kind_api", "min_host_version", "platforms", "runtime", "settings",
+    "id", "kind", "kind_api", "min_host_version", "min_sdk_version", "platforms", "runtime", "settings",
     "settings_version", "requires", "provides", "extends", "permissions", "endpoints", "login",
-    "settings_page", "service_spec",
+    "settings_page", "service_spec", "ui",
 })
 
 
@@ -97,7 +97,9 @@ _PLUGIN_ID_RE = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
 _PLUGIN_KIND_RE = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
 _PLUGIN_KIND_API_RE = re.compile(r"^bazarr\.(?P<kind>[a-z][a-z0-9_]*)\.v[1-9][0-9]*$")
 _CAPABILITY_RE = re.compile(r"^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*\.v[1-9][0-9]*$")
-_SETTING_KEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+_OPTION_SLOT_RE = re.compile(r"\A[a-z][a-z0-9_-]{0,63}\Z")
+_RESERVED_OPTION_SLOTS = frozenset({"constructor", "__proto__", "prototype"})
+_SETTING_KEY_RE = re.compile(r"\A[a-z][a-z0-9_]{0,63}\Z")
 _ENDPOINT_RE = re.compile(
     r"^(?P<scheme>https|http)://"
     r"(?P<host>(?=.{1,253}:)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})"
@@ -502,7 +504,10 @@ def _validate_plugin_settings(where, manifest):
     settings_version = manifest.get("settings_version")
     if settings is None:
         if settings_version is not None:
-            raise CatalogError(f"{where} settings_version is set but there are no settings")
+            if manifest.get("settings_page") is None:
+                raise CatalogError(f"{where} settings_version is set but there are no settings")
+            if isinstance(settings_version, bool) or not isinstance(settings_version, int) or settings_version < 1:
+                raise CatalogError(f"{where} settings_version must be a positive integer")
         return
     if not isinstance(settings, dict):
         raise CatalogError(f"{where} settings must be an object")
@@ -608,12 +613,16 @@ SETTINGS_PAGE_KEYS = frozenset({
 SETTINGS_PAGE_SECTION_KEYS = frozenset({"id", "title", "description", "visible_when", "fields"})
 SETTINGS_PAGE_FIELD_KEYS = frozenset({
     "key", "type", "label", "description", "default", "required", "options", "min", "max", "step", "placeholder",
-    "visible_when", "options_op", "download_action", "delete_action", "grant", "executable_names",
-    "companion_names", "extensions", "origin_bound_secret", "free_text", "options_autoload", "pattern", "url",
-    "max_length",
+    "visible_when", "options_op", "options_depends_on", "download_action", "delete_action", "grant", "executable_names",
+    "companion_names", "extensions", "origin_bound_secret", "host_only", "free_text", "options_autoload", "pattern",
+    "url", "max_length", "fields", "min_items", "max_items", "item_label_field", "add_label",
 })
 SETTINGS_PAGE_FIELD_TYPES = frozenset({
     "choice", "text", "secret", "integer", "number", "toggle", "textarea", "model_picker", "service_picker",
+    "object_list",
+})
+SETTINGS_PAGE_OBJECT_LIST_SUBFIELD_TYPES = frozenset({
+    "text", "textarea", "integer", "number", "toggle", "choice",
 })
 SETTINGS_PAGE_STRING_TYPES = frozenset({"text", "secret", "textarea", "model_picker", "service_picker"})
 SETTINGS_PAGE_ACTION_KEYS = frozenset({
@@ -630,32 +639,128 @@ SETTINGS_PAGE_MAX_SECTIONS = 32
 SETTINGS_PAGE_MAX_FIELDS = 64
 SETTINGS_PAGE_MAX_ACTIONS = 16
 SETTINGS_PAGE_MAX_ASSETS = 16
+SETTINGS_PAGE_MAX_OBJECT_LIST_FIELDS = 24
+SETTINGS_PAGE_MAX_OBJECT_LIST_ITEMS = 200
 SETTINGS_PAGE_TITLE_MAX = 80
+SETTINGS_PAGE_LABEL_MAX = 120
 SETTINGS_PAGE_TEXT_MAX = 2048
 _SETTINGS_PAGE_SLUG_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 _SETTINGS_PAGE_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _SETTINGS_PAGE_EXTENSION_RE = re.compile(r"^\.[a-z0-9]{1,16}$")
 _SETTINGS_PAGE_TEMPLATE_RE = re.compile(r"\{([^{}]*)\}")
-# The operations each known kind API's SDK spec offers. A settings page op outside its kind's set is refused
-# by the host, so it is refused here first. Kinds this catalog does not know are left to the host.
-KIND_API_METHODS = {
+# Fallback tables kept in sync with bazarr-plugin-sdk 0.2.0 for environments where the SDK is absent
+# or pinned to an older release. When bazarr_plugin_sdk.kinds is importable, each served kind API is
+# loaded directly from its KindSpec and merged on top of these fallbacks.
+_FALLBACK_KIND_API_METHODS = {
+    "bazarr.extension.v1": frozenset({
+        "describe", "validate", "migrate", "contributions", "options", "test", "run", "on_task", "on_event",
+        "on_webhook", "run_action",
+    }),
+    "bazarr.post_processor.v1": frozenset({
+        "describe", "validate", "migrate", "contributions", "options", "test", "process", "on_task", "on_event",
+        "on_webhook", "run_action",
+    }),
+    "bazarr.subtitle_provider.v1": frozenset({
+        "describe", "validate", "test", "search", "download",
+        "on_install", "on_upgrade", "on_uninstall", "on_enable", "on_disable",
+    }),
     "bazarr.transcriber.v1": frozenset({
         "describe", "validate", "options", "test", "detect_language", "transcribe", "download_model",
         "delete_model",
     }),
     "bazarr.translator.v1": frozenset({"describe", "validate", "migrate", "options", "test", "translate"}),
+    "bazarr.workflow.v1": frozenset({
+        "describe", "validate", "migrate", "contributions", "options", "test", "match", "run", "on_task", "on_event",
+        "on_webhook", "run_action",
+    }),
 }
 # The wire parameters of the methods an action can call, per kind API. An action input or param may only reuse a
 # settings field name when it is one of these: anything else is merged into the config the worker receives and
 # could override a field that the host has granted, origin-bound or validated.
-KIND_API_METHOD_PARAMS = {
+_FALLBACK_KIND_API_METHOD_PARAMS = {
+    "bazarr.extension.v1": {
+        "migrate": frozenset({"from_version", "settings"}),
+        "options": frozenset({"field"}),
+        "run": frozenset({"request"}),
+        "on_task": frozenset({"task_id"}),
+        "on_event": frozenset({"event"}),
+        "on_webhook": frozenset({"request"}),
+        "run_action": frozenset({"action"}),
+    },
+    "bazarr.post_processor.v1": {
+        "migrate": frozenset({"from_version", "settings"}),
+        "options": frozenset({"field"}),
+        "process": frozenset({"request"}),
+        "on_task": frozenset({"task_id"}),
+        "on_event": frozenset({"event"}),
+        "on_webhook": frozenset({"request"}),
+        "run_action": frozenset({"action"}),
+    },
+    "bazarr.subtitle_provider.v1": {
+        "search": frozenset({"video", "languages"}),
+        "download": frozenset({"subtitle"}),
+        "on_upgrade": frozenset({"from_version"}),
+    },
     "bazarr.transcriber.v1": {
         "options": frozenset({"field"}),
+        "detect_language": frozenset({"request"}),
+        "transcribe": frozenset({"request"}),
         "download_model": frozenset({"model"}),
         "delete_model": frozenset({"model"}),
     },
-    "bazarr.translator.v1": {"options": frozenset({"field"})},
+    "bazarr.translator.v1": {
+        "migrate": frozenset({"from_version", "settings", "connections"}),
+        "options": frozenset({"field"}),
+        "translate": frozenset({"request"}),
+    },
+    "bazarr.workflow.v1": {
+        "migrate": frozenset({"from_version", "settings"}),
+        "options": frozenset({"field"}),
+        "match": frozenset({"request"}),
+        "run": frozenset({"request"}),
+        "on_task": frozenset({"task_id"}),
+        "on_event": frozenset({"event"}),
+        "on_webhook": frozenset({"request"}),
+        "run_action": frozenset({"action"}),
+    },
 }
+
+
+def _load_kind_api_tables():
+    methods = dict(_FALLBACK_KIND_API_METHODS)
+    params = {api: dict(table) for api, table in _FALLBACK_KIND_API_METHOD_PARAMS.items()}
+    try:
+        from bazarr_plugin_sdk import kinds as sdk_kinds
+    except ImportError:
+        return methods, params
+    known = getattr(sdk_kinds, "known_kind_apis", None)
+    getter = getattr(sdk_kinds, "get_kind", None)
+    if not callable(known) or not callable(getter):
+        return methods, params
+    try:
+        kind_apis = list(known())
+    except Exception:
+        return methods, params
+    for kind_api in kind_apis:
+        try:
+            spec = getter(kind_api)
+        except Exception:
+            continue
+        spec_methods_map = getattr(spec, "methods", None)
+        if spec is None or not isinstance(spec_methods_map, dict):
+            continue
+        spec_methods = frozenset(spec_methods_map)
+        spec_params = {
+            name: frozenset(p for p in method.params if p != "config")
+            for name, method in spec_methods_map.items()
+            if any(p != "config" for p in method.params)
+        }
+        methods[kind_api] = spec_methods
+        params[kind_api] = spec_params
+    return methods, params
+
+
+KIND_API_METHODS, KIND_API_METHOD_PARAMS = _load_kind_api_tables()
 
 
 def _spec_int(where, spec, key):
@@ -779,7 +884,7 @@ def validate_service_spec(where, manifest):
 def _page_text(where, value, field, *, limit=SETTINGS_PAGE_TEXT_MAX, optional=False):
     if value is None and optional:
         return None
-    if not isinstance(value, str) or not value.strip() or len(value) > limit:
+    if not isinstance(value, str) or not value.strip() or len(value) > limit or "\x00" in value:
         raise CatalogError(f"{where} settings_page {field} must be non-empty text of at most {limit} characters")
     return value
 
@@ -843,22 +948,46 @@ def _page_field_default(where, item):
         ok = isinstance(default, int) and not isinstance(default, bool)
     elif ftype == "number":
         ok = isinstance(default, (int, float)) and not isinstance(default, bool)
+    elif ftype == "object_list":
+        ok = isinstance(default, list) and all(isinstance(row, dict) for row in default)
     else:
-        ok = isinstance(default, str)
+        ok = isinstance(default, str) and "\x00" not in default
     if not ok:
         raise CatalogError(f"{where} settings_page {name} does not match the {ftype} type")
     if ftype in ("integer", "number"):
         if "min" in item and default < item["min"] or "max" in item and default > item["max"]:
             raise CatalogError(f"{where} settings_page {name} lies outside min and max")
-    if ftype == "choice" and default not in {option["value"] for option in item["options"]}:
-        raise CatalogError(f"{where} settings_page {name} is not one of its options")
+    if ftype == "choice":
+        options = item.get("options") or []
+        option_values = {option["value"] for option in options}
+        is_dynamic = bool(item.get("options_op")) or item.get("free_text") is True
+        if options and default not in option_values and not is_dynamic:
+            raise CatalogError(f"{where} settings_page {name} is not one of its options")
+        if is_dynamic and default not in option_values:
+            limit = item.get("max_length", SETTINGS_PAGE_TEXT_MAX)
+            if len(default.strip()) > limit:
+                raise CatalogError(f"{where} settings_page {name} exceeds max_length of {limit}")
+    if ftype == "object_list":
+        min_items = item.get("min_items", 0)
+        max_items = item.get("max_items", SETTINGS_PAGE_MAX_OBJECT_LIST_ITEMS)
+        if not (min_items <= len(default) <= max_items):
+            raise CatalogError(
+                f"{where} settings_page {name} must contain between {min_items} and {max_items} items"
+            )
+        sub_by_key = {sub["key"]: sub for sub in item.get("fields") or () if isinstance(sub, dict)}
+        for row_idx, row in enumerate(default):
+            for sub_key, sub_val in row.items():
+                if sub_key in sub_by_key and sub_val is not None:
+                    sub_copy = dict(sub_by_key[sub_key])
+                    sub_copy["default"] = sub_val
+                    _page_field_default(f"{where} {name}[{row_idx}]", sub_copy)
     if ftype == "text" and item.get("grant") == "executable" and default:
         names = set(item["executable_names"])
         if default not in names and not (default.startswith("/") and PurePosixPath(default).name in names):
             raise CatalogError(f"{where} settings_page {name} must be one of executable_names or an absolute path to one")
 
 
-def _page_field(where, item, index):
+def _page_field(where, item, index, *, allow_object_list=True):
     if not isinstance(item, dict):
         raise CatalogError(f"{where} settings_page field {index} must be an object")
     _page_unknown(where, item, SETTINGS_PAGE_FIELD_KEYS, f"field {item.get('key', index)}")
@@ -868,10 +997,14 @@ def _page_field(where, item, index):
     ftype = item.get("type")
     if ftype not in SETTINGS_PAGE_FIELD_TYPES:
         raise CatalogError(f"{where} settings_page field {key} has an unsupported type {ftype!r}")
+    if not allow_object_list and ftype not in SETTINGS_PAGE_OBJECT_LIST_SUBFIELD_TYPES:
+        raise CatalogError(
+            f"{where} settings_page field {key} type {ftype!r} is not allowed inside an object_list field"
+        )
     _page_text(where, item.get("label"), f"field {key} label", limit=SETTINGS_PAGE_TITLE_MAX * 2)
     _page_text(where, item.get("description"), f"field {key} description", optional=True)
     _page_text(where, item.get("placeholder"), f"field {key} placeholder", optional=True)
-    for flag in ("required", "free_text", "options_autoload", "origin_bound_secret", "url"):
+    for flag in ("required", "free_text", "options_autoload", "origin_bound_secret", "host_only", "url"):
         if flag in item and not isinstance(item[flag], bool):
             raise CatalogError(f"{where} settings_page field {key} {flag} must be true or false")
     for bound in ("min", "max", "step"):
@@ -887,7 +1020,10 @@ def _page_field(where, item, index):
         raise CatalogError(f"{where} settings_page field {key} step must be positive")
     if "max_length" in item:
         limit = item["max_length"]
-        if ftype not in SETTINGS_PAGE_STRING_TYPES or isinstance(limit, bool) or not isinstance(limit, int) or not (
+        allows_max_length = ftype in SETTINGS_PAGE_STRING_TYPES or (
+            ftype == "choice" and (bool(item.get("options_op")) or item.get("free_text") is True)
+        )
+        if not allows_max_length or isinstance(limit, bool) or not isinstance(limit, int) or not (
             1 <= limit <= 65536
         ):
             raise CatalogError(f"{where} settings_page field {key} max_length must be an integer from 1 to 65536")
@@ -899,7 +1035,12 @@ def _page_field(where, item, index):
         raise CatalogError(f"{where} settings_page field {key} url needs a text field")
     if item.get("origin_bound_secret") is True and ftype != "secret":
         raise CatalogError(f"{where} settings_page field {key} origin_bound_secret needs a secret field")
-    for flag in ("free_text", "options_autoload", "download_action", "delete_action"):
+    if item.get("host_only") is True and ftype != "secret":
+        raise CatalogError(f"{where} settings_page field {key} host_only needs a secret field")
+    for flag in ("free_text", "options_autoload"):
+        if flag in item and ftype not in ("model_picker", "choice"):
+            raise CatalogError(f"{where} settings_page field {key} {flag} needs a model_picker or choice field")
+    for flag in ("download_action", "delete_action"):
         if flag in item and ftype != "model_picker":
             raise CatalogError(f"{where} settings_page field {key} {flag} needs a model_picker field")
     if "options_op" in item:
@@ -907,9 +1048,30 @@ def _page_field(where, item, index):
             _SETTINGS_PAGE_ID_RE.match(item["options_op"])
         ):
             raise CatalogError(f"{where} settings_page field {key} options_op must name an op on a picker field")
-    if "options" in item or ftype == "choice":
+    if "options_depends_on" in item:
+        deps = item["options_depends_on"]
+        if ftype not in ("model_picker", "choice", "service_picker"):
+            raise CatalogError(f"{where} settings_page field {key} options_depends_on needs a picker field")
+        if (
+            not isinstance(deps, list)
+            or len(deps) > 16
+            or not all(isinstance(dep, str) and _SETTING_KEY_RE.match(dep) for dep in deps)
+            or len(set(deps)) != len(deps)
+        ):
+            raise CatalogError(
+                f"{where} settings_page field {key} options_depends_on must list up to 16 distinct field keys"
+            )
+        if key in deps:
+            raise CatalogError(
+                f"{where} settings_page field {key} options_depends_on cannot reference itself"
+            )
+    if not allow_object_list and any(
+        dyn_key in item for dyn_key in ("options_op", "options_depends_on", "options_autoload")
+    ):
+        raise CatalogError(f"{where} settings_page field {key} dynamic options are not allowed inside object_list")
+    if "options" in item or (ftype == "choice" and not item.get("options_op")):
         options = item.get("options")
-        if ftype != "choice" or not isinstance(options, list) or not options:
+        if ftype != "choice" or not isinstance(options, list) or (not options and not item.get("options_op")):
             raise CatalogError(f"{where} settings_page field {key} options must be a non-empty list on a choice field")
         values = set()
         for option in options:
@@ -923,6 +1085,8 @@ def _page_field(where, item, index):
             _page_text(where, option.get("description"), f"field {key} option {value} description", optional=True)
     grant = item.get("grant")
     if grant is not None:
+        if not allow_object_list:
+            raise CatalogError(f"{where} settings_page field {key} grants are not allowed inside object_list")
         if grant not in ("executable", "read_file") or ftype != "text":
             raise CatalogError(f"{where} settings_page field {key} grant must be executable or read_file on a text field")
     if grant == "executable":
@@ -937,6 +1101,56 @@ def _page_field(where, item, index):
             isinstance(ext, str) and _SETTINGS_PAGE_EXTENSION_RE.match(ext) for ext in extensions
         ):
             raise CatalogError(f"{where} settings_page field {key} extensions must list .ext names on a read_file field")
+    object_list_keys = ("fields", "min_items", "max_items", "item_label_field", "add_label")
+    if ftype == "object_list":
+        raw_sub = item.get("fields")
+        if not isinstance(raw_sub, list) or not 1 <= len(raw_sub) <= SETTINGS_PAGE_MAX_OBJECT_LIST_FIELDS:
+            raise CatalogError(
+                f"{where} settings_page field {key} fields must list 1 to {SETTINGS_PAGE_MAX_OBJECT_LIST_FIELDS} sub-fields"
+            )
+        sub_fields = {}
+        for sub_idx, raw_sf in enumerate(raw_sub):
+            sub_key = _page_field(where, raw_sf, sub_idx, allow_object_list=False)
+            if sub_key in sub_fields:
+                raise CatalogError(f"{where} settings_page field {key} fields declares duplicate sub-field {sub_key}")
+            sub_fields[sub_key] = raw_sf
+        for sub_key, raw_sf in sub_fields.items():
+            if "visible_when" in raw_sf:
+                _page_visible_when(where, raw_sf["visible_when"], sub_fields, f"field {key}.fields.{sub_key}")
+                if sub_key in raw_sf["visible_when"]:
+                    raise CatalogError(
+                        f"{where} settings_page field {key}.fields.{sub_key} visible_when cannot reference itself"
+                    )
+        min_items = item.get("min_items", 0)
+        if isinstance(min_items, bool) or not isinstance(min_items, int) or min_items < 0:
+            raise CatalogError(f"{where} settings_page field {key} min_items must be a non-negative integer")
+        max_items = item.get("max_items", SETTINGS_PAGE_MAX_OBJECT_LIST_ITEMS)
+        if (
+            isinstance(max_items, bool)
+            or not isinstance(max_items, int)
+            or not 1 <= max_items <= SETTINGS_PAGE_MAX_OBJECT_LIST_ITEMS
+        ):
+            raise CatalogError(
+                f"{where} settings_page field {key} max_items must be an integer from 1 to {SETTINGS_PAGE_MAX_OBJECT_LIST_ITEMS}"
+            )
+        if min_items > max_items:
+            raise CatalogError(f"{where} settings_page field {key} min_items must not exceed max_items")
+        if "item_label_field" in item:
+            label_field = item["item_label_field"]
+            if (
+                not isinstance(label_field, str)
+                or not _SETTING_KEY_RE.match(label_field)
+                or label_field not in sub_fields
+            ):
+                raise CatalogError(
+                    f"{where} settings_page field {key} item_label_field must name a declared sub-field"
+                )
+        if "add_label" in item and item["add_label"] != "":
+            _page_text(where, item["add_label"], f"field {key} add_label", limit=SETTINGS_PAGE_LABEL_MAX, optional=True)
+    else:
+        for ol_key in object_list_keys:
+            if ol_key in item:
+                raise CatalogError(f"{where} settings_page field {key} {ol_key} needs an object_list field")
     _page_field_default(where, item)
     return key
 
@@ -948,14 +1162,20 @@ def _page_visible_when(where, condition, fields, label):
         controller = fields.get(key)
         if controller is None:
             raise CatalogError(f"{where} settings_page {label} visible_when names undeclared field {key!r}")
+        if controller["type"] == "object_list":
+            raise CatalogError(
+                f"{where} settings_page {label} visible_when cannot reference object_list field {key!r}"
+            )
         values = expected if isinstance(expected, list) else [expected]
         if not values or not all(_page_scalar(value) for value in values):
             raise CatalogError(f"{where} settings_page {label} visible_when.{key} must be a value or a list of values")
         if controller["type"] == "choice":
-            allowed = {option["value"] for option in controller["options"]}
-            stray = sorted(str(value) for value in values if value not in allowed)
-            if stray:
-                raise CatalogError(f"{where} settings_page {label} visible_when.{key} names unknown options {stray}")
+            options = controller.get("options") or []
+            if options and not (controller.get("options_op") or controller.get("free_text") is True):
+                allowed = {option["value"] for option in options}
+                stray = sorted(str(value) for value in values if value not in allowed)
+                if stray:
+                    raise CatalogError(f"{where} settings_page {label} visible_when.{key} names unknown options {stray}")
         if controller["type"] == "toggle" and not all(isinstance(value, bool) for value in values):
             raise CatalogError(f"{where} settings_page {label} visible_when.{key} must compare a toggle with true or false")
 
@@ -1142,6 +1362,11 @@ def validate_settings_page(where, manifest):
                 kind_methods is not None and item["options_op"] not in kind_methods
             ):
                 raise CatalogError(f"{where} settings_page field {item['key']} options_op is not a method of its kind API")
+            for dep in item.get("options_depends_on") or ():
+                if dep not in fields or fields[dep]["type"] == "secret":
+                    raise CatalogError(
+                        f"{where} settings_page field {item['key']} options_depends_on names undeclared field {dep!r}"
+                    )
 
     test_action = page.get("test_action")
     if test_action is not None:
@@ -1162,10 +1387,11 @@ def validate_settings_page(where, manifest):
         capability = page["service_capability"]
         if not isinstance(capability, str) or not _CAPABILITY_RE.match(capability) or capability.startswith("host."):
             raise CatalogError(f"{where} settings_page service_capability must look like name.v1")
-        controller = fields.get(page["service_mode_field"])
+        mode_key = page["service_mode_field"]
+        controller = fields.get(mode_key) if isinstance(mode_key, str) else None
         if controller is None or controller["type"] != "choice":
             raise CatalogError(f"{where} settings_page service_mode_field must name a declared choice field")
-        if page["service_mode_value"] not in {option["value"] for option in controller["options"]}:
+        if page["service_mode_value"] not in {option["value"] for option in controller.get("options") or ()}:
             raise CatalogError(f"{where} settings_page service_mode_value must be one of its field's options")
     if "service_field" in page:
         if not present:
@@ -1221,8 +1447,190 @@ def validate_settings_page(where, manifest):
                 raise CatalogError(f"{where} settings_page field {key} must be a secret exactly when settings stores it as one")
 
 
+PLUGIN_UI_KEYS = frozenset({"entry", "media_panel", "settings_panel", "pages", "widgets"})
+PLUGIN_UI_MEDIA_PANEL_KEYS = frozenset({"label", "icon", "media_types"})
+PLUGIN_UI_SETTINGS_PANEL_KEYS = frozenset({"entry", "label", "full_bleed"})
+PLUGIN_UI_PAGE_KEYS = frozenset({"id", "label", "entry", "icon", "full_bleed"})
+PLUGIN_UI_WIDGET_KEYS = frozenset({"id", "label", "entry", "size", "height"})
+PLUGIN_UI_MEDIA_TYPES = frozenset({"movie", "series", "episode", "source", "sports", "sports_event"})
+PLUGIN_UI_SLOT_LABEL_MAX = 48
+PLUGIN_UI_MAX_PAGES = 2
+PLUGIN_UI_MAX_WIDGETS = 2
+PLUGIN_UI_ICON_ALLOWLIST = frozenset({
+    "puzzle", "plug", "wrench", "sliders", "bolt", "clock", "list", "table",
+    "chart", "activity", "file", "folder", "search", "globe", "film", "tv",
+})
+PLUGIN_UI_WIDGET_SIZES = frozenset({"half", "full"})
+PLUGIN_UI_WIDGET_HEIGHT_MIN = 160
+PLUGIN_UI_WIDGET_HEIGHT_MAX = 480
+_PLUGIN_UI_ICON_RE = re.compile(r"\A[a-z][a-z0-9_-]{0,31}\Z")
+_PLUGIN_UI_SLOT_ID_RE = re.compile(r"\A[a-z][a-z0-9_-]{0,31}\Z")
+
+
+def _ui_label_text(where, value, field, *, limit):
+    _page_text(where, value, field, limit=limit)
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+        raise CatalogError(f"{where} {field} must not contain control characters")
+    return value
+
+
+def _validate_ui_html_entry(where, value, field):
+    if not isinstance(value, str) or not value.strip():
+        raise CatalogError(f"{where} {field} must be a non-empty relative path under ui/")
+    if (
+        value.startswith("/")
+        or "\\" in value
+        or value != value.strip()
+        or any(ch in value for ch in ("#", "?", "%"))
+        or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+        or any(part in ("", ".", "..") for part in value.split("/"))
+    ):
+        raise CatalogError(f"{where} {field} must be a clean relative path under ui/")
+    safe_entry = safe_rel_path(value, allow_python=False)
+    filename = PurePosixPath(safe_entry).name
+    if (
+        not safe_entry.startswith("ui/")
+        or not filename.endswith(".html")
+        or len(filename) <= 5
+        or set(filename[:-5]) == {"."}
+    ):
+        raise CatalogError(f"{where} {field} must be a relative path under ui/ ending in .html")
+    return safe_entry
+
+
+def _validate_ui_slot_items(where, raw_items, kind, *, allowed_keys, max_items, default_entry):
+    field = f"ui.{kind}"
+    if not isinstance(raw_items, list):
+        raise CatalogError(f"{where} {field} must be a list")
+    if not raw_items or len(raw_items) > max_items:
+        raise CatalogError(f"{where} {field} must list between 1 and {max_items} items")
+    seen_ids = set()
+    validated = []
+    for index, item in enumerate(raw_items):
+        prefix = f"{field}[{index}]"
+        if not isinstance(item, dict):
+            raise CatalogError(f"{where} {prefix} must be an object")
+        unknown = sorted(str(k) for k in item if k not in allowed_keys)
+        if unknown:
+            raise CatalogError(f"{where} {prefix} names an unknown key: {', '.join(unknown)}")
+        slot_id = item.get("id")
+        if not isinstance(slot_id, str):
+            raise CatalogError(f"{where} {prefix}.id must be a string")
+        if slot_id in _RESERVED_OPTION_SLOTS:
+            raise CatalogError(f"{where} {prefix}.id cannot use reserved name {slot_id!r}")
+        if not _PLUGIN_UI_SLOT_ID_RE.match(slot_id):
+            raise CatalogError(f"{where} {prefix}.id must match ^[a-z][a-z0-9_-]{{0,31}}$")
+        if slot_id in seen_ids:
+            raise CatalogError(f"{where} {field} declares duplicate id {slot_id!r}")
+        seen_ids.add(slot_id)
+        _ui_label_text(where, item.get("label"), f"{prefix}.label", limit=PLUGIN_UI_SLOT_LABEL_MAX)
+        if "entry" in item:
+            _validate_ui_html_entry(where, item["entry"], f"{prefix}.entry")
+        elif default_entry is None:
+            raise CatalogError(f"{where} {prefix}.entry is required when ui.entry is omitted")
+        validated.append((prefix, item))
+    return validated
+
+
+def validate_plugin_ui(where, manifest):
+    """Validate optional schema-2 plugin 'ui' block (sandboxed static assets under ui/)."""
+    if "ui" not in manifest:
+        return
+    ui = manifest["ui"]
+    if not isinstance(ui, dict):
+        raise CatalogError(f"{where} ui must be an object")
+    unknown = sorted(str(k) for k in ui if k not in PLUGIN_UI_KEYS)
+    if unknown:
+        raise CatalogError(f"{where} ui names an unknown key: {', '.join(unknown)}")
+    default_entry = _validate_ui_html_entry(where, ui["entry"], "ui.entry") if "entry" in ui else None
+    panel = settings_panel = pages = widgets = None
+    if "media_panel" in ui:
+        panel = ui["media_panel"]
+        if not isinstance(panel, dict):
+            raise CatalogError(f"{where} ui.media_panel must be an object")
+        if default_entry is None:
+            raise CatalogError(f"{where} ui.entry is required when ui.media_panel is declared")
+        unknown_p = sorted(str(k) for k in panel if k not in PLUGIN_UI_MEDIA_PANEL_KEYS)
+        if unknown_p:
+            raise CatalogError(f"{where} ui.media_panel names an unknown key: {', '.join(unknown_p)}")
+        _ui_label_text(where, panel.get("label"), "ui.media_panel.label", limit=SETTINGS_PAGE_TITLE_MAX)
+        if "icon" in panel:
+            icon = panel["icon"]
+            if not isinstance(icon, str) or not _PLUGIN_UI_ICON_RE.match(icon):
+                raise CatalogError(f"{where} ui.media_panel.icon must be a lowercase icon identifier")
+        media_types = _plugin_string_list(where, panel.get("media_types"), "ui.media_panel.media_types")
+        if not media_types:
+            raise CatalogError(f"{where} ui.media_panel.media_types must not be empty")
+        bad_types = sorted(set(media_types) - PLUGIN_UI_MEDIA_TYPES)
+        if bad_types:
+            raise CatalogError(f"{where} ui.media_panel.media_types names unsupported types: {', '.join(bad_types)}")
+    if "settings_panel" in ui:
+        settings_panel = ui["settings_panel"]
+        if not isinstance(settings_panel, dict):
+            raise CatalogError(f"{where} ui.settings_panel must be an object")
+        unknown_sp = sorted(str(k) for k in settings_panel if k not in PLUGIN_UI_SETTINGS_PANEL_KEYS)
+        if unknown_sp:
+            raise CatalogError(f"{where} ui.settings_panel names an unknown key: {', '.join(unknown_sp)}")
+        if "entry" in settings_panel:
+            _validate_ui_html_entry(where, settings_panel.get("entry"), "ui.settings_panel.entry")
+        elif default_entry is None:
+            raise CatalogError(f"{where} ui.settings_panel.entry is required when ui.entry is omitted")
+        if "label" in settings_panel:
+            _ui_label_text(where, settings_panel.get("label"), "ui.settings_panel.label", limit=SETTINGS_PAGE_TITLE_MAX)
+        if "full_bleed" in settings_panel and not isinstance(settings_panel["full_bleed"], bool):
+            raise CatalogError(f"{where} ui.settings_panel.full_bleed must be true or false")
+    if "pages" in ui:
+        pages = ui["pages"]
+        for prefix, item in _validate_ui_slot_items(
+            where,
+            pages,
+            "pages",
+            allowed_keys=PLUGIN_UI_PAGE_KEYS,
+            max_items=PLUGIN_UI_MAX_PAGES,
+            default_entry=default_entry,
+        ):
+            if "icon" in item:
+                icon = item["icon"]
+                if not isinstance(icon, str) or icon not in PLUGIN_UI_ICON_ALLOWLIST:
+                    raise CatalogError(f"{where} {prefix}.icon must be an allowed icon identifier")
+            if "full_bleed" in item and not isinstance(item["full_bleed"], bool):
+                raise CatalogError(f"{where} {prefix}.full_bleed must be true or false")
+    if "widgets" in ui:
+        widgets = ui["widgets"]
+        for prefix, item in _validate_ui_slot_items(
+            where,
+            widgets,
+            "widgets",
+            allowed_keys=PLUGIN_UI_WIDGET_KEYS,
+            max_items=PLUGIN_UI_MAX_WIDGETS,
+            default_entry=default_entry,
+        ):
+            if "size" in item:
+                size = item["size"]
+                if not isinstance(size, str) or size not in PLUGIN_UI_WIDGET_SIZES:
+                    raise CatalogError(f"{where} {prefix}.size must be 'half' or 'full'")
+            if "height" in item:
+                height = item["height"]
+                if (
+                    isinstance(height, bool)
+                    or not isinstance(height, int)
+                    or not (PLUGIN_UI_WIDGET_HEIGHT_MIN <= height <= PLUGIN_UI_WIDGET_HEIGHT_MAX)
+                ):
+                    raise CatalogError(
+                        f"{where} {prefix}.height must be an integer between "
+                        f"{PLUGIN_UI_WIDGET_HEIGHT_MIN} and {PLUGIN_UI_WIDGET_HEIGHT_MAX}"
+                    )
+    if default_entry is None and panel is None and settings_panel is None and pages is None and widgets is None:
+        raise CatalogError(f"{where} ui must declare entry or at least one UI slot")
+
+
 def validate_plugin_envelope(where, manifest):
     """Check a plugin manifest's envelope the way the 2.8 host's manifest parser does."""
+    schema_ref = manifest.get("$schema")
+    if schema_ref is not None:
+        schema_ref = _plugin_text(where, schema_ref, "$schema")
+        if len(schema_ref) > 2048 or any(ord(ch) < 32 for ch in schema_ref):
+            raise CatalogError(f"{where} $schema must be a clean string")
     if manifest.get("schema_version") != PLUGIN_SCHEMA_VERSION:
         raise CatalogError(f"{where} schema_version must be {PLUGIN_SCHEMA_VERSION}")
     plugin_id = _plugin_text(where, manifest.get("id"), "id")
@@ -1234,8 +1642,6 @@ def validate_plugin_envelope(where, manifest):
     kind = _plugin_text(where, manifest.get("kind"), "kind")
     if not _PLUGIN_KIND_RE.match(kind):
         raise CatalogError(f"{where} kind must use lowercase kind syntax")
-    if kind == "subtitle_provider":
-        raise CatalogError(f"{where} is a subtitle provider: providers belong under providers/, not plugins/")
     kind_api = _plugin_text(where, manifest.get("kind_api"), "kind_api")
     api_match = _PLUGIN_KIND_API_RE.match(kind_api)
     if not api_match:
@@ -1252,6 +1658,10 @@ def validate_plugin_envelope(where, manifest):
     if min_host_version is not None:
         if not isinstance(min_host_version, str) or not _SEMVER_RE.match(min_host_version):
             raise CatalogError(f"{where} min_host_version must be a semantic version such as 2.8.0")
+    min_sdk_version = manifest.get("min_sdk_version")
+    if min_sdk_version is not None:
+        if not isinstance(min_sdk_version, str) or not _SEMVER_RE.match(min_sdk_version):
+            raise CatalogError(f"{where} min_sdk_version must be a semantic version such as 0.3.0")
 
     runtime = manifest.get("runtime")
     if runtime is None:
@@ -1265,10 +1675,49 @@ def validate_plugin_envelope(where, manifest):
             raise CatalogError(f"{where} runtime {artifact} run as {process} is not a supported combination")
 
     _validate_plugin_settings(where, manifest)
+    if kind == "subtitle_provider":
+        secret_fields = manifest.get("secret_fields", [])
+        if not isinstance(secret_fields, list) or any(not isinstance(item, str) for item in secret_fields):
+            raise CatalogError(f"{where} secret_fields must be a string list")
+        if manifest.get("config_schema") is None:
+            if secret_fields:
+                raise CatalogError(f"{where} secret_fields requires a matching config_schema declaration")
+        else:
+            config_schema = manifest["config_schema"]
+            if not isinstance(config_schema, dict):
+                raise CatalogError(f"{where} config_schema must be an object")
+            validate_config_schema(where, config_schema, secret_fields)
+        if manifest.get("supported_media") is not None:
+            supported_media = manifest["supported_media"]
+            if (
+                not isinstance(supported_media, list)
+                or not supported_media
+                or any(item not in ALLOWED_MEDIA for item in supported_media)
+            ):
+                raise CatalogError(f"{where} supported_media is invalid")
+        if manifest.get("languages") is not None:
+            languages = manifest["languages"]
+            if not isinstance(languages, list) or any(not isinstance(item, str) for item in languages):
+                raise CatalogError(f"{where} languages must be a string list")
     provides = _plugin_capabilities(where, manifest.get("provides"), "provides")
     if any(item.startswith("host.") for item in provides):
         raise CatalogError(f"{where} a plugin cannot provide a host capability")
     _plugin_capabilities(where, manifest.get("requires"), "requires")
+
+    requires_option_slot = manifest.get("requires_option_slot")
+    if requires_option_slot is not None:
+        slot = _plugin_text(where, requires_option_slot, "requires_option_slot").strip()
+        if slot != requires_option_slot:
+            raise CatalogError(f"{where} requires_option_slot must not have leading or trailing whitespace")
+        if slot in _RESERVED_OPTION_SLOTS:
+            raise CatalogError(f"{where} requires_option_slot cannot use reserved name {slot!r}")
+        if not _OPTION_SLOT_RE.match(slot):
+            raise CatalogError(f"{where} requires_option_slot must match ^[a-z][a-z0-9_-]{{0,63}}$")
+
+    requires_provides = _plugin_capabilities(where, manifest.get("requires_provides"), "requires_provides")
+    for item in requires_provides:
+        if item.startswith("host."):
+            raise CatalogError(f"{where} requires_provides entry {item!r} must be a plugin capability, not a host capability")
 
     extends = manifest.get("extends")
     if extends is not None:
@@ -1316,6 +1765,7 @@ def validate_plugin_envelope(where, manifest):
             raise CatalogError(f"{where} python_tags entry {tag!r} must be a tag such as cp315 or py3")
     validate_service_spec(where, manifest)
     validate_settings_page(where, manifest)
+    validate_plugin_ui(where, manifest)
 
 
 def discover_plugin_dirs(root):
@@ -1404,6 +1854,27 @@ def validate_plugin(root, plugin_dir, seen_ids):
         entry_file = safe_rel_path(f"{manifest['entry_module']}.py")
         if entry_file not in declared_files:
             raise CatalogError(f"{manifest_path} entry_module must resolve to a declared file: {entry_file}")
+    ui_block = manifest.get("ui")
+    if isinstance(ui_block, dict):
+        if isinstance(ui_block.get("entry"), str):
+            ui_entry = safe_rel_path(ui_block["entry"], allow_python=False)
+            if ui_entry not in declared_files:
+                raise CatalogError(f"{manifest_path} ui.entry must resolve to a declared file: {ui_entry}")
+        sp_block = ui_block.get("settings_panel")
+        if isinstance(sp_block, dict) and isinstance(sp_block.get("entry"), str):
+            sp_entry = safe_rel_path(sp_block["entry"], allow_python=False)
+            if sp_entry not in declared_files:
+                raise CatalogError(f"{manifest_path} ui.settings_panel.entry must resolve to a declared file: {sp_entry}")
+        for slot_kind in ("pages", "widgets"):
+            slot_items = ui_block.get(slot_kind)
+            if isinstance(slot_items, list):
+                for index, slot_item in enumerate(slot_items):
+                    if isinstance(slot_item, dict) and isinstance(slot_item.get("entry"), str):
+                        slot_entry = safe_rel_path(slot_item["entry"], allow_python=False)
+                        if slot_entry not in declared_files:
+                            raise CatalogError(
+                                f"{manifest_path} ui.{slot_kind}[{index}].entry must resolve to a declared file: {slot_entry}"
+                            )
     if manifest.get("bundle_sha256") != bundle_sha256(manifest, plugin_dir):
         raise CatalogError(f"{manifest_path} bundle_sha256 is stale")
 
@@ -1872,8 +2343,17 @@ def command_validate(args):
 
 
 def command_hash(args):
-    provider_dir = Path(args.provider_dir).resolve()
-    manifest = refresh_manifest_hashes(provider_dir)
+    target_dir = Path(args.provider_dir).resolve()
+    has_plugin = (target_dir / PLUGIN_MANIFEST_FILE).is_file()
+    has_provider = (target_dir / "provider.json").is_file()
+    if has_plugin and has_provider:
+        raise CatalogError(f"{target_dir} contains both {PLUGIN_MANIFEST_FILE} and provider.json")
+    if has_plugin:
+        manifest = refresh_plugin_manifest(target_dir)
+    elif has_provider:
+        manifest = refresh_manifest_hashes(target_dir)
+    else:
+        raise CatalogError(f"missing {PLUGIN_MANIFEST_FILE} or provider.json in {target_dir}")
     print(manifest["bundle_sha256"])
     return 0
 
@@ -2038,8 +2518,8 @@ def build_parser():
     validate.add_argument("root", nargs="?", default=".", help="catalog root directory")
     validate.set_defaults(func=command_validate)
 
-    hash_command = subparsers.add_parser("hash", help="print a provider bundle SHA256")
-    hash_command.add_argument("provider_dir", help="provider directory to hash")
+    hash_command = subparsers.add_parser("hash", help="print a provider or plugin bundle SHA256")
+    hash_command.add_argument("provider_dir", help="provider or plugin directory to hash")
     hash_command.set_defaults(func=command_hash)
 
     build = subparsers.add_parser("build-catalog", help="build catalog.json from providers/*/provider.json")

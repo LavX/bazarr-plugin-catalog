@@ -228,6 +228,14 @@ class SchemaV03ManifestTests(unittest.TestCase):
         with self.assertRaisesRegex(cli.CatalogError, r"ui\.entry is required when ui\.media_panel is declared"):
             cli.validate_plugin_envelope(WHERE, missing_entry)
 
+        trailing_newline_icon = _base_manifest()
+        trailing_newline_icon["ui"] = {
+            "entry": "ui/index.html",
+            "media_panel": {"label": "Panel", "icon": "puzzle\n", "media_types": ["movie"]},
+        }
+        with self.assertRaisesRegex(cli.CatalogError, "lowercase icon identifier"):
+            cli.validate_plugin_envelope(WHERE, trailing_newline_icon)
+
     def test_ui_entry_optionality_and_settings_panel(self):
         for ui_block in (
             {"entry": "ui/index.html"},

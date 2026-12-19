@@ -1463,7 +1463,7 @@ PLUGIN_UI_ICON_ALLOWLIST = frozenset({
 PLUGIN_UI_WIDGET_SIZES = frozenset({"half", "full"})
 PLUGIN_UI_WIDGET_HEIGHT_MIN = 160
 PLUGIN_UI_WIDGET_HEIGHT_MAX = 480
-_PLUGIN_UI_ICON_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+_PLUGIN_UI_ICON_RE = re.compile(r"\A[a-z][a-z0-9_-]{0,31}\Z")
 _PLUGIN_UI_SLOT_ID_RE = re.compile(r"\A[a-z][a-z0-9_-]{0,31}\Z")
 
 

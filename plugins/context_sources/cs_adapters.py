@@ -721,3 +721,246 @@ def fetch_embeddings(
         "model": f"gemini:{resolved_model}",
         "dimensions": len(vectors[0]),
     }
+
+
+# ---------------------------------------------------------------------------
+# 6. Sports External Sources: Wikidata Sports & TheSportsDB
+# ---------------------------------------------------------------------------
+
+
+def _clean_sports_term(raw: Any) -> str:
+    """Enforce <= 50 chars and <= 5 words cap for external_structured sports terms."""
+    text = re.sub(r"\s+", " ", str(raw or "").strip())
+    if not text or len(text) > 50:
+        return ""
+    if len(text.split()) > 5:
+        return ""
+    if "http://" in text.lower() or "https://" in text.lower():
+        return ""
+    return text
+
+
+def fetch_wikidata_sports(
+    client: HardenedHttpClient,
+    media_identity: dict[str, Any],
+    *,
+    source_lang: str = "en",
+    target_lang: str = "hu",
+) -> dict[str, Any]:
+    """Fetch multilingual sports league, team, and venue labels strictly from www.wikidata.org:443."""
+    query_title = str(media_identity.get("title") or "").strip()
+    if not query_title:
+        return {"source": "wikidata", "found": False, "entities": [], "glossary": [], "sitelinks": {}, "external_bindings": [], "warnings": ["wikidata_sports_missing_title"]}
+
+    src_l = _base_lang(source_lang)
+    tgt_l = _base_lang(target_lang)
+    search_qs = urllib.parse.urlencode({
+        "action": "wbsearchentities",
+        "search": query_title[:100],
+        "language": src_l,
+        "limit": "3",
+        "format": "json",
+    })
+    resp = client.get_json(f"https://www.wikidata.org/w/api.php?{search_qs}")
+    if resp.status != 200:
+        return {"source": "wikidata", "found": False, "entities": [], "glossary": [], "sitelinks": {}, "external_bindings": [], "warnings": [f"wikidata_http_{resp.status}"]}
+
+    hits = (resp.json() or {}).get("search") or []
+    if not hits:
+        return {"source": "wikidata", "found": False, "entities": [], "glossary": [], "sitelinks": {}, "external_bindings": [], "warnings": ["wikidata_sports_not_found"]}
+
+    root_qid = str(hits[0].get("id") or "").strip()
+    if not root_qid:
+        return {"source": "wikidata", "found": False, "entities": [], "glossary": [], "sitelinks": {}, "external_bindings": [], "warnings": ["wikidata_sports_not_found"]}
+
+    langs = "|".join(sorted({src_l, tgt_l, "en"}))
+    ent_qs = urllib.parse.urlencode({
+        "action": "wbgetentities",
+        "ids": root_qid,
+        "props": "labels|aliases|claims|sitelinks",
+        "languages": langs,
+        "format": "json",
+    })
+    e_resp = client.get_json(f"https://www.wikidata.org/w/api.php?{ent_qs}")
+    if e_resp.status != 200:
+        return {"source": "wikidata", "found": False, "entities": [], "glossary": [], "sitelinks": {}, "external_bindings": [], "warnings": [f"wikidata_http_{e_resp.status}"]}
+
+    root_ent = ((e_resp.json() or {}).get("entities") or {}).get(root_qid) or {}
+    claims = root_ent.get("claims") or {}
+    sitelinks: dict[str, str] = {}
+    for sl_key, sl_val in (root_ent.get("sitelinks") or {}).items():
+        if isinstance(sl_val, dict) and sl_key.endswith("wiki") and sl_val.get("title"):
+            sitelinks[sl_key[:-4]] = str(sl_val["title"])
+
+    # Collect linked teams (P1923 participating team, P710 participant) and venues (P276 location, P115 home venue).
+    child_specs: list[tuple[str, str]] = []
+    for prop, etype in (("P1923", "team"), ("P710", "team"), ("P276", "venue"), ("P115", "venue")):
+        for stmt in (claims.get(prop) or [])[:20]:
+            dv = ((stmt.get("mainsnak") or {}).get("datavalue") or {}).get("value") or {}
+            cid = str(dv.get("id") or "").strip()
+            if cid and cid.startswith("Q"):
+                child_specs.append((cid, etype))
+
+    entities: list[dict[str, Any]] = []
+    glossary: list[dict[str, Any]] = []
+
+    # Root multilingual glossary pair if distinct localized label exists.
+    root_labels = root_ent.get("labels") or {}
+    root_src = _clean_sports_term((root_labels.get(src_l) or root_labels.get("en") or {}).get("value"))
+    root_tgt = _clean_sports_term((root_labels.get(tgt_l) or {}).get("value"))
+    if root_src and root_tgt and root_src.lower() != root_tgt.lower():
+        glossary.append({
+            "source_term": root_src,
+            "target_term": root_tgt,
+            "source_lang": src_l,
+            "target_lang": tgt_l,
+            "trust_tier": "external_structured",
+            "source_kind": "wikidata",
+            "license_info": "CC0 1.0",
+        })
+
+    if child_specs:
+        unique_qids = list(dict.fromkeys(cid for cid, _ in child_specs))[:30]
+        type_by_qid = dict(child_specs)
+        c_qs = urllib.parse.urlencode({
+            "action": "wbgetentities",
+            "ids": "|".join(unique_qids),
+            "props": "labels|aliases",
+            "languages": langs,
+            "format": "json",
+        })
+        c_resp = client.get_json(f"https://www.wikidata.org/w/api.php?{c_qs}")
+        if c_resp.status == 200:
+            c_map = (c_resp.json() or {}).get("entities") or {}
+            for cid in unique_qids:
+                cent = c_map.get(cid) or {}
+                lbls = cent.get("labels") or {}
+                cname = _clean_sports_term((lbls.get("en") or lbls.get(src_l) or {}).get("value"))
+                if not cname:
+                    continue
+                aliases: list[dict[str, str]] = []
+                seen_sf = {cname.lower()}
+                for lcode in sorted({src_l, tgt_l, "en"}):
+                    lv = _clean_sports_term((lbls.get(lcode) or {}).get("value"))
+                    if lv and lv.lower() not in seen_sf:
+                        aliases.append({"lang": lcode, "surface_form": lv})
+                        seen_sf.add(lv.lower())
+                    for a_obj in (cent.get("aliases") or {}).get(lcode) or []:
+                        av = _clean_sports_term(a_obj.get("value") if isinstance(a_obj, dict) else "")
+                        if av and av.lower() not in seen_sf:
+                            aliases.append({"lang": lcode, "surface_form": av})
+                            seen_sf.add(av.lower())
+                entities.append({
+                    "canonical_name": cname,
+                    "entity_type": type_by_qid.get(cid, "team"),
+                    "gender": "",
+                    "aliases": aliases[:8],
+                })
+                tgt_lbl = _clean_sports_term((lbls.get(tgt_l) or {}).get("value"))
+                if tgt_lbl and tgt_lbl.lower() != cname.lower():
+                    glossary.append({
+                        "source_term": cname,
+                        "target_term": tgt_lbl,
+                        "source_lang": src_l,
+                        "target_lang": tgt_l,
+                        "trust_tier": "external_structured",
+                        "source_kind": "wikidata",
+                        "license_info": "CC0 1.0",
+                    })
+
+    return {
+        "source": "wikidata",
+        "found": True,
+        "qid": root_qid,
+        "entities": entities,
+        "glossary": glossary,
+        "sitelinks": sitelinks,
+        "external_bindings": [{"provider": "wikidata", "external_id": root_qid, "season_from": 0, "season_to": 0, "verified": True}],
+        "warnings": [],
+    }
+
+
+def fetch_thesportsdb(
+    client: HardenedHttpClient,
+    media_identity: dict[str, Any],
+    *,
+    api_key: str = "",
+) -> dict[str, Any]:
+    """Fetch sports league teams, alternate names, and stadiums strictly from www.thesportsdb.com:443."""
+    query = str(media_identity.get("title") or "").strip()
+    if not query:
+        return {"source": "thesportsdb", "found": False, "entities": [], "warnings": ["thesportsdb_missing_title"]}
+
+    key = (api_key or "").strip() or "3"
+    encoded_key = urllib.parse.quote(key, safe="")
+    qs = urllib.parse.urlencode({"l": query[:100]})
+    resp = client.get_json(f"https://www.thesportsdb.com/api/v1/json/{encoded_key}/search_all_teams.php?{qs}")
+    teams = []
+    if resp.status == 200:
+        data = resp.json() or {}
+        teams = data.get("teams") or []
+    if not teams:
+        qs2 = urllib.parse.urlencode({"t": query[:100]})
+        resp2 = client.get_json(f"https://www.thesportsdb.com/api/v1/json/{encoded_key}/searchteams.php?{qs2}")
+        if resp2.status == 200:
+            teams = (resp2.json() or {}).get("teams") or []
+
+    if not teams:
+        return {"source": "thesportsdb", "found": False, "entities": [], "warnings": ["thesportsdb_not_found"]}
+
+    entities: list[dict[str, Any]] = []
+    seen_venues: set[str] = set()
+    for t in teams[:40]:
+        if not isinstance(t, dict):
+            continue
+        tname = _clean_sports_term(t.get("strTeam"))
+        if not tname:
+            continue
+        aliases: list[dict[str, str]] = []
+        seen_sf = {tname.lower()}
+        raw_alts: list[str] = []
+        if t.get("strTeamShort"):
+            raw_alts.append(str(t["strTeamShort"]))
+        if t.get("strAlternate") or t.get("strTeamAlternate"):
+            alt_field = str(t.get("strTeamAlternate") or t.get("strAlternate") or "")
+            raw_alts.extend(part.strip() for part in alt_field.split(","))
+        for raw_a in raw_alts:
+            ca = _clean_sports_term(raw_a)
+            if ca and ca.lower() not in seen_sf:
+                aliases.append({"lang": "en", "surface_form": ca})
+                seen_sf.add(ca.lower())
+        role = _clean_sports_term(t.get("strLeague") or t.get("strSport") or "")
+        entities.append({
+            "name": tname,
+            "entity_type": "team",
+            "gender": "",
+            "role": role,
+            "short_desc": "",
+            "trust_tier": "external_structured",
+            "aliases": aliases[:6],
+            "source_kind": "thesportsdb",
+            "license_info": "TheSportsDB API",
+        })
+
+        stadium = _clean_sports_term(t.get("strStadium"))
+        if stadium and stadium.lower() not in seen_venues:
+            seen_venues.add(stadium.lower())
+            entities.append({
+                "name": stadium,
+                "entity_type": "venue",
+                "gender": "",
+                "role": f"Home venue ({tname})"[:60],
+                "short_desc": "",
+                "trust_tier": "external_structured",
+                "aliases": [],
+                "source_kind": "thesportsdb",
+                "license_info": "TheSportsDB API",
+            })
+
+    return {
+        "source": "thesportsdb",
+        "found": bool(entities),
+        "entities": entities,
+        "external_url": "https://www.thesportsdb.com",
+        "warnings": [],
+    }

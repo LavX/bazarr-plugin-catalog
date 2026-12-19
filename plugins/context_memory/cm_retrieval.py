@@ -406,38 +406,80 @@ def build_context_pack(
 
     with store.read_conn() as conn:
         t_row = conn.execute("SELECT * FROM titles WHERE title_key = ?;", (title_key,)).fetchone()
-        e_rows = conn.execute(
-            """
-            SELECT * FROM entities
-            WHERE title_key = ? AND stale = 0
-              AND trust_tier IN ('pinned', 'metadata', 'human_sub', 'external_structured', 'promoted')
-            ORDER BY prominence DESC, canonical_name ASC;
-            """,
-            (title_key,),
-        ).fetchall()
-        a_rows = conn.execute(
-            "SELECT entity_id, lang, surface_form FROM entity_aliases WHERE title_key = ?;",
-            (title_key,),
-        ).fetchall()
-        g_rows = conn.execute(
-            """
-            SELECT * FROM glossary_rules
-            WHERE title_key = ? AND target_lang = ? AND stale = 0
-              AND trust_tier IN ('pinned', 'metadata', 'human_sub', 'external_structured', 'promoted')
-              AND (source_lang = '' OR source_lang = ?)
-            ORDER BY source_term ASC;
-            """,
-            (title_key, t_lang, s_lang),
-        ).fetchall()
-        r_rows = conn.execute(
-            """
-            SELECT * FROM register_rules
-            WHERE title_key = ? AND target_lang = ? AND stale = 0
-              AND trust_tier IN ('pinned', 'metadata', 'human_sub', 'external_structured', 'promoted')
-            ORDER BY from_entity ASC, to_entity ASC;
-            """,
-            (title_key, t_lang),
-        ).fetchall()
+        parent_key = (
+            str(t_row["parent_title_key"] or "").strip()
+            if t_row and "parent_title_key" in t_row.keys()
+            else ""
+        )
+        key_order = [title_key] + ([parent_key] if parent_key and parent_key != title_key else [])
+
+        e_rows = []
+        a_rows = []
+        g_rows = []
+        r_rows = []
+        seen_ent_names: set[str] = set()
+        seen_gl_keys: set[tuple[str, str]] = set()
+        seen_reg_keys: set[tuple[str, str, str]] = set()
+
+        for tk_idx, tk in enumerate(key_order):
+            cur_e = conn.execute(
+                """
+                SELECT * FROM entities
+                WHERE title_key = ? AND stale = 0
+                  AND trust_tier IN ('pinned', 'metadata', 'human_sub', 'external_structured', 'promoted')
+                ORDER BY prominence DESC, canonical_name ASC;
+                """,
+                (tk,),
+            ).fetchall()
+            kept_eids: set[int] = set()
+            for row in cur_e:
+                norm_n = str(row["canonical_name"]).lower()
+                if tk_idx > 0 and norm_n in seen_ent_names:
+                    continue
+                seen_ent_names.add(norm_n)
+                kept_eids.add(int(row["id"]))
+                e_rows.append(row)
+
+            cur_a = conn.execute(
+                "SELECT entity_id, lang, surface_form FROM entity_aliases WHERE title_key = ?;",
+                (tk,),
+            ).fetchall()
+            for arow in cur_a:
+                if int(arow["entity_id"]) in kept_eids:
+                    a_rows.append(arow)
+
+            cur_g = conn.execute(
+                """
+                SELECT * FROM glossary_rules
+                WHERE title_key = ? AND target_lang = ? AND stale = 0
+                  AND trust_tier IN ('pinned', 'metadata', 'human_sub', 'external_structured', 'promoted')
+                  AND (source_lang = '' OR source_lang = ?)
+                ORDER BY source_term ASC;
+                """,
+                (tk, t_lang, s_lang),
+            ).fetchall()
+            for grow in cur_g:
+                gkey = (str(grow["source_term"]).lower(), str(grow["target_lang"]))
+                if tk_idx > 0 and gkey in seen_gl_keys:
+                    continue
+                seen_gl_keys.add(gkey)
+                g_rows.append(grow)
+
+            cur_r = conn.execute(
+                """
+                SELECT * FROM register_rules
+                WHERE title_key = ? AND target_lang = ? AND stale = 0
+                  AND trust_tier IN ('pinned', 'metadata', 'human_sub', 'external_structured', 'promoted')
+                ORDER BY from_entity ASC, to_entity ASC;
+                """,
+                (tk, t_lang),
+            ).fetchall()
+            for rrow in cur_r:
+                rkey = (str(rrow["from_entity"]).lower(), str(rrow["to_entity"]).lower(), str(rrow["target_lang"]))
+                if tk_idx > 0 and rkey in seen_reg_keys:
+                    continue
+                seen_reg_keys.add(rkey)
+                r_rows.append(rrow)
 
     aliases_by_entity: dict[int, list[dict[str, str]]] = {}
     for a in a_rows:
@@ -477,7 +519,7 @@ def build_context_pack(
             matched_names.add(e["canonical_name"])
             for s in surfaces:
                 matched_names.add(s)
-        elif ent_obj["entity_type"] == "person":
+        elif ent_obj["entity_type"] in ("person", "team", "athlete", "venue", "jargon"):
             core_cast.append(ent_obj)
 
     # Sort deterministically: trust_tier desc, prominence desc, name asc.
@@ -521,7 +563,7 @@ def build_context_pack(
             })
     matched_registers.sort(key=lambda x: (-x["_rank"], x["from"].lower(), x["to"].lower()))
 
-    # 4. Retrieve top Fact Cards (Entity-Graph + FTS5 + optional v2 math.sumprod RRF).
+    # 4. Retrieve top Fact Cards (Event + optional linked League, deduplicated with Event priority).
     cards, retrieval_meta = retrieve_fact_cards(
         store,
         title_key,
@@ -532,6 +574,24 @@ def build_context_pack(
         top_k=3,
         embed_fn=embed_fn,
     )
+    if parent_key and parent_key != title_key and len(cards) < 3:
+        p_cards, _ = retrieve_fact_cards(
+            store,
+            parent_key,
+            haystack[:4000],
+            matched_names,
+            season=season,
+            episode=episode,
+            top_k=3,
+            embed_fn=embed_fn,
+        )
+        seen_summaries = {str(c["summary"]).lower() for c in cards}
+        for pc in p_cards:
+            if str(pc["summary"]).lower() not in seen_summaries:
+                cards.append(pc)
+                seen_summaries.add(str(pc["summary"]).lower())
+            if len(cards) >= 3:
+                break
 
     # 5. Token-budgeted deterministic packing.
     used_tokens = 24  # structural JSON overhead
@@ -547,6 +607,7 @@ def build_context_pack(
     for c in selected_characters:
         entry = {
             "name": c["name"],
+            "type": c["entity_type"],
             "target_name": c["target_name"],
             "gender": c["gender"],
             "role": c["role"],

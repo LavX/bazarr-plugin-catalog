@@ -154,7 +154,10 @@ class ContextMemoryManifestTests(unittest.TestCase):
         self.assertEqual(manifest["python_tags"], ["py3"])
         self.assertEqual(manifest["platforms"], ["any"])
         self.assertEqual(manifest["ui"]["entry"], "ui/index.html")
-        self.assertEqual(manifest["ui"]["media_panel"]["media_types"], ["movie", "series", "episode", "source"])
+        self.assertEqual(
+            manifest["ui"]["media_panel"]["media_types"],
+            ["movie", "series", "episode", "source", "sports", "sports_event"],
+        )
         self.assertIn("ui/index.html", manifest["files"])
         self.assertIn("ui/styles.css", manifest["files"])
         self.assertIn("ui/app.js", manifest["files"])
@@ -234,7 +237,7 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
         # 2. Sportarr namespaced cleanly
         sport_media = {"media_type": "sports", "owner_kind": "sportarr", "owner_id": 9, "title": "Grand Prix"}
         bs = self.plugin.bootstrap({"media": sport_media}, self.ctx)
-        self.assertEqual(bs["title_key"], "sports:9")
+        self.assertEqual(bs["title_key"], "sports:event:9")
 
         # 3. Sonarr external ID drift detection & resolution
         show_v1 = {"media_type": "series", "sonarr_series_id": 42, "tvdb_id": 1001, "title": "Show A"}
@@ -927,6 +930,164 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
                 os.environ.pop("BAZARR_PLUGIN_DATA_DIR", None)
             else:
                 os.environ["BAZARR_PLUGIN_DATA_DIR"] = prev
+
+    def test_sports_league_event_keying_migration_inheritance_and_broadcast_prompt(self):
+        import sqlite3
+        from cm_storage import ContextMemoryStore, canonical_title_key
+
+        # 1. Canonical keying distinguishes leagues and events cleanly
+        self.assertEqual(
+            canonical_title_key({"media_type": "sports", "id": 10, "arr_instance_id": 2, "entity": "league"}),
+            "sports:league:2:10",
+        )
+        self.assertEqual(
+            canonical_title_key({"media_type": "sports", "id": 10, "arr_instance_id": 2, "entity": "event"}),
+            "sports:event:2:10",
+        )
+        self.assertEqual(
+            canonical_title_key({"media_type": "sports_event", "id": 10}),
+            "sports:event:10",
+        )
+
+        # 2. Idempotent migration upgrades a legacy v2 DB missing parent_title_key and sport
+        mig_dir = self.data_dir / "legacy_mig"
+        mig_dir.mkdir(parents=True, exist_ok=True)
+        legacy_db = mig_dir / "context_memory.sqlite"
+        conn = sqlite3.connect(str(legacy_db))
+        conn.execute(
+            """
+            CREATE TABLE titles (
+                title_key TEXT PRIMARY KEY,
+                media_type TEXT NOT NULL DEFAULT 'movie',
+                title TEXT NOT NULL DEFAULT '',
+                original_title TEXT NOT NULL DEFAULT '',
+                year INTEGER,
+                original_lang TEXT NOT NULL DEFAULT '',
+                overview TEXT NOT NULL DEFAULT '',
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                tmdb_id TEXT NOT NULL DEFAULT '',
+                tvdb_id TEXT NOT NULL DEFAULT '',
+                imdb_id TEXT NOT NULL DEFAULT '',
+                drift_flagged INTEGER NOT NULL DEFAULT 0,
+                drift_detail TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            """
+        )
+        conn.commit()
+        conn.close()
+        upgraded = ContextMemoryStore(mig_dir)
+        with upgraded.read_conn() as uconn:
+            cols = {r["name"] for r in uconn.execute("PRAGMA table_info(titles);").fetchall()}
+        self.assertIn("parent_title_key", cols)
+        self.assertIn("sport", cols)
+
+        # 3. CRITICAL frozen-host guard: league target NEVER calls host.media.get_item!
+        media_calls: list[dict] = []
+        sources_calls: list[dict] = []
+
+        def fake_media(p):
+            media_calls.append(p)
+            return {"item": {"target": p["target"], "title": "Formula 1 - Monaco Grand Prix", "subtitles": []}}
+
+        def fake_sources(req):
+            sources_calls.append(req)
+            if req.get("op") == "status":
+                return {"ok": True, "sources": {"wikidata": True, "thesportsdb": True}}
+            return {
+                "schema": "bazarr.context_facts.v1",
+                "sources_used": ["wikidata", "thesportsdb"],
+                "entities": [{"name": "Scuderia Ferrari", "entity_type": "team", "trust_tier": "external_structured"}],
+                "glossary": [],
+                "fact_cards": [],
+                "warnings": [],
+            }
+
+        ctx = _FakeCtx(self.data_dir, media_handler=fake_media, sources_handler=fake_sources)
+        league_target = {"media_type": "sports", "id": 10, "arr_instance_id": 2, "entity": "league"}
+        event_target = {"media_type": "sports", "id": 10, "arr_instance_id": 2, "entity": "event"}
+
+        meta_res = self.plugin.run_action(
+            "set_title_meta", {}, {}, ctx, target=league_target, params={"title": "Formula 1", "sport": "Motorsport"}
+        )
+        self.assertTrue(meta_res["ok"] and meta_res["title"] == "Formula 1" and meta_res["sport"] == "Motorsport")
+        self.assertEqual(len(media_calls), 0)  # NEVER called host.media.get_item for league!
+
+        lg_ent = self.plugin.run_action("entries", {}, {}, ctx, target=league_target, params={})
+        self.assertEqual(lg_ent["title_key"], "sports:league:2:10")
+        self.assertEqual(lg_ent["title"], "Formula 1")
+        self.assertEqual(lg_ent["sport"], "Motorsport")
+        self.assertEqual(len(media_calls), 0)
+
+        # Seed league memory with team, jargon glossary, and sports_rule fact card
+        self.plugin.run_action(
+            "ingest", {}, {}, ctx, target=league_target,
+            params={
+                "bundle": {
+                    "schema": "bazarr.context_facts.v1",
+                    "entities": [
+                        {"name": "Max Verstappen", "entity_type": "athlete", "role": "Red Bull Racing driver", "trust_tier": "pinned"},
+                        {"name": "Red Bull Racing", "entity_type": "team", "trust_tier": "pinned"},
+                    ],
+                    "glossary": [
+                        {"source_term": "undercut", "target_term": "elvágás", "source_lang": "en", "target_lang": "hu", "trust_tier": "pinned"},
+                        {"source_term": "box", "target_term": "kiállás", "source_lang": "en", "target_lang": "hu", "trust_tier": "pinned"},
+                    ],
+                    "fact_cards": [
+                        {"category": "sports_rule", "summary": "Undercut means pitting earlier for fresh tires to overtake.", "trust_tier": "pinned"},
+                    ],
+                }
+            },
+        )
+
+        # Event target resolves via host.media.get_item, links league, and overrides "box"
+        ev_ent0 = self.plugin.run_action("entries", {}, {}, ctx, target=event_target, params={})
+        self.assertEqual(ev_ent0["title_key"], "sports:event:2:10")
+        self.assertEqual(len(media_calls), 1)
+        self.assertEqual(len(ev_ent0["available_leagues"]), 1)
+
+        link = self.plugin.run_action(
+            "link_league", {}, {}, ctx, target=event_target, params={"league_title_key": "sports:league:2:10"}
+        )
+        self.assertTrue(link["ok"] and link["parent_title_key"] == "sports:league:2:10")
+
+        # Event overrides "box" glossary term locally
+        self.plugin.run_action(
+            "review", {}, {}, ctx, target=event_target,
+            params={"action": "add", "item_type": "glossary", "fields": {
+                "source_term": "box", "target_term": "bokszkiállás", "source_lang": "en", "target_lang": "hu",
+            }},
+        )
+
+        ev_ent = self.plugin.run_action("entries", {}, {}, ctx, target=event_target, params={})
+        self.assertEqual(ev_ent["linked_league"]["title"], "Formula 1")
+        inherited_names = {e["name"] for e in ev_ent["entities"] if e.get("inherited")}
+        self.assertIn("Max Verstappen", inherited_names)
+
+        # Dry-run translate merges League + Event with Event overriding "box" AND adds sports broadcast prompt
+        dry = self.plugin.run_action(
+            "translate", {}, {}, ctx, target=event_target,
+            params={
+                "target_lang": "hu",
+                "source_lang": "en",
+                "dry_run": True,
+                "source_cues": ["Max Verstappen goes for the undercut, box this lap!"],
+            },
+        )
+        self.assertTrue(dry["ok"])
+        prompt = dry["system_prompt_preview"]
+        self.assertIn("elvágás", prompt)         # Inherited from League!
+        self.assertIn("bokszkiállás", prompt)    # Overridden by Event!
+        self.assertNotIn("=> kiállás", prompt)   # League value overridden cleanly!
+        self.assertIn("Max Verstappen", prompt)  # Inherited athlete!
+        self.assertIn("sports jargon", prompt)   # Broadcast guidance present!
+
+        # Sports enrich defaults to ["wikidata", "thesportsdb"] (never anilist/tmdb)
+        enr = self.plugin.run_action("enrich", {}, {}, ctx, target=league_target, params={"target_lang": "hu"})
+        self.assertTrue(enr["ok"])
+        fetch_call = [c for c in sources_calls if c.get("op") == "fetch"][-1]
+        self.assertEqual(fetch_call["options"]["sources"], ["wikidata", "thesportsdb"])
 
 
 if __name__ == "__main__":

@@ -67,16 +67,29 @@ def canonical_title_key(media: dict[str, Any]) -> str:
         media_type = "series"
     elif media_type in ("source_group", "local"):
         media_type = "source"
-    elif media_type in ("sports", "sports_operation", "sport"):
-        media_type = "sports"
+    elif media_type in ("sports", "sports_event", "sports_operation", "sport"):
+        entity = str(media.get("entity") or "").strip().lower()
+        if not entity:
+            entity = "event" if media_type == "sports_event" else "event"
+        if entity not in ("league", "event"):
+            entity = "event"
+        owner_id = str(
+            media.get("owner_id")
+            or media.get("media_id")
+            or media.get("sportarr_event_id")
+            or media.get("sportarr_league_id")
+            or media.get("id")
+            or "unknown"
+        ).strip()
+        arr_inst = str(media.get("arr_instance_id") if media.get("arr_instance_id") is not None else "").strip()
+        if arr_inst:
+            return f"sports:{entity}:{arr_inst}:{owner_id}"
+        return f"sports:{entity}:{owner_id}"
 
     tvdb_id = str(media.get("tvdb_id") or media.get("tvdbId") or "").strip()
     tmdb_id = str(media.get("tmdb_id") or media.get("tmdbId") or "").strip()
     imdb_id = str(media.get("imdb_id") or media.get("imdbId") or "").strip()
 
-    if media_type == "sports":
-        owner_id = str(media.get("media_id") or media.get("owner_id") or media.get("id") or "unknown").strip()
-        return f"sports:{owner_id}"
     if media_type == "series" and tvdb_id and tvdb_id != "0":
         return f"series:tvdb:{tvdb_id}"
     if tmdb_id and tmdb_id != "0":
@@ -113,8 +126,9 @@ def owner_binding_key(media: dict[str, Any]) -> tuple[str, str, str] | None:
             owner_kind = "sonarr"
         elif media_type in ("source", "source_group", "local"):
             owner_kind = "local"
-        elif media_type in ("sports", "sports_operation", "sport"):
-            owner_kind = "sportarr"
+        elif media_type in ("sports", "sports_event", "sports_operation", "sport"):
+            entity = str(media.get("entity") or "").strip().lower()
+            owner_kind = "sportarr_league" if entity == "league" else "sportarr"
     owner_id = (
         media.get("owner_id")
         if media.get("owner_id") is not None
@@ -148,6 +162,8 @@ CREATE TABLE IF NOT EXISTS titles (
     tmdb_id TEXT NOT NULL DEFAULT '',
     tvdb_id TEXT NOT NULL DEFAULT '',
     imdb_id TEXT NOT NULL DEFAULT '',
+    parent_title_key TEXT NOT NULL DEFAULT '',
+    sport TEXT NOT NULL DEFAULT '',
     drift_flagged INTEGER NOT NULL DEFAULT 0,
     drift_detail TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
@@ -383,6 +399,14 @@ class ContextMemoryStore:
                     s = stmt.strip()
                     if s:
                         conn.execute(s + ";")
+                # Idempotent schema migration for existing v2 DBs (sports league inheritance + sport label).
+                existing_cols = {
+                    row["name"] for row in conn.execute("PRAGMA table_info(titles);").fetchall()
+                }
+                if "parent_title_key" not in existing_cols:
+                    conn.execute("ALTER TABLE titles ADD COLUMN parent_title_key TEXT NOT NULL DEFAULT '';")
+                if "sport" not in existing_cols:
+                    conn.execute("ALTER TABLE titles ADD COLUMN sport TEXT NOT NULL DEFAULT '';")
                 conn.execute(
                     "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?);",
                     (SCHEMA_VERSION,),
@@ -1612,6 +1636,62 @@ class ContextMemoryStore:
                 })
 
         storage = self.storage_status()
+        parent_key = str(t_row["parent_title_key"] or "").strip() if t_row and "parent_title_key" in t_row.keys() else ""
+        sport_label = str(t_row["sport"] or "").strip() if t_row and "sport" in t_row.keys() else ""
+        linked_league: dict[str, Any] | None = None
+        available_leagues: list[dict[str, Any]] = []
+
+        if parent_key and parent_key != title_key:
+            parent_data = self.get_title_entries(parent_key, target_lang=target_lang)
+            parent_meta = self.get_title_meta(parent_key)
+            linked_league = {
+                "title_key": parent_key,
+                "title": (parent_meta or {}).get("title") or parent_key,
+                "sport": (parent_meta or {}).get("sport") or "",
+            }
+            local_ent_names = {e["name"].lower() for e in entities}
+            for pe in parent_data.get("entities") or []:
+                if pe["trust_tier"] in ("banned", "candidate"):
+                    continue
+                if pe["name"].lower() not in local_ent_names:
+                    inherited_e = dict(pe)
+                    inherited_e["inherited"] = True
+                    inherited_e["inherited_from"] = parent_key
+                    entities.append(inherited_e)
+
+            local_gl_keys = {(g["source_term"].lower(), g["target_lang"]) for g in glossary}
+            for pg in parent_data.get("glossary") or []:
+                if pg["trust_tier"] in ("banned", "candidate"):
+                    continue
+                if (pg["source_term"].lower(), pg["target_lang"]) not in local_gl_keys:
+                    inherited_g = dict(pg)
+                    inherited_g["inherited"] = True
+                    inherited_g["inherited_from"] = parent_key
+                    glossary.append(inherited_g)
+
+            local_reg_keys = {(r["from_entity"].lower(), r["to_entity"].lower(), r["target_lang"]) for r in registers}
+            for pr in parent_data.get("registers") or []:
+                if pr["trust_tier"] in ("banned", "candidate"):
+                    continue
+                if (pr["from_entity"].lower(), pr["to_entity"].lower(), pr["target_lang"]) not in local_reg_keys:
+                    inherited_r = dict(pr)
+                    inherited_r["inherited"] = True
+                    inherited_r["inherited_from"] = parent_key
+                    registers.append(inherited_r)
+
+            local_fc_keys = {f["summary"].lower() for f in fact_cards}
+            for pf in parent_data.get("fact_cards") or []:
+                if pf["trust_tier"] in ("banned", "candidate"):
+                    continue
+                if pf["summary"].lower() not in local_fc_keys:
+                    inherited_f = dict(pf)
+                    inherited_f["inherited"] = True
+                    inherited_f["inherited_from"] = parent_key
+                    fact_cards.append(inherited_f)
+
+        if title_key.startswith("sports:"):
+            available_leagues = self.list_leagues()
+
         drift = {
             "detected": bool(t_row["drift_flagged"]) if t_row else False,
             "stored_title_key": title_key if t_row else None,
@@ -1620,6 +1700,11 @@ class ContextMemoryStore:
         }
         return {
             "title_key": title_key,
+            "title": str(t_row["title"] or "") if t_row else "",
+            "sport": sport_label,
+            "parent_title_key": parent_key or None,
+            "linked_league": linked_league,
+            "available_leagues": available_leagues,
             "drift": drift,
             "external_bindings": [dict(x) for x in ext_rows],
             "stats": {
@@ -2001,6 +2086,92 @@ class ContextMemoryStore:
                 warnings.append("rejected_invalid_fact_card")
 
         return {"ok": True, "imported": counts, "warnings": sorted(set(warnings))}
+
+    # ------------------------------------------------------------------ sports league metadata & linking
+
+    def get_title_meta(self, title_key: str) -> dict[str, Any] | None:
+        with self.read_conn() as conn:
+            row = conn.execute(
+                "SELECT title_key, media_type, title, sport, parent_title_key FROM titles WHERE title_key = ?;",
+                (title_key,),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "title_key": str(row["title_key"]),
+            "media_type": str(row["media_type"] or ""),
+            "title": str(row["title"] or ""),
+            "sport": str(row["sport"] or ""),
+            "parent_title_key": str(row["parent_title_key"] or ""),
+        }
+
+    def set_title_meta(
+        self,
+        title_key: str,
+        *,
+        title: str | None = None,
+        sport: str | None = None,
+    ) -> dict[str, Any]:
+        now = _now_iso()
+        clean_title = clean_text(title, max_chars=120) if title is not None else None
+        clean_sport = clean_text(sport, max_chars=60) if sport is not None else None
+        with self.write_tx() as conn:
+            existing = conn.execute("SELECT title, sport FROM titles WHERE title_key = ?;", (title_key,)).fetchone()
+            if existing is None:
+                return {"ok": False, "error": "title_not_found"}
+            new_title = clean_title if clean_title is not None else str(existing["title"] or "")
+            new_sport = clean_sport if clean_sport is not None else str(existing["sport"] or "")
+            conn.execute(
+                "UPDATE titles SET title = ?, sport = ?, updated_at = ? WHERE title_key = ?;",
+                (new_title, new_sport, now, title_key),
+            )
+        return {"ok": True, "title_key": title_key, "title": new_title, "sport": new_sport}
+
+    def link_league(self, event_title_key: str, league_title_key: str | None) -> dict[str, Any]:
+        """Link or unlink a sports event memory to a parent sports:league:* memory."""
+        now = _now_iso()
+        target_league = clean_text(league_title_key or "", max_chars=128)
+        if target_league and not target_league.startswith("sports:league:"):
+            return {"ok": False, "error": "parent_must_be_sports_league"}
+        if target_league == event_title_key:
+            return {"ok": False, "error": "cannot_link_self"}
+        with self.write_tx() as conn:
+            ev = conn.execute("SELECT 1 FROM titles WHERE title_key = ?;", (event_title_key,)).fetchone()
+            if ev is None:
+                return {"ok": False, "error": "event_title_not_found"}
+            if target_league:
+                lg = conn.execute("SELECT title, sport FROM titles WHERE title_key = ?;", (target_league,)).fetchone()
+                if lg is None:
+                    return {"ok": False, "error": "league_title_not_found"}
+            conn.execute(
+                "UPDATE titles SET parent_title_key = ?, updated_at = ? WHERE title_key = ?;",
+                (target_league, now, event_title_key),
+            )
+        return {"ok": True, "title_key": event_title_key, "parent_title_key": target_league or None}
+
+    def list_leagues(self) -> list[dict[str, Any]]:
+        """List all stored sports:league:* memories with item counts."""
+        with self.read_conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT t.title_key, t.title, t.sport,
+                       (SELECT count(*) FROM entities e WHERE e.title_key = t.title_key AND e.stale = 0 AND e.trust_tier != 'banned') AS entities_count,
+                       (SELECT count(*) FROM glossary_rules g WHERE g.title_key = t.title_key AND g.stale = 0 AND g.trust_tier != 'banned') AS glossary_count
+                FROM titles t
+                WHERE t.title_key LIKE 'sports:league:%'
+                ORDER BY t.title COLLATE NOCASE ASC, t.title_key ASC;
+                """
+            ).fetchall()
+        return [
+            {
+                "title_key": str(r["title_key"]),
+                "title": str(r["title"] or r["title_key"]),
+                "sport": str(r["sport"] or ""),
+                "entities_count": int(r["entities_count"] or 0),
+                "glossary_count": int(r["glossary_count"] or 0),
+            }
+            for r in rows
+        ]
 
     def global_stats(self) -> dict[str, Any]:
         with self.read_conn() as conn:

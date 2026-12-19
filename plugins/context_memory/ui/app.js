@@ -6,6 +6,7 @@
     bridge: null,
     pluginId: "context_memory",
     mediaType: "",
+    mediaEntity: "",
     mediaId: 0,
     arrInstanceId: null,
     title: "",
@@ -99,13 +100,28 @@
     document.documentElement.style.setProperty("--accent-fg", ink);
   }
 
+  function isSportsLeagueTarget() {
+    var m = (state.data && state.data.media) || {};
+    var mt = String(state.mediaType || m.media_type || "").toLowerCase();
+    var ent = String(state.mediaEntity || m.entity || "").toLowerCase();
+    return mt === "sports" && ent === "league";
+  }
+
+  function isSportsEventTarget() {
+    var m = (state.data && state.data.media) || {};
+    var mt = String(state.mediaType || m.media_type || "").toLowerCase();
+    var ent = String(state.mediaEntity || m.entity || "").toLowerCase();
+    return mt === "sports_event" || (mt === "sports" && ent !== "league");
+  }
+
   function friendlyMediaKind(kind) {
     var low = String(kind || "").toLowerCase();
     if (low === "source") return "Local library";
     if (low === "movie") return "Movie";
     if (low === "series") return "Series";
     if (low === "episode") return "Episode";
-    if (low === "sports" || low === "sports_event") return "Sports";
+    if (low === "sports") return isSportsLeagueTarget() ? "Sports League" : "Sports Event";
+    if (low === "sports_event") return "Sports Event";
     return low ? low.charAt(0).toUpperCase() + low.slice(1) : "";
   }
 
@@ -194,12 +210,15 @@
     var media = data.media || {};
     var stats = data.stats || {};
     var storage = data.storage || {};
-    var titleText = state.title || media.title || data.title_key || "Context Memory";
+    var titleText = data.title || state.title || media.title || data.title_key || "Context Memory";
     el("media-title").textContent = titleText;
 
     var metaParts = [];
     if (media.year) {
       metaParts.push(String(media.year));
+    }
+    if (data.sport) {
+      metaParts.push(String(data.sport));
     }
     var kindLabel = friendlyMediaKind(state.mediaType || media.media_type);
     if (kindLabel) {
@@ -209,6 +228,47 @@
     metaNode.textContent = metaParts.join(", ") || "Per-title memory store";
     if (data.title_key) {
       metaNode.title = "Key: " + data.title_key;
+    }
+
+    var isLeague = isSportsLeagueTarget();
+    var isSportEv = isSportsEventTarget();
+    var sportsBar = el("sports-league-bar");
+    var leagueMetaForm = el("sports-league-meta-form");
+    var eventLinkForm = el("sports-event-link-form");
+    if (sportsBar && leagueMetaForm && eventLinkForm) {
+      sportsBar.classList.toggle("hidden", !isLeague && !isSportEv);
+      leagueMetaForm.classList.toggle("hidden", !isLeague);
+      eventLinkForm.classList.toggle("hidden", !isSportEv);
+      if (isLeague) {
+        if (document.activeElement !== el("sports-league-name")) {
+          el("sports-league-name").value = data.title || media.title || "";
+        }
+        if (document.activeElement !== el("sports-league-sport")) {
+          el("sports-league-sport").value = data.sport || "";
+        }
+      }
+      if (isSportEv) {
+        var lSel = el("sports-league-select");
+        clearNode(lSel);
+        var noneOpt = make("option", "", "None (event only)");
+        noneOpt.value = "";
+        lSel.appendChild(noneOpt);
+        var availLeagues = Array.isArray(data.available_leagues) ? data.available_leagues : [];
+        for (var li = 0; li < availLeagues.length; li++) {
+          var lg = availLeagues[li];
+          var lgLabel = lg.title || lg.title_key;
+          if (lg.sport) lgLabel += " (" + lg.sport + ")";
+          var lgOpt = make("option", "", lgLabel);
+          lgOpt.value = lg.title_key;
+          lSel.appendChild(lgOpt);
+        }
+        lSel.value = data.parent_title_key || "";
+      }
+    }
+    if ((isLeague || isSportEv) && el("src-thesportsdb") && !state.sourcesPrefSet) {
+      el("src-thesportsdb").checked = true;
+      el("src-anilist").checked = false;
+      state.sourcesPrefSet = true;
     }
 
     var totalStored =
@@ -437,6 +497,7 @@
           main.appendChild(make("div", "row-secondary", details.join(", ")));
         }
         var badges = make("div", "badge-row");
+        if (item.inherited) badges.appendChild(makeBadge("League", "inherited"));
         badges.appendChild(makeBadge(item.trust_tier, item.trust_tier));
         if (item.provenance && item.provenance.source_kind) {
           badges.appendChild(makeBadge(item.provenance.source_kind, ""));
@@ -444,16 +505,18 @@
         main.appendChild(badges);
 
         var actions = make("div", "row-actions");
-        if (item.trust_tier !== "pinned") {
-          actions.appendChild(makeButton("Pin", "btn-secondary", function () { runReview("pin", "entity", item.id); }));
+        if (!item.inherited) {
+          if (item.trust_tier !== "pinned") {
+            actions.appendChild(makeButton("Pin", "btn-secondary", function () { runReview("pin", "entity", item.id); }));
+          }
+          actions.appendChild(makeButton("Edit", "btn-secondary", function () { state.editing = { type: "entity", id: item.id }; renderAll(); }));
+          if (item.trust_tier !== "banned") {
+            actions.appendChild(makeButton("Ban", "btn-secondary", function () { runReview("ban", "entity", item.id); }));
+          } else {
+            actions.appendChild(makeButton("Unban", "btn-secondary", function () { runReview("unban", "entity", item.id); }));
+          }
+          actions.appendChild(makeButton("Delete", "btn-secondary", function () { runReview("delete", "entity", item.id); }));
         }
-        actions.appendChild(makeButton("Edit", "btn-secondary", function () { state.editing = { type: "entity", id: item.id }; renderAll(); }));
-        if (item.trust_tier !== "banned") {
-          actions.appendChild(makeButton("Ban", "btn-secondary", function () { runReview("ban", "entity", item.id); }));
-        } else {
-          actions.appendChild(makeButton("Unban", "btn-secondary", function () { runReview("unban", "entity", item.id); }));
-        }
-        actions.appendChild(makeButton("Delete", "btn-secondary", function () { runReview("delete", "entity", item.id); }));
 
         row.appendChild(main);
         row.appendChild(actions);
@@ -488,20 +551,23 @@
         main.appendChild(make("div", "row-secondary", sub.join(", ")));
 
         var badges = make("div", "badge-row");
+        if (item.inherited) badges.appendChild(makeBadge("League", "inherited"));
         badges.appendChild(makeBadge(item.trust_tier, item.trust_tier));
         if (item.dnt) badges.appendChild(makeBadge("DNT", ""));
         if (item.provenance && item.provenance.source_kind) badges.appendChild(makeBadge(item.provenance.source_kind, ""));
         main.appendChild(badges);
 
         var actions = make("div", "row-actions");
-        if (item.trust_tier !== "pinned") {
-          actions.appendChild(makeButton("Pin", "btn-secondary", function () { runReview("pin", "glossary", item.id); }));
+        if (!item.inherited) {
+          if (item.trust_tier !== "pinned") {
+            actions.appendChild(makeButton("Pin", "btn-secondary", function () { runReview("pin", "glossary", item.id); }));
+          }
+          actions.appendChild(makeButton("Edit", "btn-secondary", function () { state.editing = { type: "glossary", id: item.id }; renderAll(); }));
+          if (item.trust_tier !== "banned") {
+            actions.appendChild(makeButton("Ban", "btn-secondary", function () { runReview("ban", "glossary", item.id); }));
+          }
+          actions.appendChild(makeButton("Delete", "btn-secondary", function () { runReview("delete", "glossary", item.id); }));
         }
-        actions.appendChild(makeButton("Edit", "btn-secondary", function () { state.editing = { type: "glossary", id: item.id }; renderAll(); }));
-        if (item.trust_tier !== "banned") {
-          actions.appendChild(makeButton("Ban", "btn-secondary", function () { runReview("ban", "glossary", item.id); }));
-        }
-        actions.appendChild(makeButton("Delete", "btn-secondary", function () { runReview("delete", "glossary", item.id); }));
 
         row.appendChild(main);
         row.appendChild(actions);
@@ -649,11 +715,18 @@
     var subs = Array.isArray(data.subtitles) ? data.subtitles : [];
     var aiAvail = Boolean(data.ai_available && conns.length > 0);
 
-    el("tr-no-ai-banner").classList.toggle("hidden", aiAvail);
-    el("tr-ai-status").textContent = aiAvail
-      ? conns.length + (conns.length === 1 ? " AI connection" : " AI connections")
-      : "No AI connection";
-    el("btn-tr-run").disabled = !aiAvail;
+    var isLeague = isSportsLeagueTarget();
+    var leagueNote = el("tr-league-note");
+    if (leagueNote) {
+      leagueNote.classList.toggle("hidden", !isLeague);
+    }
+    el("tr-no-ai-banner").classList.toggle("hidden", aiAvail || isLeague);
+    el("tr-ai-status").textContent = isLeague
+      ? "Preview only (league)"
+      : aiAvail
+        ? conns.length + (conns.length === 1 ? " AI connection" : " AI connections")
+        : "No AI connection";
+    el("btn-tr-run").disabled = !aiAvail || isLeague;
 
     var subSel = el("tr-source-sub");
     var prevSub = subSel.value;
@@ -855,6 +928,7 @@
   async function runEnrich(explicitAnilistId, confirmFuzzy) {
     var sources = [];
     if (el("src-wikidata").checked) sources.push("wikidata");
+    if (el("src-thesportsdb") && el("src-thesportsdb").checked) sources.push("thesportsdb");
     if (el("src-anilist").checked) sources.push("anilist");
     if (el("src-wikimedia").checked) sources.push("wikimedia");
     if (!sources.length) {
@@ -895,6 +969,40 @@
   }
 
   function wireEvents() {
+    var saveLeagueBtn = el("btn-save-league-meta");
+    if (saveLeagueBtn) {
+      saveLeagueBtn.addEventListener("click", async function () {
+        try {
+          var res = await callRpc("set_title_meta", {
+            title: el("sports-league-name").value.trim(),
+            sport: el("sports-league-sport").value.trim(),
+          });
+          if (res && res.ok) {
+            showFeedback("League metadata saved.", "success");
+            await refreshEntries();
+          }
+        } catch (err) {
+          showFeedback("Failed to save league metadata: " + (err.message || String(err)), "error");
+        }
+      });
+    }
+
+    var leagueSel = el("sports-league-select");
+    if (leagueSel) {
+      leagueSel.addEventListener("change", async function () {
+        try {
+          var val = leagueSel.value;
+          var res = await callRpc("link_league", { league_title_key: val });
+          if (res && res.ok) {
+            showFeedback(val ? "Linked to league memory." : "Unlinked league memory.", "success");
+            await refreshEntries();
+          }
+        } catch (err) {
+          showFeedback("Failed to update league link: " + (err.message || String(err)), "error");
+        }
+      });
+    }
+
     var tabButtons = document.querySelectorAll(".tab-btn");
     for (var i = 0; i < tabButtons.length; i++) {
       tabButtons[i].addEventListener("click", function (ev) {
@@ -1177,6 +1285,7 @@
       state.initialized = true;
       var tgt = bridge.target || {};
       state.mediaType = tgt.media_type || "";
+      state.mediaEntity = tgt.entity || "";
       state.mediaId = tgt.id || 0;
       state.arrInstanceId = tgt.arr_instance_id !== undefined ? tgt.arr_instance_id : null;
       if (bridge.theme) {

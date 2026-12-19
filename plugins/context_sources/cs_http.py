@@ -22,6 +22,7 @@ ALLOWED_ORIGINS: frozenset[tuple[str, str, int]] = frozenset({
     ("https", "graphql.anilist.co", 443),
     ("https", "api.wikimedia.org", 443),
     ("https", "api.themoviedb.org", 443),
+    ("https", "www.thesportsdb.com", 443),
     ("https", "api.openai.com", 443),
     ("https", "openrouter.ai", 443),
     ("https", "generativelanguage.googleapis.com", 443),

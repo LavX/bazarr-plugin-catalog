@@ -1,9 +1,9 @@
 {
-  "bundle_sha256": "32131292b1edf9d60bc60a53f067a83c71866b7bfa3ee138986f71db1c290ff4",
+  "bundle_sha256": "61be025a3766bb78e4a7e8eb5d6bd5c3ede3d4ec548ab47af83f9f453193da4b",
   "dependencies": {
     "requirements": []
   },
-  "description": "Optional stateless external fact and embedding fetcher for Per-Title Context Memory. Queries fixed official HTTPS APIs (Wikidata, AniList, Wikimedia REST, optional TMDB, optional embedding providers) with strict host allowlisting, redirect locking, and 1 MiB decompressed byte caps. Has zero access to stored user memory.",
+  "description": "Optional stateless external fact and embedding fetcher for Per-Title Context Memory. Queries fixed official HTTPS APIs (Wikidata, TheSportsDB, AniList, Wikimedia REST, optional TMDB, optional embedding providers) with strict host allowlisting, redirect locking, and 1 MiB decompressed byte caps. Has zero access to stored user memory.",
   "endpoints": [
     "https://api.openai.com:443",
     "https://api.themoviedb.org:443",
@@ -11,14 +11,15 @@
     "https://generativelanguage.googleapis.com:443",
     "https://graphql.anilist.co:443",
     "https://openrouter.ai:443",
+    "https://www.thesportsdb.com:443",
     "https://www.wikidata.org:443"
   ],
   "entry_class": "ContextSourcesPluginImpl",
   "entry_module": "context_sources",
   "files": {
-    "context_sources.py": "ea5be2d5164f459333637635030593b49f13f471894f8f11a714737f8169d610",
-    "cs_adapters.py": "4f03ab5f80db343d5542806f45a627ce376372e8a5ac4ed219387c6d4e67bafd",
-    "cs_http.py": "51cce62fd16c446a2d8f0e40ed80ca98baa2ec32219d6ced027e42c56ae99fa3"
+    "context_sources.py": "d392104f9eead487c237c6a0abf854490094e446f1218699b565cad805625719",
+    "cs_adapters.py": "737514b24311006d7f83aad2d2d66a855780ec24fec405ad4469f12ccc925f44",
+    "cs_http.py": "0846bf37fe0f831ce25653613edccb36334e85d68a086acd13e29a5bac65d597"
   },
   "id": "context_sources",
   "kind": "extension",
@@ -48,10 +49,25 @@
     "fields": [
       {
         "default": true,
-        "description": "Enable Wikidata (CC0) exact-ID lookup for multilingual entity names, aliases, and Wikipedia sitelinks.",
+        "description": "Enable Wikidata (CC0) exact-ID and sports lookup for multilingual entity names, aliases, and Wikipedia sitelinks.",
         "key": "enable_wikidata",
         "label": "Enable Wikidata",
         "type": "toggle"
+      },
+      {
+        "default": true,
+        "description": "Enable TheSportsDB for sports league rosters, teams, alternate names, and stadiums.",
+        "key": "enable_thesportsdb",
+        "label": "Enable TheSportsDB (Sports)",
+        "type": "toggle"
+      },
+      {
+        "description": "Optional TheSportsDB API key. Leave blank to use the public v1 key.",
+        "key": "thesportsdb_api_key",
+        "label": "TheSportsDB API Key",
+        "required": false,
+        "secret": true,
+        "type": "secret"
       },
       {
         "default": true,
@@ -150,10 +166,24 @@
         "fields": [
           {
             "default": true,
-            "description": "Queries www.wikidata.org by exact IMDb, TMDB, or TVDB ID for CC0 multilingual names, aliases, and sitelinks.",
+            "description": "Queries www.wikidata.org by exact IMDb, TMDB, TVDB ID, or sports league name for CC0 multilingual names, aliases, and sitelinks.",
             "key": "enable_wikidata",
             "label": "Enable Wikidata",
             "type": "toggle"
+          },
+          {
+            "default": true,
+            "description": "Queries www.thesportsdb.com for sports league rosters, teams, alternate names, and stadiums.",
+            "key": "enable_thesportsdb",
+            "label": "Enable TheSportsDB (Sports)",
+            "type": "toggle"
+          },
+          {
+            "description": "Optional TheSportsDB API key (defaults to public v1 key when left blank).",
+            "key": "thesportsdb_api_key",
+            "label": "TheSportsDB API Key",
+            "required": false,
+            "type": "secret"
           },
           {
             "default": true,

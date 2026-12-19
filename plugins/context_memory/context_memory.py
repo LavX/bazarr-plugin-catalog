@@ -88,6 +88,18 @@ def _unwrap_request(request: dict[str, Any] | None) -> dict[str, Any]:
     return raw
 
 
+def _host_target(target: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """Normalize a panel target for frozen host.media.v1 / host.subtitles.v1 calls."""
+    if not isinstance(target, Mapping) or target.get("id") is None:
+        return None
+    mtype = str(target.get("media_type") or "").strip().lower()
+    host_mtype = "sports" if mtype == "sports_event" else mtype
+    out: dict[str, Any] = {"media_type": host_mtype, "id": target.get("id")}
+    if target.get("arr_instance_id") is not None:
+        out["arr_instance_id"] = target.get("arr_instance_id")
+    return out
+
+
 def _media_from_target(target: Mapping[str, Any] | None, extra: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Build a canonical media identity dict from a host target and optional extra fields."""
     media = dict(extra or {})
@@ -96,8 +108,13 @@ def _media_from_target(target: Mapping[str, Any] | None, extra: Mapping[str, Any
     mtype = str(target.get("media_type") or media.get("media_type") or "").strip().lower()
     raw_id = target.get("id")
     arr_id = target.get("arr_instance_id")
+    raw_entity = str(target.get("entity") or media.get("entity") or "").strip().lower()
     if mtype:
         media["media_type"] = mtype
+    if raw_entity:
+        media["entity"] = raw_entity
+    elif mtype == "sports_event":
+        media["entity"] = "event"
     if arr_id is not None and media.get("arr_instance_id") is None:
         media["arr_instance_id"] = arr_id
     if raw_id is not None:
@@ -114,7 +131,10 @@ def _media_from_target(target: Mapping[str, Any] | None, extra: Mapping[str, Any
             media.setdefault("source_item_id", raw_id)
             media.setdefault("media_id", raw_id)
         elif mtype in ("sports", "sports_event"):
-            media.setdefault("sportarr_event_id", raw_id)
+            if media.get("entity") == "league":
+                media.setdefault("sportarr_league_id", raw_id)
+            else:
+                media.setdefault("sportarr_event_id", raw_id)
             media.setdefault("media_id", raw_id)
         else:
             media.setdefault("media_id", raw_id)
@@ -317,14 +337,40 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         """Resolve media metadata and indexed external subtitles via host.media.v1."""
         media = _media_from_target(target, fallback_media)
         subtitles: list[dict[str, Any]] = []
+        mtype = str((target or {}).get("media_type") or media.get("media_type") or "").strip().lower()
+        entity = str((target or {}).get("entity") or media.get("entity") or "").strip().lower()
+
+        # CRITICAL frozen-host guard: host.media.get_item({"media_type": "sports", "id": ...})
+        # always queries TableSportsEvents (never TableSportsLeagues). For league targets,
+        # never call host.media.get_item; hydrate from stored titles metadata instead.
+        if mtype == "sports" and entity == "league":
+            try:
+                store = self._get_store(ctx)
+                tk = canonical_title_key(media)
+                stored = store.get_title_meta(tk)
+                if stored:
+                    if stored.get("title") and not media.get("title"):
+                        media["title"] = stored["title"]
+                    if stored.get("sport") and not media.get("sport"):
+                        media["sport"] = stored["sport"]
+            except Exception:
+                pass
+            return media, subtitles
+
         host = self._host(ctx)
         if host is None or not isinstance(target, Mapping):
             return media, subtitles
-        mtype = str(target.get("media_type") or "").strip().lower()
-        # Frozen host.media.v1 supports episode, movie, sports, source (series targets stay DB-ID keyed).
-        if mtype in ("episode", "movie", "sports", "source") and target.get("id") is not None:
+        host_mtype = "sports" if mtype == "sports_event" else mtype
+        # Frozen host.media.v1 supports episode, movie, sports (events), source.
+        if host_mtype in ("episode", "movie", "sports", "source") and target.get("id") is not None:
+            host_target: dict[str, Any] = {
+                "media_type": host_mtype,
+                "id": target.get("id"),
+            }
+            if target.get("arr_instance_id") is not None:
+                host_target["arr_instance_id"] = target.get("arr_instance_id")
             try:
-                res = host.media.get_item_sync(target, timeout=10.0)
+                res = host.media.get_item_sync(host_target, timeout=10.0)
                 item = res.get("item") if isinstance(res, Mapping) else None
                 if isinstance(item, Mapping):
                     if item.get("title") and not media.get("title"):
@@ -409,7 +455,7 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                 "label": "Translate with Context Memory",
                 "description": "Translate an existing subtitle using this title's verified glossary, character genders, and T/V registers via your AI Subtitle Translator backend.",
                 "op": "run",
-                "media_types": ["episode", "movie", "source"],
+                "media_types": ["episode", "movie", "source", "sports"],
                 "requires_existing_subtitle": True,
                 "group": "Context Memory",
             },
@@ -418,7 +464,7 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                 "label": "Bootstrap Context Memory",
                 "description": "Run local Season Pre-Scan over indexed source subtitles to populate candidate character names and terms.",
                 "op": "run",
-                "media_types": ["episode", "movie", "source"],
+                "media_types": ["episode", "movie", "source", "sports"],
                 "requires_existing_subtitle": False,
                 "group": "Context Memory",
             },
@@ -429,7 +475,7 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                 "label": "Translate with Context Memory",
                 "description": "Translate this subtitle with Per-Title Context Memory injected into the AI translator prompt.",
                 "op": "run",
-                "media_types": ["episode", "movie", "source"],
+                "media_types": ["episode", "movie", "source", "sports"],
                 "requires_existing_subtitle": True,
                 "supports_preview": True,
                 "formats": ["srt", "vtt", "ass", "ssa"],
@@ -551,6 +597,10 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             return self.extract_candidates(req, ctx)
         if op == "compact":
             return self.compact(req, ctx)
+        if op == "set_title_meta":
+            return self.set_title_meta(req, ctx, target=target)
+        if op == "link_league":
+            return self.link_league(req, ctx, target=target)
         if op == "delete_title":
             return self.delete_title(req, ctx)
         if op == "status":
@@ -601,6 +651,10 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             return self.import_pack(req, ctx)
         if act in ("compact", "compact_store"):
             return self.compact(req, ctx)
+        if act == "set_title_meta":
+            return self.set_title_meta(req, ctx, target=target)
+        if act == "link_league":
+            return self.link_league(req, ctx, target=target)
         if act == "delete_title":
             return self.delete_title(req, ctx)
         if act == "status":
@@ -722,7 +776,7 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                 raise PluginError(NOT_FOUND, "No external source subtitle found on this media item.")
             if not source_lang and sub_ref.get("language"):
                 source_lang = normalize_lang(str(sub_ref["language"]))
-            read_res = host.subtitles.read_sync(tgt, sub_ref, timeout=20.0)
+            read_res = host.subtitles.read_sync(_host_target(tgt) or tgt, sub_ref, timeout=20.0)
             raw_bytes, sub_fmt = subtitle_bytes_from_host_result(read_res)
             parsed = parse_subtitle(raw_bytes, sub_fmt)
 
@@ -757,6 +811,7 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             source_lang=source_lang,
             target_lang=target_lang,
             title=str(media.get("title") or ""),
+            media_type=str(media.get("media_type") or ""),
         )
 
         pack_stats = {
@@ -815,7 +870,7 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             out_b64 = base64.b64encode(output_text.encode("utf-8")).decode("ascii")
             written_info = dict(
                 host.subtitles.write_sync(
-                    tgt,
+                    _host_target(tgt) or tgt,
                     content_b64=out_b64,
                     language=target_lang,
                     hi=bool(req.get("hi", False)),
@@ -960,7 +1015,7 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                     sub_ref = ext_subs[0]
             if isinstance(sub_ref, Mapping):
                 try:
-                    read_res = host.subtitles.read_sync(tgt, sub_ref, timeout=15.0)
+                    read_res = host.subtitles.read_sync(_host_target(tgt) or tgt, sub_ref, timeout=15.0)
                     raw_bytes, fmt = subtitle_bytes_from_host_result(read_res)
                     parsed = parse_subtitle(raw_bytes, fmt)
                     cues = parsed.cues
@@ -1312,9 +1367,11 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                 "warnings": ["context_sources_unavailable"],
             }
 
+        is_sports = str(media.get("media_type") or "").strip().lower() in ("sports", "sports_event") or title_key.startswith("sports:")
+        default_sources = ["wikidata", "thesportsdb"] if is_sports else ["wikidata", "anilist"]
         target_lang = str(req.get("target_lang") or req.get("target_language") or "")
         fetch_options: dict[str, Any] = {
-            "sources": list(req.get("sources") or ["wikidata", "anilist"]),
+            "sources": list(req.get("sources") or default_sources),
             "include_wikimedia_prose": bool(req.get("include_wikimedia_prose", False)),
             "confirm_fuzzy": bool(req.get("confirm_fuzzy", False)),
         }
@@ -1712,6 +1769,47 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             force=bool(req.get("force", True)),
             pages_per_step=int(req.get("pages_per_step") or 256),
         )
+
+    def set_title_meta(
+        self,
+        request: dict[str, Any],
+        ctx: PluginContext | None = None,
+        *,
+        target: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Set or update human-readable title and optional sport label (e.g., for sports leagues)."""
+        req = _unwrap_request(request)
+        store = self._get_store(ctx)
+        tgt = target or (req.get("target") if isinstance(req.get("target"), Mapping) else None)
+        media = _media_from_target(tgt, req.get("media") if isinstance(req.get("media"), Mapping) else None)
+        title_key = str(req.get("title_key") or "").strip() or canonical_title_key(media)
+        if media:
+            title_key, _ = store.ensure_title(media)
+        elif title_key:
+            store.ensure_title({"title_key": title_key, "media_type": "sports", "title": str(req.get("title") or title_key)})
+        return store.set_title_meta(
+            title_key,
+            title=req.get("title") if "title" in req else None,
+            sport=req.get("sport") if "sport" in req else None,
+        )
+
+    def link_league(
+        self,
+        request: dict[str, Any],
+        ctx: PluginContext | None = None,
+        *,
+        target: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Link or unlink a sports event memory to a parent sports:league:* memory."""
+        req = _unwrap_request(request)
+        store = self._get_store(ctx)
+        tgt = target or (req.get("target") if isinstance(req.get("target"), Mapping) else None)
+        media, _ = self._resolve_host_media(ctx, tgt, req.get("media") if isinstance(req.get("media"), Mapping) else None)
+        title_key = str(req.get("title_key") or "").strip() or canonical_title_key(media)
+        if media:
+            title_key, _ = store.ensure_title(media)
+        league_key = str(req.get("league_title_key") or req.get("parent_title_key") or "").strip()
+        return store.link_league(title_key, league_key or None)
 
     def delete_title(self, request: dict[str, Any], ctx: PluginContext | None = None) -> dict[str, Any]:
         req = _unwrap_request(request)

@@ -27,6 +27,21 @@
         </div>
       </div>
 
+      <div id="sports-league-bar" class="sports-bar hidden">
+        <div id="sports-league-meta-form" class="sports-bar-inner hidden">
+          <span class="sports-bar-label">League info</span>
+          <input id="sports-league-name" type="text" maxlength="120" placeholder="League name (e.g. Formula 1)">
+          <input id="sports-league-sport" type="text" maxlength="60" placeholder="Sport (e.g. Motorsport)">
+          <button id="btn-save-league-meta" type="button" class="btn btn-secondary btn-sm">Save</button>
+        </div>
+        <div id="sports-event-link-form" class="sports-bar-inner hidden">
+          <label for="sports-league-select" class="sports-bar-label">Linked league</label>
+          <select id="sports-league-select">
+            <option value="">None (event only)</option>
+          </select>
+        </div>
+      </div>
+
       <div id="drift-banner" class="alert alert-warning hidden" role="alert">
         <div class="alert-body">
           <div class="alert-title">External ID drift detected</div>
@@ -75,6 +90,10 @@
               <label for="ent-type">Type</label>
               <select id="ent-type">
                 <option value="person">Person</option>
+                <option value="athlete">Athlete</option>
+                <option value="team">Team</option>
+                <option value="venue">Venue</option>
+                <option value="jargon">Jargon</option>
                 <option value="place">Place</option>
                 <option value="org">Organization</option>
                 <option value="faction">Faction</option>
@@ -175,6 +194,8 @@
               <label for="fact-cat">Category</label>
               <select id="fact-cat">
                 <option value="lore">Lore</option>
+                <option value="roster">Roster</option>
+                <option value="sports_rule">Sports Rule</option>
                 <option value="faction">Faction</option>
                 <option value="location">Location</option>
                 <option value="rule">Rule</option>
@@ -214,6 +235,12 @@
           <div class="section-head">
             <h2 class="section-title">Translate with Context Memory</h2>
             <span id="tr-ai-status" class="muted-count">Checking AI connections</span>
+          </div>
+          <div id="tr-league-note" class="alert hidden" role="status">
+            <div class="alert-body">
+              <div class="alert-title">League memory scope</div>
+              <div class="alert-text">Subtitle translation runs on individual sports event rows. You can preview this league's Context Pack below using optional sample cues.</div>
+            </div>
           </div>
           <div id="tr-no-ai-banner" class="alert alert-warning hidden" role="status">
             <div class="alert-body">
@@ -317,6 +344,10 @@
               <label class="checkbox-label">
                 <input id="src-wikidata" type="checkbox" checked>
                 <span>Wikidata (CC0)</span>
+              </label>
+              <label class="checkbox-label">
+                <input id="src-thesportsdb" type="checkbox">
+                <span>TheSportsDB (Sports)</span>
               </label>
               <label class="checkbox-label">
                 <input id="src-anilist" type="checkbox">

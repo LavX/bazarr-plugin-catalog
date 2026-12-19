@@ -190,6 +190,7 @@ def render_translation_system_prompt(
     source_lang: str = "",
     target_lang: str = "",
     title: str = "",
+    media_type: str = "",
 ) -> str:
     """Build a strict, injection-hardened translation system prompt embedding context_pack."""
     lines: list[str] = [
@@ -211,6 +212,16 @@ def render_translation_system_prompt(
     characters = list(context_pack.get("characters") or context_pack.get("entities") or [])
     registers = list(context_pack.get("relationships") or context_pack.get("registers") or [])
     notes = list(context_pack.get("notes") or [])
+
+    is_sports = str(media_type or "").strip().lower() in ("sports", "sports_event") or any(
+        str(e.get("type") or e.get("entity_type") or "").strip().lower() in ("team", "athlete", "venue", "jargon")
+        for e in characters
+    )
+    if is_sports:
+        lines.extend([
+            "- Keep athlete, driver, coach, and club proper names intact unless an official localized glossary mapping is specified.",
+            "- Render listed sports jargon with natural target-language broadcast phrasing rather than literal translation.",
+        ])
 
     if glossary or characters or registers or notes:
         lines.append("")

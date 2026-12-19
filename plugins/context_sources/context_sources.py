@@ -27,8 +27,10 @@ if _BUNDLE_DIR not in sys.path:
 from cs_adapters import (  # noqa: E402
     fetch_anilist,
     fetch_embeddings,
+    fetch_thesportsdb,
     fetch_tmdb_raw,
     fetch_wikidata,
+    fetch_wikidata_sports,
     fetch_wikimedia_prose,
 )
 from cs_http import (  # noqa: E402
@@ -46,6 +48,7 @@ EXTERNAL_FACT_BUNDLE_SCHEMA = "bazarr.context_facts.v1"
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "enable_wikidata": True,
+    "enable_thesportsdb": True,
     "enable_anilist": True,
     "enable_wikimedia": False,
     "enable_tmdb": False,
@@ -92,6 +95,7 @@ class ContextSourcesPluginImpl(ExtensionPlugin):
     def _normalize_config(self, config: dict[str, Any] | None) -> dict[str, Any]:
         merged = {**DEFAULT_CONFIG, **(config or {})}
         merged["enable_wikidata"] = bool(merged["enable_wikidata"])
+        merged["enable_thesportsdb"] = bool(merged["enable_thesportsdb"])
         merged["enable_anilist"] = bool(merged["enable_anilist"])
         merged["enable_wikimedia"] = bool(merged["enable_wikimedia"])
         merged["enable_tmdb"] = bool(merged["enable_tmdb"])
@@ -123,6 +127,13 @@ class ContextSourcesPluginImpl(ExtensionPlugin):
                     "name": "Wikidata",
                     "host": "https://www.wikidata.org:443",
                     "license": "CC0 1.0",
+                    "default_enabled": True,
+                },
+                {
+                    "id": "thesportsdb",
+                    "name": "TheSportsDB",
+                    "host": "https://www.thesportsdb.com:443",
+                    "license": "TheSportsDB API",
                     "default_enabled": True,
                 },
                 {
@@ -267,6 +278,7 @@ class ContextSourcesPluginImpl(ExtensionPlugin):
             "version": PLUGIN_VERSION,
             "sources": {
                 "wikidata": cfg["enable_wikidata"],
+                "thesportsdb": cfg["enable_thesportsdb"],
                 "anilist": cfg["enable_anilist"],
                 "wikimedia": cfg["enable_wikimedia"],
                 "tmdb": tmdb_configured,
@@ -293,18 +305,28 @@ class ContextSourcesPluginImpl(ExtensionPlugin):
         sec = secrets or {}
         client = self._client(timeout=float(cfg["request_timeout_seconds"]))
 
+        raw_mtype = str(media_identity.get("media_type") or media_identity.get("type") or "").strip().lower()
+        is_sports = raw_mtype in ("sports", "sports_event") or str(media_identity.get("title_key") or "").startswith("sports:")
+
         requested_sources = opts.get("sources")
         if requested_sources is None:
             requested_sources = []
             if cfg["enable_wikidata"]:
                 requested_sources.append("wikidata")
-            if cfg["enable_anilist"]:
-                requested_sources.append("anilist")
+            if is_sports:
+                if cfg["enable_thesportsdb"]:
+                    requested_sources.append("thesportsdb")
+            else:
+                if cfg["enable_anilist"]:
+                    requested_sources.append("anilist")
+                if cfg["enable_tmdb"] and str(sec.get("tmdb_api_key") or "").strip():
+                    requested_sources.append("tmdb")
             if cfg["enable_wikimedia"] and opts.get("include_wikimedia_prose", False):
                 requested_sources.append("wikimedia")
-            if cfg["enable_tmdb"] and str(sec.get("tmdb_api_key") or "").strip():
-                requested_sources.append("tmdb")
         requested_set = {str(s).strip().lower() for s in requested_sources}
+        if is_sports:
+            requested_set.discard("anilist")
+            requested_set.discard("tmdb")
 
         source_lang = str(
             opts.get("source_lang")
@@ -334,7 +356,11 @@ class ContextSourcesPluginImpl(ExtensionPlugin):
         )
         if need_wikidata:
             try:
-                wd = fetch_wikidata(client, media_identity, source_lang=source_lang, target_lang=target_lang)
+                wd = (
+                    fetch_wikidata_sports(client, media_identity, source_lang=source_lang, target_lang=target_lang)
+                    if is_sports
+                    else fetch_wikidata(client, media_identity, source_lang=source_lang, target_lang=target_lang)
+                )
                 if wd.get("found"):
                     sources_used.append("wikidata")
                     licenses.add("CC0 1.0")
@@ -365,6 +391,23 @@ class ContextSourcesPluginImpl(ExtensionPlugin):
                 all_warnings.append(f"wikidata_rate_limited:{exc.retry_after}")
             except SourceHttpError as exc:
                 all_warnings.append(f"wikidata_error:{exc}")
+
+        # 1b. TheSportsDB (sports leagues, teams, alternate names, and stadiums).
+        if "thesportsdb" in requested_set and cfg["enable_thesportsdb"]:
+            tsdb_key = str(sec.get("thesportsdb_api_key") or "").strip()
+            try:
+                tsdb = fetch_thesportsdb(client, media_identity, api_key=tsdb_key)
+                if tsdb.get("found"):
+                    sources_used.append("thesportsdb")
+                    licenses.add("TheSportsDB API")
+                    if not external_url and tsdb.get("external_url"):
+                        external_url = tsdb["external_url"]
+                    all_entities.extend(tsdb.get("entities") or [])
+                all_warnings.extend(tsdb.get("warnings") or [])
+            except RateLimitedError as exc:
+                all_warnings.append(f"thesportsdb_rate_limited:{exc.retry_after}")
+            except SourceHttpError as exc:
+                all_warnings.append(f"thesportsdb_error:{exc}")
 
         # 2. AniList GraphQL (anime characters + native/romaji/non-spoiler aliases + season bindings).
         if "anilist" in requested_set and cfg["enable_anilist"]:

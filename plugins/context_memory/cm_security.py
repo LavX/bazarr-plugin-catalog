@@ -21,9 +21,15 @@ TRUST_RANK: dict[str, int] = {
 
 VALID_TRUST_TIERS = frozenset(TRUST_RANK.keys())
 ACTIVE_PROMPT_TIERS = frozenset({"pinned", "metadata", "human_sub", "external_structured", "promoted"})
-VALID_ENTITY_TYPES = frozenset({"person", "place", "org", "item", "idiom", "faction", "other"})
+VALID_ENTITY_TYPES = frozenset({
+    "person", "place", "org", "item", "idiom", "faction", "other",
+    "team", "athlete", "venue", "jargon",
+})
 VALID_GENDERS = frozenset({"", "male", "female", "non_binary", "unknown"})
-VALID_FACT_CATEGORIES = frozenset({"lore", "faction", "location", "rule", "arc", "episode", "style"})
+VALID_FACT_CATEGORIES = frozenset({
+    "lore", "faction", "location", "rule", "arc", "episode", "style",
+    "sports_rule", "roster",
+})
 VALID_ORIGINS = frozenset(
     {"user", "metadata", "human_sub", "ai_translated", "external_structured", "external_prose", "external_pack", "prescan"}
 )

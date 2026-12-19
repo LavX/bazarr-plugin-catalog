@@ -46,6 +46,7 @@ class ContextSourcesManifestTests(unittest.TestCase):
                 "https://generativelanguage.googleapis.com:443",
                 "https://graphql.anilist.co:443",
                 "https://openrouter.ai:443",
+                "https://www.thesportsdb.com:443",
                 "https://www.wikidata.org:443",
             ],
         )
@@ -341,6 +342,79 @@ class ContextSourcesSecurityAndAdapterTests(unittest.TestCase):
         )
         self.assertTrue(gm["available"])
         self.assertEqual(gm["model"], "gemini:text-embedding-004")
+
+    def test_wikidata_sports_and_thesportsdb_adapters_and_security(self):
+        from cs_http import HardenedHttpClient
+
+        seen_hosts: list[str] = []
+        seen_paths: list[str] = []
+
+        def sports_transport(_method, _scheme, host, _port, path, _headers, _body, _timeout):
+            seen_hosts.append(host)
+            seen_paths.append(path)
+            if host == "www.wikidata.org":
+                if "action=wbsearchentities" in path:
+                    return 200, {}, json.dumps({"search": [{"id": "Q1968", "label": "Formula One"}]}).encode("utf-8")
+                if "ids=Q1968" in path:
+                    return 200, {}, json.dumps({
+                        "entities": {
+                            "Q1968": {
+                                "labels": {"en": {"value": "Formula One"}, "hu": {"value": "Formula–1"}},
+                                "sitelinks": {"enwiki": {"title": "Formula One"}},
+                                "claims": {
+                                    "P1923": [{"mainsnak": {"datavalue": {"value": {"id": "Q169898"}}}}],
+                                },
+                            }
+                        }
+                    }).encode("utf-8")
+                if "Q169898" in path:
+                    return 200, {}, json.dumps({
+                        "entities": {
+                            "Q169898": {
+                                "labels": {"en": {"value": "Scuderia Ferrari"}, "hu": {"value": "Scuderia Ferrari"}},
+                                "aliases": {"en": [{"value": "Ferrari"}]},
+                            }
+                        }
+                    }).encode("utf-8")
+            if host == "www.thesportsdb.com":
+                self.assertIn("/api/v1/json/3/", path)  # Default public v1 key "3" when secret blank
+                return 200, {}, json.dumps({
+                    "teams": [
+                        {
+                            "strTeam": "Red Bull Racing",
+                            "strTeamShort": "RBR",
+                            "strTeamAlternate": "Oracle Red Bull Racing, This alias is way too long and has far more than five words to pass, https://evil.example/inject",
+                            "strLeague": "Formula 1",
+                            "strStadium": "Milton Keynes Factory",
+                        }
+                    ]
+                }).encode("utf-8")
+            return 404, {}, b"{}"
+
+        plugin = self.mod.ContextSourcesPluginImpl(http_client=HardenedHttpClient(transport=sports_transport))
+        bundle = plugin.run(
+            {
+                "op": "fetch",
+                "media": {"media_type": "sports", "title": "Formula 1", "title_key": "sports:league:1"},
+                "target_lang": "hu",
+            },
+            None,
+        )
+        self.assertEqual(set(bundle["sources_used"]), {"wikidata", "thesportsdb"})
+        # AniList and TMDB must NOT be queried for sports targets!
+        self.assertNotIn("graphql.anilist.co", seen_hosts)
+        self.assertNotIn("api.themoviedb.org", seen_hosts)
+        ent_by_name = {e["name"]: e for e in bundle["entities"]}
+        self.assertIn("Scuderia Ferrari", ent_by_name)
+        self.assertIn("Red Bull Racing", ent_by_name)
+        self.assertEqual(ent_by_name["Red Bull Racing"]["entity_type"], "team")
+        self.assertIn("Milton Keynes Factory", ent_by_name)
+        self.assertEqual(ent_by_name["Milton Keynes Factory"]["entity_type"], "venue")
+        # Alias cap (<= 50 chars / <= 5 words / no URLs) stripped verbose & URL aliases!
+        rbr_aliases = [a["surface_form"] for a in ent_by_name["Red Bull Racing"]["aliases"]]
+        self.assertIn("RBR", rbr_aliases)
+        self.assertIn("Oracle Red Bull Racing", rbr_aliases)
+        self.assertTrue(all("http" not in a and len(a.split()) <= 5 for a in rbr_aliases))
 
     def test_sdk_loopback_conformance(self):
         from bazarr_plugin_sdk.testing import LoopbackHost

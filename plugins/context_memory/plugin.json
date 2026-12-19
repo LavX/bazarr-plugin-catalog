@@ -1,23 +1,23 @@
 {
-  "bundle_sha256": "cca50e7538a1b00e80207e6585a6e9ba32928a3f1dd489f253e15991bdaf5feb",
+  "bundle_sha256": "576c837b7c8f327b42de40f9f5e4fa6a3b89bec1ef3720ff7dcdda37b32068e7",
   "dependencies": {
     "requirements": []
   },
-  "description": "Optional on-demand per-title translation memory with structured character glossaries, T/V address registers, dual FTS5 search, pure-Python hybrid vector retrieval, and AI-only context-aware translation. Runs offline with zero network permissions.",
+  "description": "Optional on-demand per-title translation memory for movies, series, sports leagues, and sports events with structured character and roster glossaries, T/V address registers, dual FTS5 search, pure-Python hybrid vector retrieval, and AI-only context-aware translation. Runs offline with zero network permissions.",
   "endpoints": [],
   "entry_class": "ContextMemoryStorePlugin",
   "entry_module": "context_memory",
   "files": {
     "cm_matching.py": "7d94ef41f51e449844151009d9fb55ccc1ff4608d7f8fe5afa447070f47a8806",
-    "cm_retrieval.py": "2df98ef2365a666abf1e77572d5a378cb11bb9b7275a67d88acef09e9df68bc6",
-    "cm_security.py": "2a2a06e3e63fc6924796b588c5d13b5db19aacae9de590d0c686299da448b57d",
-    "cm_storage.py": "5a8c7fc35cf1762ed1417089eef8cc87029538434b1c02022a3a019ce18ebc4e",
-    "cm_subtitles.py": "d62e946c399aa9236077d7b3300e18ac24a99979e6b071e41f7c0e5dbe1cca10",
+    "cm_retrieval.py": "fe5945c231e7b7d5d3731c1b0840a73499e5ee8525a42e7b3b8f025336151b74",
+    "cm_security.py": "81479cb3e67b2e704b0b0c25664259844f34f8062d5b84c4b3697a37618c3714",
+    "cm_storage.py": "d787fb301254d54fb2e81703cb739888e9bdc406c33f4cce694224817816db7d",
+    "cm_subtitles.py": "46a4e12e2b40b4d047acc590c1df19430da3e051deaa4080e80962816108a685",
     "cm_tmdb.py": "bbcc7ed70a44242ccb38d7acedcb6d442d8f4e5fb3f68c98759c03ff74cc78ba",
-    "context_memory.py": "8dae4aa6c070b9b2b05822f1791c32c74b554b21bf19c7f8b9e5dc597ec50a67",
-    "ui/app.js": "be317de02602df9ce2674992c0afb5e64612a7a20956bf2c6cc440c90381b195",
-    "ui/index.html": "f272315411956aa41ecfc0554aa0964079d630014f0c762eeb48882ce09978e9",
-    "ui/styles.css": "4c26e35021f4042f5719f9c20f08f88a4af143ab2e77e7889e976d6142736ba5"
+    "context_memory.py": "7972c82272709dc6be92422e5e27f4e2f0c2a2daefed883afcab2300370ef331",
+    "ui/app.js": "2f9352f37e90284b73c214aabd955c7c224e07b38f4022b1cc3bfa5cb51c082f",
+    "ui/index.html": "924fa7cee10314400ffbe17fa8a38870b05d81e403b01ba771a4fb7f139efdbb",
+    "ui/styles.css": "b35e69034203d588feea045551a89a879bfb8d0a840a3c54d7dce723ffe9d35f"
   },
   "id": "context_memory",
   "kind": "extension",
@@ -138,7 +138,7 @@
         "section": "retrieval"
       }
     ],
-    "description": "Per-movie and per-series glossaries, character registers, distilled lore, and context-aware AI subtitle translation",
+    "description": "Per-movie, per-series, and per-sports-league glossaries, rosters, registers, distilled lore, and context-aware AI subtitle translation",
     "sections": [
       {
         "description": "Control context pack sizing, default AI Subtitle Translator backend selection, and on-demand translation behavior.",
@@ -265,7 +265,9 @@
         "movie",
         "series",
         "episode",
-        "source"
+        "source",
+        "sports",
+        "sports_event"
       ]
     }
   },

@@ -1447,20 +1447,69 @@ def validate_settings_page(where, manifest):
                 raise CatalogError(f"{where} settings_page field {key} must be a secret exactly when settings stores it as one")
 
 
-PLUGIN_UI_KEYS = frozenset({"entry", "media_panel", "settings_panel"})
+PLUGIN_UI_KEYS = frozenset({"entry", "media_panel", "settings_panel", "pages", "widgets"})
 PLUGIN_UI_MEDIA_PANEL_KEYS = frozenset({"label", "icon", "media_types"})
 PLUGIN_UI_SETTINGS_PANEL_KEYS = frozenset({"entry", "label", "full_bleed"})
-PLUGIN_UI_MEDIA_TYPES = frozenset({"movie", "series", "source", "sports"})
+PLUGIN_UI_PAGE_KEYS = frozenset({"id", "label", "entry", "icon", "full_bleed"})
+PLUGIN_UI_WIDGET_KEYS = frozenset({"id", "label", "entry", "size", "height"})
+PLUGIN_UI_MEDIA_TYPES = frozenset({"movie", "series", "episode", "source", "sports", "sports_event"})
+PLUGIN_UI_SLOT_LABEL_MAX = 48
+PLUGIN_UI_MAX_PAGES = 2
+PLUGIN_UI_MAX_WIDGETS = 2
+PLUGIN_UI_ICON_ALLOWLIST = frozenset({
+    "puzzle", "plug", "wrench", "sliders", "bolt", "clock", "list", "table",
+    "chart", "activity", "file", "folder", "search", "globe", "film", "tv",
+})
+PLUGIN_UI_WIDGET_SIZES = frozenset({"half", "full"})
+PLUGIN_UI_WIDGET_HEIGHT_MIN = 160
+PLUGIN_UI_WIDGET_HEIGHT_MAX = 480
 _PLUGIN_UI_ICON_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+_PLUGIN_UI_SLOT_ID_RE = re.compile(r"\A[a-z][a-z0-9_-]{0,31}\Z")
 
 
 def _validate_ui_html_entry(where, value, field):
     if not isinstance(value, str) or not value.strip():
         raise CatalogError(f"{where} {field} must be a non-empty relative path under ui/")
+    if "\x00" in value or value != value.strip():
+        raise CatalogError(f"{where} {field} must be a clean relative path under ui/")
     safe_entry = safe_rel_path(value, allow_python=False)
-    if not safe_entry.startswith("ui/") or not safe_entry.endswith(".html"):
+    if not safe_entry.startswith("ui/") or PurePosixPath(safe_entry).suffix != ".html":
         raise CatalogError(f"{where} {field} must be a relative path under ui/ ending in .html")
     return safe_entry
+
+
+def _validate_ui_slot_items(where, raw_items, kind, *, allowed_keys, max_items, default_entry):
+    field = f"ui.{kind}"
+    if not isinstance(raw_items, list):
+        raise CatalogError(f"{where} {field} must be a list")
+    if not raw_items or len(raw_items) > max_items:
+        raise CatalogError(f"{where} {field} must list between 1 and {max_items} items")
+    seen_ids = set()
+    validated = []
+    for index, item in enumerate(raw_items):
+        prefix = f"{field}[{index}]"
+        if not isinstance(item, dict):
+            raise CatalogError(f"{where} {prefix} must be an object")
+        unknown = sorted(str(k) for k in item if k not in allowed_keys)
+        if unknown:
+            raise CatalogError(f"{where} {prefix} names an unknown key: {', '.join(unknown)}")
+        slot_id = item.get("id")
+        if not isinstance(slot_id, str):
+            raise CatalogError(f"{where} {prefix}.id must be a string")
+        if slot_id in _RESERVED_OPTION_SLOTS:
+            raise CatalogError(f"{where} {prefix}.id cannot use reserved name {slot_id!r}")
+        if not _PLUGIN_UI_SLOT_ID_RE.match(slot_id):
+            raise CatalogError(f"{where} {prefix}.id must match ^[a-z][a-z0-9_-]{{0,31}}$")
+        if slot_id in seen_ids:
+            raise CatalogError(f"{where} {field} declares duplicate id {slot_id!r}")
+        seen_ids.add(slot_id)
+        _page_text(where, item.get("label"), f"{prefix}.label", limit=PLUGIN_UI_SLOT_LABEL_MAX)
+        if "entry" in item:
+            _validate_ui_html_entry(where, item["entry"], f"{prefix}.entry")
+        elif default_entry is None:
+            raise CatalogError(f"{where} {prefix}.entry is required when ui.entry is omitted")
+        validated.append((prefix, item))
+    return validated
 
 
 def validate_plugin_ui(where, manifest):
@@ -1473,11 +1522,13 @@ def validate_plugin_ui(where, manifest):
     unknown = sorted(str(k) for k in ui if k not in PLUGIN_UI_KEYS)
     if unknown:
         raise CatalogError(f"{where} ui names an unknown key: {', '.join(unknown)}")
-    _validate_ui_html_entry(where, ui.get("entry"), "ui.entry")
+    default_entry = _validate_ui_html_entry(where, ui["entry"], "ui.entry") if "entry" in ui else None
     panel = ui.get("media_panel")
     if panel is not None:
         if not isinstance(panel, dict):
             raise CatalogError(f"{where} ui.media_panel must be an object")
+        if default_entry is None:
+            raise CatalogError(f"{where} ui.entry is required when ui.media_panel is declared")
         unknown_p = sorted(str(k) for k in panel if k not in PLUGIN_UI_MEDIA_PANEL_KEYS)
         if unknown_p:
             raise CatalogError(f"{where} ui.media_panel names an unknown key: {', '.join(unknown_p)}")
@@ -1501,10 +1552,55 @@ def validate_plugin_ui(where, manifest):
             raise CatalogError(f"{where} ui.settings_panel names an unknown key: {', '.join(unknown_sp)}")
         if "entry" in settings_panel:
             _validate_ui_html_entry(where, settings_panel.get("entry"), "ui.settings_panel.entry")
+        elif default_entry is None:
+            raise CatalogError(f"{where} ui.settings_panel.entry is required when ui.entry is omitted")
         if "label" in settings_panel:
             _page_text(where, settings_panel.get("label"), "ui.settings_panel.label", limit=SETTINGS_PAGE_TITLE_MAX)
         if "full_bleed" in settings_panel and not isinstance(settings_panel["full_bleed"], bool):
             raise CatalogError(f"{where} ui.settings_panel.full_bleed must be true or false")
+    pages = ui.get("pages")
+    if pages is not None:
+        for prefix, item in _validate_ui_slot_items(
+            where,
+            pages,
+            "pages",
+            allowed_keys=PLUGIN_UI_PAGE_KEYS,
+            max_items=PLUGIN_UI_MAX_PAGES,
+            default_entry=default_entry,
+        ):
+            if "icon" in item:
+                icon = item["icon"]
+                if not isinstance(icon, str) or icon not in PLUGIN_UI_ICON_ALLOWLIST:
+                    raise CatalogError(f"{where} {prefix}.icon must be an allowed icon identifier")
+            if "full_bleed" in item and not isinstance(item["full_bleed"], bool):
+                raise CatalogError(f"{where} {prefix}.full_bleed must be true or false")
+    widgets = ui.get("widgets")
+    if widgets is not None:
+        for prefix, item in _validate_ui_slot_items(
+            where,
+            widgets,
+            "widgets",
+            allowed_keys=PLUGIN_UI_WIDGET_KEYS,
+            max_items=PLUGIN_UI_MAX_WIDGETS,
+            default_entry=default_entry,
+        ):
+            if "size" in item:
+                size = item["size"]
+                if not isinstance(size, str) or size not in PLUGIN_UI_WIDGET_SIZES:
+                    raise CatalogError(f"{where} {prefix}.size must be 'half' or 'full'")
+            if "height" in item:
+                height = item["height"]
+                if (
+                    isinstance(height, bool)
+                    or not isinstance(height, int)
+                    or not (PLUGIN_UI_WIDGET_HEIGHT_MIN <= height <= PLUGIN_UI_WIDGET_HEIGHT_MAX)
+                ):
+                    raise CatalogError(
+                        f"{where} {prefix}.height must be an integer between "
+                        f"{PLUGIN_UI_WIDGET_HEIGHT_MIN} and {PLUGIN_UI_WIDGET_HEIGHT_MAX}"
+                    )
+    if default_entry is None and panel is None and settings_panel is None and pages is None and widgets is None:
+        raise CatalogError(f"{where} ui must declare entry or at least one UI slot")
 
 
 def validate_plugin_envelope(where, manifest):
@@ -1748,6 +1844,16 @@ def validate_plugin(root, plugin_dir, seen_ids):
             sp_entry = safe_rel_path(sp_block["entry"], allow_python=False)
             if sp_entry not in declared_files:
                 raise CatalogError(f"{manifest_path} ui.settings_panel.entry must resolve to a declared file: {sp_entry}")
+        for slot_kind in ("pages", "widgets"):
+            slot_items = ui_block.get(slot_kind)
+            if isinstance(slot_items, list):
+                for index, slot_item in enumerate(slot_items):
+                    if isinstance(slot_item, dict) and isinstance(slot_item.get("entry"), str):
+                        slot_entry = safe_rel_path(slot_item["entry"], allow_python=False)
+                        if slot_entry not in declared_files:
+                            raise CatalogError(
+                                f"{manifest_path} ui.{slot_kind}[{index}].entry must resolve to a declared file: {slot_entry}"
+                            )
     if manifest.get("bundle_sha256") != bundle_sha256(manifest, plugin_dir):
         raise CatalogError(f"{manifest_path} bundle_sha256 is stale")
 

@@ -197,17 +197,21 @@ class SchemaV03ManifestTests(unittest.TestCase):
             cli.validate_plugin_envelope(WHERE, dict(manifest, requires_provides=["host.plugins.v1"]))
 
     def test_ui_media_panel_types_match_mounted_canonical_set(self):
-        self.assertEqual(cli.PLUGIN_UI_MEDIA_TYPES, frozenset({"movie", "series", "source", "sports"}))
+        self.assertEqual(
+            cli.PLUGIN_UI_MEDIA_TYPES,
+            frozenset({"movie", "series", "episode", "source", "sports", "sports_event"}),
+        )
         manifest = _base_manifest()
         manifest["ui"] = {
             "entry": "ui/index.html",
             "media_panel": {
                 "label": "Panel",
-                "media_types": ["movie", "series", "source", "sports"],
+                "icon": "custom_legacy-icon1",
+                "media_types": ["movie", "series", "episode", "source", "sports", "sports_event"],
             },
         }
         cli.validate_plugin_envelope(WHERE, manifest)
-        for unmounted in ("episode", "source_group"):
+        for unmounted in ("season", "source_group"):
             with self.subTest(media_type=unmounted):
                 bad = _base_manifest()
                 bad["ui"] = {
@@ -216,6 +220,265 @@ class SchemaV03ManifestTests(unittest.TestCase):
                 }
                 with self.assertRaisesRegex(cli.CatalogError, "unsupported types"):
                     cli.validate_plugin_envelope(WHERE, bad)
+
+        missing_entry = _base_manifest()
+        missing_entry["ui"] = {
+            "media_panel": {"label": "Panel", "media_types": ["episode"]},
+        }
+        with self.assertRaisesRegex(cli.CatalogError, r"ui\.entry is required when ui\.media_panel is declared"):
+            cli.validate_plugin_envelope(WHERE, missing_entry)
+
+    def test_ui_entry_optionality_and_settings_panel(self):
+        for ui_block in (
+            {"entry": "ui/index.html"},
+            {"settings_panel": {"entry": "ui/settings.html", "label": "Settings", "full_bleed": True}},
+            {"entry": "ui/index.html", "settings_panel": {"label": "Settings"}},
+        ):
+            with self.subTest(valid_ui=ui_block):
+                manifest = _base_manifest()
+                manifest["ui"] = ui_block
+                cli.validate_plugin_envelope(WHERE, manifest)
+
+        with self.assertRaisesRegex(cli.CatalogError, "must declare entry or at least one UI slot"):
+            cli.validate_plugin_envelope(WHERE, dict(_base_manifest(), ui={}))
+
+        with self.assertRaisesRegex(cli.CatalogError, r"ui\.settings_panel\.entry is required when ui\.entry is omitted"):
+            cli.validate_plugin_envelope(WHERE, dict(_base_manifest(), ui={"settings_panel": {"label": "Settings"}}))
+
+        with self.assertRaisesRegex(cli.CatalogError, r"ui\.entry must be a non-empty relative path"):
+            cli.validate_plugin_envelope(
+                WHERE,
+                dict(_base_manifest(), ui={"entry": None, "pages": [{"id": "main", "label": "Main", "entry": "ui/p.html"}]}),
+            )
+
+        with self.assertRaisesRegex(cli.CatalogError, r"ui names an unknown key: sidebar"):
+            cli.validate_plugin_envelope(WHERE, dict(_base_manifest(), ui={"entry": "ui/index.html", "sidebar": []}))
+
+    def test_ui_pages_and_widgets_validation(self):
+        expected_icons = frozenset({
+            "puzzle", "plug", "wrench", "sliders", "bolt", "clock", "list", "table",
+            "chart", "activity", "file", "folder", "search", "globe", "film", "tv",
+        })
+        self.assertEqual(cli.PLUGIN_UI_ICON_ALLOWLIST, expected_icons)
+        self.assertEqual(cli.PLUGIN_UI_KEYS, frozenset({"entry", "media_panel", "settings_panel", "pages", "widgets"}))
+        self.assertEqual(cli.PLUGIN_UI_PAGE_KEYS, frozenset({"id", "label", "entry", "icon", "full_bleed"}))
+        self.assertEqual(cli.PLUGIN_UI_WIDGET_KEYS, frozenset({"id", "label", "entry", "size", "height"}))
+        self.assertEqual(cli.PLUGIN_UI_WIDGET_SIZES, frozenset({"half", "full"}))
+        self.assertEqual((cli.PLUGIN_UI_MAX_PAGES, cli.PLUGIN_UI_MAX_WIDGETS), (2, 2))
+        self.assertEqual((cli.PLUGIN_UI_WIDGET_HEIGHT_MIN, cli.PLUGIN_UI_WIDGET_HEIGHT_MAX), (160, 480))
+        self.assertEqual(cli.PLUGIN_UI_SLOT_LABEL_MAX, 48)
+
+        # Valid with top-level ui.entry (items inherit entry) and shared id between pages and widgets.
+        with_entry = _base_manifest()
+        with_entry["ui"] = {
+            "entry": "ui/index.html",
+            "pages": [
+                {"id": "overview", "label": "O", "icon": "puzzle", "full_bleed": False},
+                {"id": "logs_2-a", "label": "L" * 48, "icon": "tv", "full_bleed": True},
+            ],
+            "widgets": [
+                {"id": "overview", "label": "Summary", "size": "half", "height": 160},
+                {"id": "queue", "label": "Queue", "size": "full", "height": 480},
+            ],
+        }
+        cli.validate_plugin_envelope(WHERE, with_entry)
+
+        # Valid without top-level ui.entry when every page and widget supplies entry.
+        without_entry = _base_manifest()
+        without_entry["ui"] = {
+            "pages": [{"id": "main", "label": "Main", "entry": "ui/main.html"}],
+            "widgets": [{"id": "stats", "label": "Stats", "entry": "ui/stats.html"}],
+        }
+        cli.validate_plugin_envelope(WHERE, without_entry)
+
+        # Every allowlisted icon is accepted on pages.
+        for icon in sorted(expected_icons):
+            with self.subTest(icon=icon):
+                m = _base_manifest()
+                m["ui"] = {"pages": [{"id": "p", "label": "P", "entry": "ui/p.html", "icon": icon}]}
+                cli.validate_plugin_envelope(WHERE, m)
+
+        # Missing item entry without top-level ui.entry fails for both pages and widgets.
+        for slot_kind in ("pages", "widgets"):
+            with self.subTest(missing_entry_kind=slot_kind):
+                m = _base_manifest()
+                m["ui"] = {slot_kind: [{"id": "main", "label": "Main"}]}
+                with self.assertRaisesRegex(
+                    cli.CatalogError,
+                    rf"ui\.{slot_kind}\[0\]\.entry is required when ui\.entry is omitted",
+                ):
+                    cli.validate_plugin_envelope(WHERE, m)
+
+        # Caps, empty lists, non-list, non-dict, duplicates, reserved ids, bad ids, labels, entries, unknown keys.
+        for slot_kind in ("pages", "widgets"):
+            for bad_list, pattern in (
+                ({}, rf"ui\.{slot_kind} must be a list"),
+                ("main", rf"ui\.{slot_kind} must be a list"),
+                ([], rf"ui\.{slot_kind} must list between 1 and 2 items"),
+                (
+                    [{"id": f"s{i}", "label": f"S{i}", "entry": f"ui/s{i}.html"} for i in range(3)],
+                    rf"ui\.{slot_kind} must list between 1 and 2 items",
+                ),
+                (["not-an-object"], rf"ui\.{slot_kind}\[0\] must be an object"),
+                (
+                    [
+                        {"id": "dup", "label": "One", "entry": "ui/1.html"},
+                        {"id": "dup", "label": "Two", "entry": "ui/2.html"},
+                    ],
+                    rf"ui\.{slot_kind} declares duplicate id 'dup'",
+                ),
+            ):
+                with self.subTest(slot_kind=slot_kind, pattern=pattern):
+                    with self.assertRaisesRegex(cli.CatalogError, pattern):
+                        cli.validate_plugin_envelope(WHERE, dict(_base_manifest(), ui={slot_kind: bad_list}))
+
+            for reserved in ("constructor", "__proto__", "prototype"):
+                with self.subTest(slot_kind=slot_kind, reserved=reserved):
+                    item = {"id": reserved, "label": "Bad", "entry": "ui/a.html"}
+                    with self.assertRaisesRegex(cli.CatalogError, "reserved name"):
+                        cli.validate_plugin_envelope(WHERE, dict(_base_manifest(), ui={slot_kind: [item]}))
+
+            for bad_id in ("", "1abc", "Bad", "has space", "a.b", "a" * 33, "ok\n", 42, None):
+                with self.subTest(slot_kind=slot_kind, bad_id=bad_id):
+                    item = {"id": bad_id, "label": "Bad", "entry": "ui/a.html"}
+                    with self.assertRaises(cli.CatalogError):
+                        cli.validate_plugin_envelope(WHERE, dict(_base_manifest(), ui={slot_kind: [item]}))
+
+            for bad_label in ("", "   ", "a" * 49, "bad\x00label", 123, None):
+                with self.subTest(slot_kind=slot_kind, bad_label=bad_label):
+                    item = {"id": "ok", "label": bad_label, "entry": "ui/a.html"}
+                    with self.assertRaises(cli.CatalogError):
+                        cli.validate_plugin_envelope(WHERE, dict(_base_manifest(), ui={slot_kind: [item]}))
+
+            for bad_entry in (
+                "",
+                "   ",
+                "index.html",
+                "ui/app.js",
+                "ui/.html",
+                "ui/../a.html",
+                "/ui/a.html",
+                "ui\\a.html",
+                " ui/a.html ",
+                "ui/a.html\x00",
+                None,
+            ):
+                with self.subTest(slot_kind=slot_kind, bad_entry=bad_entry):
+                    item = {"id": "ok", "label": "Ok", "entry": bad_entry}
+                    with self.assertRaises(cli.CatalogError):
+                        cli.validate_plugin_envelope(WHERE, dict(_base_manifest(), ui={slot_kind: [item]}))
+
+            with self.subTest(slot_kind=slot_kind, unknown_key=True):
+                item = {"id": "ok", "label": "Ok", "entry": "ui/a.html", "extra": True}
+                with self.assertRaisesRegex(cli.CatalogError, "unknown key: extra"):
+                    cli.validate_plugin_envelope(WHERE, dict(_base_manifest(), ui={slot_kind: [item]}))
+
+        # Page-specific icon and full_bleed errors.
+        for bad_icon in ("custom_icon", "PUZZLE", "", 123, None):
+            with self.subTest(bad_icon=bad_icon):
+                item = {"id": "ok", "label": "Ok", "entry": "ui/a.html", "icon": bad_icon}
+                with self.assertRaisesRegex(cli.CatalogError, "allowed icon identifier"):
+                    cli.validate_plugin_envelope(WHERE, dict(_base_manifest(), ui={"pages": [item]}))
+
+        for bad_bleed in ("true", 1, 0, None):
+            with self.subTest(bad_bleed=bad_bleed):
+                item = {"id": "ok", "label": "Ok", "entry": "ui/a.html", "full_bleed": bad_bleed}
+                with self.assertRaisesRegex(cli.CatalogError, "full_bleed must be true or false"):
+                    cli.validate_plugin_envelope(WHERE, dict(_base_manifest(), ui={"pages": [item]}))
+
+        with self.assertRaisesRegex(cli.CatalogError, "unknown key: size"):
+            cli.validate_plugin_envelope(
+                WHERE,
+                dict(_base_manifest(), ui={"pages": [{"id": "ok", "label": "Ok", "entry": "ui/a.html", "size": "half"}]}),
+            )
+
+        # Widget-specific size and height errors.
+        for bad_size in ("sm", "md", "lg", "FULL", "", 123, None):
+            with self.subTest(bad_size=bad_size):
+                item = {"id": "ok", "label": "Ok", "entry": "ui/a.html", "size": bad_size}
+                with self.assertRaisesRegex(cli.CatalogError, "size must be 'half' or 'full'"):
+                    cli.validate_plugin_envelope(WHERE, dict(_base_manifest(), ui={"widgets": [item]}))
+
+        for bad_height in (159, 481, 0, -10, 240.0, "240", True, False, None):
+            with self.subTest(bad_height=bad_height):
+                item = {"id": "ok", "label": "Ok", "entry": "ui/a.html", "height": bad_height}
+                with self.assertRaisesRegex(cli.CatalogError, "height must be an integer between 160 and 480"):
+                    cli.validate_plugin_envelope(WHERE, dict(_base_manifest(), ui={"widgets": [item]}))
+
+        with self.assertRaisesRegex(cli.CatalogError, "unknown key: icon"):
+            cli.validate_plugin_envelope(
+                WHERE,
+                dict(_base_manifest(), ui={"widgets": [{"id": "ok", "label": "Ok", "entry": "ui/a.html", "icon": "puzzle"}]}),
+            )
+
+    def test_ui_slot_entries_must_be_in_declared_files(self):
+        def _build_with_ui(ui_block: dict, extra_files: dict[str, bytes]) -> list[dict]:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                plugin_id = "ui_slot_ext"
+                plugin_dir = root / "plugins" / plugin_id
+                plugin_dir.mkdir(parents=True)
+                all_files = {"ext.py": b"class Ext:\n    pass\n", **extra_files}
+                files_map = {}
+                for rel, data in all_files.items():
+                    target = plugin_dir / rel
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(data)
+                    files_map[rel] = hashlib.sha256(data).hexdigest()
+                manifest = _base_manifest(kind="extension", plugin_id=plugin_id)
+                manifest["entry_module"] = "ext"
+                manifest["entry_class"] = "Ext"
+                manifest["ui"] = ui_block
+                manifest["files"] = files_map
+                manifest["bundle_sha256"] = cli.bundle_sha256(manifest, plugin_dir)
+                manifest["source"] = {
+                    "type": "github",
+                    "repo": "LavX/bazarr-plugin-catalog",
+                    "ref": "main",
+                    "commit": "0" * 40,
+                    "path": f"plugins/{plugin_id}",
+                }
+                manifest["dependencies"] = {"requirements": []}
+                (plugin_dir / "plugin.json").write_text(cli.dump_json(manifest), encoding="utf-8")
+                return cli.build_plugins(root)
+
+        html = b"<!doctype html><html></html>\n"
+        built = _build_with_ui(
+            {
+                "pages": [{"id": "main", "label": "Main", "entry": "ui//page.html"}],
+                "widgets": [{"id": "card", "label": "Card", "entry": "ui/sub/widget.html"}],
+            },
+            {"ui/page.html": html, "ui/sub/widget.html": html},
+        )
+        self.assertEqual([item["id"] for item in built], ["ui_slot_ext"])
+
+        inherited = _build_with_ui(
+            {
+                "entry": "ui/index.html",
+                "pages": [{"id": "main", "label": "Main"}],
+                "widgets": [{"id": "card", "label": "Card"}],
+            },
+            {"ui/index.html": html},
+        )
+        self.assertEqual([item["id"] for item in inherited], ["ui_slot_ext"])
+
+        with self.assertRaisesRegex(cli.CatalogError, r"ui\.pages\[0\]\.entry must resolve to a declared file: ui/missing\.html"):
+            _build_with_ui(
+                {"pages": [{"id": "main", "label": "Main", "entry": "ui/missing.html"}]},
+                {},
+            )
+
+        with self.assertRaisesRegex(cli.CatalogError, r"ui\.widgets\[0\]\.entry must resolve to a declared file: ui/missing\.html"):
+            _build_with_ui(
+                {"widgets": [{"id": "card", "label": "Card", "entry": "ui/missing.html"}]},
+                {},
+            )
+
+        with self.assertRaisesRegex(cli.CatalogError, r"ui\.entry must resolve to a declared file: ui/missing\.html"):
+            _build_with_ui(
+                {"entry": "ui/missing.html", "pages": [{"id": "main", "label": "Main"}]},
+                {},
+            )
 
     def test_schema_2_subtitle_provider_accepted_in_plugins(self):
         with tempfile.TemporaryDirectory() as tmp:

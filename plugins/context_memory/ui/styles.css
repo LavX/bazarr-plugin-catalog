@@ -580,8 +580,20 @@ textarea:disabled {
   color: var(--danger);
 }
 
-.translate-sample-block {
-  margin-top: 8px;
+.translate-sample-details {
+  margin-top: 6px;
+}
+
+.sample-summary {
+  font-size: 11.5px;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+  margin-bottom: 4px;
+}
+
+.sample-summary:hover {
+  color: var(--text);
 }
 
 .translate-footer-row {

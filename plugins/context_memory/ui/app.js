@@ -91,7 +91,10 @@
     var accentVal = computed.getPropertyValue("--accent") || "";
     var rgb = parseCssColorRgb(accentVal);
     if (!rgb) return;
-    var ink = relativeLuminance(rgb) > 0.36 ? "#11131a" : "#ffffff";
+    var lum = relativeLuminance(rgb);
+    var darkRatio = (lum + 0.05) / 0.055;
+    var whiteRatio = 1.05 / (lum + 0.05);
+    var ink = darkRatio >= whiteRatio ? "#11131a" : "#ffffff";
     document.documentElement.style.setProperty("--accent-text", ink);
     document.documentElement.style.setProperty("--accent-fg", ink);
   }
@@ -1034,8 +1037,10 @@
         ];
         el("tr-preview-stats").textContent = summaryBits.join(", ");
         el("tr-preview-prompt").textContent = (res && res.system_prompt_preview) || "";
-        el("tr-preview-box").classList.remove("hidden");
-        showFeedback("Context pack preview updated.", "success");
+        var previewBox = el("tr-preview-box");
+        previewBox.classList.remove("hidden");
+        hideFeedback();
+        previewBox.scrollIntoView({ behavior: "instant", block: "nearest" });
       } catch (err) {
         showFeedback("Preview failed: " + (err.message || String(err)), "error");
       }

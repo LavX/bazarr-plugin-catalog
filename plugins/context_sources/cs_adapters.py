@@ -1,0 +1,723 @@
+"""Official API adapters for Wikidata (single-host CirrusSearch+wbgetentities), AniList GraphQL, and Wikimedia REST."""
+
+from __future__ import annotations
+
+import html
+import re
+import urllib.parse
+from typing import Any
+
+from cs_http import HardenedHttpClient, RateLimitedError, SourceHttpError
+
+BUNDLE_SCHEMA = "bazarr.context_facts.v1"
+
+# Wikidata property IDs for exact deterministic ID lookup (zero title ambiguity, zero SPARQL).
+WD_PROP_IMDB = "P345"
+WD_PROP_TMDB_MOVIE = "P4947"
+WD_PROP_TMDB_TV = "P4983"
+WD_PROP_TVDB_TV = "P4835"
+WD_PROP_CHARACTERS = "P674"
+WD_PROP_NARRATIVE_LOCATION = "P840"
+WD_PROP_UNIVERSE = "P1080"
+WD_PROP_SEX_GENDER = "P21"
+WD_PROP_ANILIST = "P8729"
+
+_WD_GENDER_MAP = {
+    "Q6581097": "male",
+    "Q6581072": "female",
+    "Q48270": "non_binary",
+    "Q1097630": "non_binary",
+}
+
+# Non-diegetic Wikipedia sections dropped during ephemeral Stage-1 filtering.
+_NON_DIEGETIC_HEADINGS = frozenset({
+    "production", "development", "casting", "filming", "music", "soundtrack", "release",
+    "marketing", "home media", "reception", "critical reception", "critical response",
+    "box office", "ratings", "awards", "accolades", "awards and nominations", "trivia",
+    "references", "external links", "see also", "notes", "bibliography", "further reading",
+    "behind the scenes", "broadcast", "distribution", "merchandise", "sequel", "spin-off",
+})
+
+_DIEGETIC_HEADINGS = frozenset({
+    "lead", "premise", "plot", "synopsis", "story", "storyline", "characters",
+    "cast and characters", "main characters", "recurring characters", "setting",
+    "world", "fictional universe", "terminology", "glossary", "factions", "locations",
+    "lore", "mythology", "episodes", "summary",
+})
+
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_WIKI_LINK_RE = re.compile(r"\[\[(?:[^|\]]*\|)?([^\]]+)\]\]")
+_WIKI_TEMPLATE_RE = re.compile(r"\{\{[^{}]*\}\}")
+_WIKI_REF_RE = re.compile(r"<ref[^>]*>.*?</ref>|<ref[^/]*/\s*>", re.IGNORECASE | re.DOTALL)
+_WIKI_HEADING_RE = re.compile(r"^(={2,4})\s*([^=]+?)\s*\1\s*$", re.MULTILINE)
+_WS_RE = re.compile(r"\s+")
+
+
+def _base_lang(code: str | None) -> str:
+    if not code:
+        return "en"
+    low = code.strip().replace("_", "-").lower()
+    if low in ("zh-tw", "zh-hant", "zt"):
+        return "zh-tw"
+    if low in ("zh-cn", "zh-hans", "zh"):
+        return "zh"
+    if low in ("pt-br", "pb"):
+        return "pt"
+    if low in ("es-419", "ea"):
+        return "es"
+    return low.split("-")[0] or "en"
+
+
+def _strip_wiki_markup(text: str) -> str:
+    cleaned = _WIKI_REF_RE.sub(" ", text or "")
+    for _ in range(3):
+        cleaned = _WIKI_TEMPLATE_RE.sub(" ", cleaned)
+    cleaned = _WIKI_LINK_RE.sub(r"\1", cleaned)
+    cleaned = _HTML_TAG_RE.sub(" ", cleaned)
+    cleaned = html.unescape(cleaned)
+    cleaned = cleaned.replace("'''", "").replace("''", "")
+    return _WS_RE.sub(" ", cleaned).strip()
+
+
+# ------------------------------------------------------------------ 1. Wikidata (single host www.wikidata.org:443)
+
+
+def _extract_claim_values(entity: dict[str, Any], prop: str) -> list[str]:
+    claims = (entity.get("claims") or {}).get(prop) or []
+    out: list[str] = []
+    for stmt in claims:
+        dv = ((stmt.get("mainsnak") or {}).get("datavalue") or {})
+        val = dv.get("value")
+        if isinstance(val, str) and val:
+            out.append(val)
+        elif isinstance(val, dict) and isinstance(val.get("id"), str):
+            out.append(val["id"])
+    return out
+
+
+def fetch_wikidata(
+    client: HardenedHttpClient,
+    media: dict[str, Any],
+    *,
+    source_lang: str = "en",
+    target_lang: str = "",
+    max_linked_entities: int = 30,
+) -> dict[str, Any]:
+    """Resolve Wikidata QID via CirrusSearch haswbstatement and fetch labels/aliases/sitelinks on www.wikidata.org:443."""
+    media_type = str(media.get("media_type") or media.get("type") or "movie").lower()
+    imdb_id = str(media.get("imdb_id") or media.get("imdbId") or "").strip()
+    tmdb_id = str(media.get("tmdb_id") or media.get("tmdbId") or "").strip()
+    tvdb_id = str(media.get("tvdb_id") or media.get("tvdbId") or "").strip()
+
+    probes: list[tuple[str, str]] = []
+    if imdb_id:
+        probes.append((WD_PROP_IMDB, imdb_id))
+    if tmdb_id and tmdb_id != "0":
+        probes.append((WD_PROP_TMDB_TV if media_type in ("series", "episode", "tv") else WD_PROP_TMDB_MOVIE, tmdb_id))
+    if tvdb_id and tvdb_id != "0" and media_type in ("series", "episode", "tv"):
+        probes.append((WD_PROP_TVDB_TV, tvdb_id))
+
+    qid = ""
+    for prop, val in probes:
+        query = urllib.parse.urlencode({
+            "action": "query",
+            "list": "search",
+            "srsearch": f"haswbstatement:{prop}={val}",
+            "srlimit": "1",
+            "format": "json",
+        })
+        resp = client.get_json(f"https://www.wikidata.org/w/api.php?{query}")
+        if resp.status != 200:
+            continue
+        hits = ((resp.json().get("query") or {}).get("search") or [])
+        if hits and isinstance(hits[0].get("title"), str) and hits[0]["title"].startswith("Q"):
+            qid = hits[0]["title"]
+            break
+
+    if not qid:
+        return {
+            "source": "wikidata",
+            "found": False,
+            "entities": [],
+            "glossary": [],
+            "external_bindings": [],
+            "sitelinks": {},
+            "warnings": ["wikidata_no_exact_id_match"],
+        }
+
+    src_wd = _base_lang(source_lang)
+    tgt_wd = _base_lang(target_lang) if target_lang else ""
+    langs = "|".join(sorted({x for x in ("en", src_wd, tgt_wd) if x}))
+
+    ent_query = urllib.parse.urlencode({
+        "action": "wbgetentities",
+        "ids": qid,
+        "props": "labels|aliases|claims|sitelinks",
+        "languages": langs,
+        "format": "json",
+    })
+    ent_resp = client.get_json(f"https://www.wikidata.org/w/api.php?{ent_query}")
+    if ent_resp.status != 200:
+        raise SourceHttpError(f"Wikidata wbgetentities failed with HTTP {ent_resp.status}")
+    work = ((ent_resp.json().get("entities") or {}).get(qid) or {})
+
+    sitelinks_raw = work.get("sitelinks") or {}
+    sitelinks: dict[str, str] = {}
+    for wiki_key, info in sitelinks_raw.items():
+        if isinstance(info, dict) and wiki_key.endswith("wiki") and info.get("title"):
+            lang_code = wiki_key[:-4]
+            if lang_code in {src_wd, tgt_wd, "en"}:
+                sitelinks[lang_code] = str(info["title"])
+
+    external_bindings: list[dict[str, Any]] = [
+        {"provider": "wikidata", "external_id": qid, "season_from": 0, "season_to": 0, "verified": True}
+    ]
+    for anilist_val in _extract_claim_values(work, WD_PROP_ANILIST):
+        external_bindings.append({
+            "provider": "anilist",
+            "external_id": anilist_val,
+            "season_from": 0,
+            "season_to": 0,
+            "verified": True,
+        })
+
+    # Collect linked characters (P674), locations (P840), and fictional universe (P1080).
+    linked_specs: list[tuple[str, str]] = []
+    for cid in _extract_claim_values(work, WD_PROP_CHARACTERS):
+        linked_specs.append((cid, "person"))
+    for lid in _extract_claim_values(work, WD_PROP_NARRATIVE_LOCATION):
+        linked_specs.append((lid, "place"))
+    for uid in _extract_claim_values(work, WD_PROP_UNIVERSE):
+        linked_specs.append((uid, "other"))
+
+    dedup_specs: list[tuple[str, str]] = []
+    seen_qids: set[str] = set()
+    for l_qid, l_type in linked_specs:
+        if l_qid.startswith("Q") and l_qid not in seen_qids:
+            seen_qids.add(l_qid)
+            dedup_specs.append((l_qid, l_type))
+            if len(dedup_specs) >= max_linked_entities:
+                break
+
+    entities_out: list[dict[str, Any]] = []
+    glossary_out: list[dict[str, Any]] = []
+
+    if dedup_specs:
+        batch_ids = "|".join(q for q, _ in dedup_specs)
+        batch_q = urllib.parse.urlencode({
+            "action": "wbgetentities",
+            "ids": batch_ids,
+            "props": "labels|aliases|claims",
+            "languages": langs,
+            "format": "json",
+        })
+        batch_resp = client.get_json(f"https://www.wikidata.org/w/api.php?{batch_q}")
+        if batch_resp.status == 200:
+            linked_map = batch_resp.json().get("entities") or {}
+            for l_qid, l_type in dedup_specs:
+                node = linked_map.get(l_qid) or {}
+                labels = node.get("labels") or {}
+                aliases_map = node.get("aliases") or {}
+                src_label = (
+                    (labels.get(src_wd) or {}).get("value")
+                    or (labels.get("en") or {}).get("value")
+                    or ""
+                )
+                if not src_label:
+                    continue
+                gender = ""
+                for g_qid in _extract_claim_values(node, WD_PROP_SEX_GENDER):
+                    if g_qid in _WD_GENDER_MAP:
+                        gender = _WD_GENDER_MAP[g_qid]
+                        break
+
+                alias_items: list[dict[str, Any]] = []
+                for l_code, lbl in labels.items():
+                    if isinstance(lbl, dict) and lbl.get("value"):
+                        alias_items.append({"lang": l_code, "surface_form": lbl["value"], "is_canonical": True})
+                for l_code, alist in aliases_map.items():
+                    for a in alist or []:
+                        if isinstance(a, dict) and a.get("value"):
+                            alias_items.append({"lang": l_code, "surface_form": a["value"], "is_canonical": False})
+
+                entities_out.append({
+                    "canonical_name": src_label,
+                    "entity_type": l_type,
+                    "gender": gender,
+                    "trust_tier": "external_structured",
+                    "origin": "external_structured",
+                    "source_kind": "wikidata",
+                    "license_info": "CC0 1.0",
+                    "aliases": alias_items,
+                })
+                if tgt_wd and tgt_wd in labels and labels[tgt_wd].get("value"):
+                    tgt_label = labels[tgt_wd]["value"]
+                    glossary_out.append({
+                        "source_lang": source_lang,
+                        "target_lang": target_lang,
+                        "source_term": src_label,
+                        "target_term": tgt_label,
+                        "dnt": tgt_label.lower() == src_label.lower(),
+                        "trust_tier": "candidate",  # Unverified target overrides stay quarantined
+                        "origin": "external_structured",
+                        "source_kind": "wikidata",
+                        "license_info": "CC0 1.0",
+                        "note": f"Wikidata {l_qid}",
+                    })
+
+    return {
+        "source": "wikidata",
+        "found": True,
+        "qid": qid,
+        "entities": entities_out,
+        "glossary": glossary_out,
+        "external_bindings": external_bindings,
+        "sitelinks": sitelinks,
+        "warnings": [],
+    }
+
+
+# ------------------------------------------------------------------ 2. AniList GraphQL (graphql.anilist.co:443)
+
+
+_ANILIST_BY_ID_QUERY = """
+query ($id: Int) {
+  Media(id: $id, type: ANIME) {
+    id
+    seasonYear
+    format
+    title { romaji english native }
+    characters(sort: [ROLE, RELEVANCE], perPage: 40) {
+      edges {
+        role
+        node {
+          id
+          gender
+          name { full native alternative }
+        }
+      }
+    }
+  }
+}
+"""
+
+_ANILIST_SEARCH_QUERY = """
+query ($search: String) {
+  Page(perPage: 5) {
+    media(search: $search, type: ANIME) {
+      id
+      seasonYear
+      format
+      episodes
+      title { romaji english native }
+    }
+  }
+}
+"""
+
+
+def fetch_anilist(
+    client: HardenedHttpClient,
+    media: dict[str, Any],
+    *,
+    anilist_id: int | None = None,
+    season: int | None = None,
+    confirm_fuzzy: bool = False,
+) -> dict[str, Any]:
+    """Fetch anime characters (native/romaji/english/non-spoiler alternative) from graphql.anilist.co:443.
+
+    Never auto-ingests fuzzy title matches without explicit user confirmation (returns fuzzy_candidates instead).
+    Explicitly excludes AniList's `alternativeSpoiler` field.
+    """
+    endpoint = "https://graphql.anilist.co/"
+    resolved_id = int(anilist_id) if anilist_id else None
+
+    if resolved_id is None:
+        title = str(media.get("title") or "").strip()
+        if not title:
+            return {"source": "anilist", "found": False, "entities": [], "external_bindings": [], "fuzzy_candidates": [], "warnings": ["anilist_missing_title"]}
+        resp = client.post_json(endpoint, {"query": _ANILIST_SEARCH_QUERY, "variables": {"search": title}})
+        _check_anilist_ratelimit(resp)
+        if resp.status != 200:
+            raise SourceHttpError(f"AniList search failed with HTTP {resp.status}")
+        items = (((resp.json().get("data") or {}).get("Page") or {}).get("media") or [])
+        candidates = [
+            {
+                "anilist_id": item.get("id"),
+                "title_romaji": (item.get("title") or {}).get("romaji") or "",
+                "title_english": (item.get("title") or {}).get("english") or "",
+                "title_native": (item.get("title") or {}).get("native") or "",
+                "year": item.get("seasonYear"),
+                "format": item.get("format"),
+                "episodes": item.get("episodes"),
+            }
+            for item in items
+            if item.get("id")
+        ]
+        if not confirm_fuzzy or not candidates:
+            return {
+                "source": "anilist",
+                "found": False,
+                "entities": [],
+                "external_bindings": [],
+                "fuzzy_candidates": candidates,
+                "warnings": ["anilist_confirmation_required"] if candidates else ["anilist_no_match"],
+            }
+        # Only when caller explicitly confirms fuzzy match AND year/title matches top candidate.
+        req_year = media.get("year")
+        picked = candidates[0]
+        if req_year:
+            for c in candidates:
+                if c.get("year") == req_year:
+                    picked = c
+                    break
+        resolved_id = int(picked["anilist_id"])
+
+    resp = client.post_json(endpoint, {"query": _ANILIST_BY_ID_QUERY, "variables": {"id": resolved_id}})
+    _check_anilist_ratelimit(resp)
+    if resp.status != 200:
+        raise SourceHttpError(f"AniList query failed with HTTP {resp.status}")
+    m = ((resp.json().get("data") or {}).get("Media") or {})
+    if not m:
+        return {"source": "anilist", "found": False, "entities": [], "external_bindings": [], "fuzzy_candidates": [], "warnings": ["anilist_not_found"]}
+
+    entities_out: list[dict[str, Any]] = []
+    edges = ((m.get("characters") or {}).get("edges") or [])
+    for idx, edge in enumerate(edges):
+        node = edge.get("node") or {}
+        name_obj = node.get("name") or {}
+        full_name = str(name_obj.get("full") or "").strip()
+        native_name = str(name_obj.get("native") or "").strip()
+        if not full_name and not native_name:
+            continue
+        canonical = full_name or native_name
+        role = str(edge.get("role") or "").lower()
+        prominence = (100.0 if role == "main" else 40.0) - idx * 0.5
+        aliases: list[dict[str, Any]] = []
+        if full_name:
+            aliases.append({"lang": "en", "surface_form": full_name, "is_canonical": True})
+        if native_name:
+            aliases.append({"lang": "ja", "surface_form": native_name, "is_canonical": True})
+        # Explicitly ONLY use `alternative`, NEVER `alternativeSpoiler`.
+        for alt in name_obj.get("alternative") or []:
+            if isinstance(alt, str) and alt.strip():
+                aliases.append({"lang": "", "surface_form": alt.strip(), "is_canonical": False})
+
+        entities_out.append({
+            "canonical_name": canonical,
+            "entity_type": "person",
+            "gender": str(node.get("gender") or ""),
+            "role": role,
+            "prominence": max(1.0, prominence),
+            "trust_tier": "external_structured",
+            "origin": "external_structured",
+            "source_kind": "anilist",
+            "license_info": "AniList API",
+            "aliases": aliases,
+        })
+
+    s_num = int(season) if season and season > 0 else 0
+    bindings = [{
+        "provider": "anilist",
+        "external_id": str(resolved_id),
+        "season_from": s_num,
+        "season_to": s_num,
+        "verified": True,
+    }]
+    return {
+        "source": "anilist",
+        "found": True,
+        "anilist_id": resolved_id,
+        "entities": entities_out,
+        "external_bindings": bindings,
+        "fuzzy_candidates": [],
+        "warnings": [],
+    }
+
+
+def _check_anilist_ratelimit(resp: Any) -> None:
+    remaining = resp.headers.get("x-ratelimit-remaining")
+    if remaining is not None:
+        try:
+            if int(remaining) <= 0:
+                retry = resp.headers.get("retry-after")
+                raise RateLimitedError("AniList rate limit exhausted", retry_after=float(retry) if retry else 60.0)
+        except ValueError:
+            pass
+
+
+# ------------------------------------------------------------------ 3. Wikimedia REST (api.wikimedia.org:443)
+
+
+def filter_diegetic_sections(wikitext: str) -> list[dict[str, str]]:
+    """Split MediaWiki wikitext into sections and keep ONLY diegetic sections (dropping Production/Reception/Awards/Trivia)."""
+    if not wikitext:
+        return []
+    matches = list(_WIKI_HEADING_RE.finditer(wikitext))
+    sections: list[tuple[str, str]] = []
+    if not matches:
+        sections.append(("Lead", wikitext))
+    else:
+        lead = wikitext[: matches[0].start()].strip()
+        if lead:
+            sections.append(("Lead", lead))
+        for i, m in enumerate(matches):
+            heading = m.group(2).strip()
+            start = m.end()
+            end = matches[i + 1].start() if i + 1 < len(matches) else len(wikitext)
+            body = wikitext[start:end].strip()
+            sections.append((heading, body))
+
+    kept: list[dict[str, str]] = []
+    for heading, body in sections:
+        low = heading.lower().strip()
+        if low in _NON_DIEGETIC_HEADINGS or any(bad in low for bad in ("production", "reception", "award", "box office", "reference", "external link", "trivia", "home media")):
+            continue
+        if low in _DIEGETIC_HEADINGS or any(good in low for good in ("plot", "premise", "character", "setting", "lore", "terminolog", "faction", "location", "synopsis", "world")):
+            plain = _strip_wiki_markup(body)
+            if len(plain) >= 30:
+                kept.append({"heading": heading, "text": plain[:2000]})
+    return kept
+
+
+def fetch_wikimedia_prose(
+    client: HardenedHttpClient,
+    sitelink_title: str,
+    *,
+    wiki_lang: str = "en",
+) -> dict[str, Any]:
+    """Fetch Wikipedia page wikitext strictly on single fixed host api.wikimedia.org:443 via Wikidata sitelink."""
+    if not sitelink_title:
+        return {"source": "wikimedia", "found": False, "prose_sections": [], "fact_cards": [], "warnings": ["wikimedia_missing_sitelink"]}
+    lang = _base_lang(wiki_lang)
+    encoded_title = urllib.parse.quote(sitelink_title.replace(" ", "_"), safe="")
+    url = f"https://api.wikimedia.org/core/v1/wikipedia/{lang}/page/{encoded_title}"
+    resp = client.get_json(url, allow_same_host_redirect=True)
+    if resp.status != 200:
+        return {"source": "wikimedia", "found": False, "prose_sections": [], "fact_cards": [], "warnings": [f"wikimedia_http_{resp.status}"]}
+    payload = resp.json()
+    source_text = str(payload.get("source") or "")
+    sections = filter_diegetic_sections(source_text)
+    page_url = f"https://{lang}.wikipedia.org/wiki/{encoded_title}"
+
+    # Produce bounded deterministic sentence-level candidate Fact Cards from lead/premise/terminology
+    # (always quarantined as trust_tier="candidate", origin="external_prose"), plus raw diegetic
+    # sections for optional v1.5 LLM distillation in context_memory.
+    candidate_cards: list[dict[str, Any]] = []
+    for sec in sections[:5]:
+        # Take at most first 2 clean sentences per diegetic section, capped at 180 chars.
+        sentences = re.split(r"(?<=[.!?])\s+", sec["text"])
+        for sent in sentences[:2]:
+            s = sent.strip()
+            if 25 <= len(s) <= 180:
+                candidate_cards.append({
+                    "category": "lore" if sec["heading"].lower() != "locations" else "location",
+                    "subject_entities": [],
+                    "summary": s,
+                    "trust_tier": "candidate",
+                    "origin": "external_prose",
+                    "source_kind": "wikimedia",
+                    "external_url": page_url,
+                    "license_info": "CC BY-SA 4.0",
+                })
+            if len(candidate_cards) >= 8:
+                break
+        if len(candidate_cards) >= 8:
+            break
+
+    return {
+        "source": "wikimedia",
+        "found": True,
+        "external_url": page_url,
+        "license_info": "CC BY-SA 4.0",
+        "spoiler_warning": True,
+        "prose_sections": sections,
+        "fact_cards": candidate_cards,
+        "warnings": ["wikimedia_spoiler_notice"] if sections else [],
+    }
+
+
+# ---------------------------------------------------------------------------
+# 4. Optional TMDB Structured Credits Adapter (api.themoviedb.org:443)
+# ---------------------------------------------------------------------------
+
+
+def _tmdb_headers_and_query(api_key: str, extra_params: dict[str, str]) -> tuple[dict[str, str], str]:
+    """Use Bearer auth for v4 JWT tokens or query param for v3 API keys."""
+    key = (api_key or "").strip()
+    headers: dict[str, str] = {"Accept": "application/json"}
+    params = dict(extra_params)
+    if "." in key and len(key) > 40:
+        headers["Authorization"] = f"Bearer {key}"
+    else:
+        params["api_key"] = key
+    return headers, urllib.parse.urlencode(params)
+
+
+def fetch_tmdb_raw(
+    client: HardenedHttpClient,
+    media_identity: dict[str, Any],
+    *,
+    api_key: str,
+    target_lang: str = "en",
+) -> dict[str, Any]:
+    """Fetch raw TMDB movie or TV metadata + credits strictly from api.themoviedb.org:443."""
+    key = (api_key or "").strip()
+    if not key:
+        return {"source": "tmdb", "found": False, "warnings": ["tmdb_api_key_missing"]}
+
+    raw_kind = str(media_identity.get("media_kind") or media_identity.get("media_type") or "").strip().lower()
+    is_tv = raw_kind in ("series", "episode", "tv")
+    tmdb_id = media_identity.get("tmdb_id")
+    imdb_id = str(media_identity.get("imdb_id") or "").strip()
+    warnings: list[str] = []
+
+    if not tmdb_id and imdb_id:
+        headers, qs = _tmdb_headers_and_query(key, {"external_source": "imdb_id"})
+        resp = client.get_json(f"https://api.themoviedb.org/3/find/{urllib.parse.quote(imdb_id, safe='')}?{qs}", headers=headers)
+        if resp.status == 200:
+            found_data = resp.json()
+            tv_hits = found_data.get("tv_results") or []
+            movie_hits = found_data.get("movie_results") or []
+            if is_tv and tv_hits:
+                tmdb_id = tv_hits[0].get("id")
+            elif not is_tv and movie_hits:
+                tmdb_id = movie_hits[0].get("id")
+            elif tv_hits:
+                tmdb_id = tv_hits[0].get("id")
+                is_tv = True
+            elif movie_hits:
+                tmdb_id = movie_hits[0].get("id")
+                is_tv = False
+
+    if not tmdb_id:
+        return {"source": "tmdb", "found": False, "warnings": ["tmdb_id_missing"]}
+
+    try:
+        tid = int(str(tmdb_id).strip())
+    except ValueError:
+        return {"source": "tmdb", "found": False, "warnings": ["tmdb_id_invalid"]}
+
+    endpoint_kind = "tv" if is_tv else "movie"
+    append = "aggregate_credits,external_ids" if is_tv else "credits,external_ids"
+    headers, qs = _tmdb_headers_and_query(key, {"append_to_response": append, "language": "en-US"})
+    resp = client.get_json(f"https://api.themoviedb.org/3/{endpoint_kind}/{tid}?{qs}", headers=headers)
+    if resp.status != 200:
+        return {"source": "tmdb", "found": False, "warnings": [f"tmdb_http_{resp.status}"]}
+
+    raw_payload = resp.json()
+    localized_payload: dict[str, Any] | None = None
+    norm_target = (target_lang or "").strip()
+    if norm_target and norm_target.lower() not in ("en", "en-us", "eng"):
+        loc_headers, loc_qs = _tmdb_headers_and_query(key, {"language": norm_target})
+        loc_resp = client.get_json(f"https://api.themoviedb.org/3/{endpoint_kind}/{tid}?{loc_qs}", headers=loc_headers)
+        if loc_resp.status == 200:
+            localized_payload = loc_resp.json()
+        else:
+            warnings.append(f"tmdb_localized_http_{loc_resp.status}")
+
+    ext_ids = raw_payload.get("external_ids") or {}
+    bindings: list[dict[str, Any]] = [
+        {"provider": "tmdb", "external_id": str(tid), "season": None, "confidence": 1.0, "matched_by": "tmdb_direct"}
+    ]
+    if ext_ids.get("imdb_id"):
+        bindings.append({"provider": "imdb", "external_id": str(ext_ids["imdb_id"]), "season": None, "confidence": 1.0, "matched_by": "tmdb_external_ids"})
+    if ext_ids.get("tvdb_id"):
+        bindings.append({"provider": "tvdb", "external_id": str(ext_ids["tvdb_id"]), "season": None, "confidence": 1.0, "matched_by": "tmdb_external_ids"})
+
+    return {
+        "source": "tmdb",
+        "found": True,
+        "tmdb_id": tid,
+        "media_kind": "series" if is_tv else "movie",
+        "raw_payload": raw_payload,
+        "localized_payload": localized_payload,
+        "external_bindings": bindings,
+        "external_url": f"https://www.themoviedb.org/{endpoint_kind}/{tid}",
+        "warnings": warnings,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 5. Optional Text Embeddings Adapter (OpenAI / OpenRouter / Gemini)
+# ---------------------------------------------------------------------------
+
+_DEFAULT_EMBED_MODELS: dict[str, str] = {
+    "openai": "text-embedding-3-small",
+    "openrouter": "openai/text-embedding-3-small",
+    "gemini": "text-embedding-004",
+}
+
+
+def fetch_embeddings(
+    client: HardenedHttpClient,
+    texts: list[str],
+    *,
+    provider: str,
+    api_key: str,
+    model: str = "",
+    dimensions: int = 512,
+) -> dict[str, Any]:
+    """Fetch dense text embeddings from an allowlisted official API when configured."""
+    prov = (provider or "none").strip().lower()
+    key = (api_key or "").strip()
+    clean_texts = [str(t or "").strip()[:2000] for t in (texts or []) if str(t or "").strip()]
+    if prov in ("", "none") or not key:
+        return {"available": False, "reason": "embedding_not_configured", "vectors": []}
+    if not clean_texts:
+        return {"available": True, "vectors": [], "model": model or _DEFAULT_EMBED_MODELS.get(prov, ""), "dimensions": 0}
+    if prov not in _DEFAULT_EMBED_MODELS:
+        return {"available": False, "reason": f"unsupported_embed_provider:{prov}", "vectors": []}
+
+    resolved_model = (model or "").strip() or _DEFAULT_EMBED_MODELS[prov]
+    dim = max(64, min(int(dimensions or 512), 3072))
+
+    if prov in ("openai", "openrouter"):
+        url = (
+            "https://api.openai.com/v1/embeddings"
+            if prov == "openai"
+            else "https://openrouter.ai/api/v1/embeddings"
+        )
+        payload: dict[str, Any] = {"model": resolved_model, "input": clean_texts}
+        if prov == "openai" and resolved_model.startswith("text-embedding-3"):
+            payload["dimensions"] = dim
+        resp = client.post_json(url, payload, headers={"Authorization": f"Bearer {key}"})
+        if resp.status != 200:
+            return {"available": False, "reason": f"embed_http_{resp.status}", "vectors": []}
+        data = resp.json()
+        rows = sorted(data.get("data") or [], key=lambda item: int(item.get("index", 0)))
+        vectors = [[float(v) for v in (row.get("embedding") or [])] for row in rows]
+        if len(vectors) != len(clean_texts) or not vectors or not vectors[0]:
+            return {"available": False, "reason": "embed_empty_response", "vectors": []}
+        return {
+            "available": True,
+            "vectors": vectors,
+            "model": f"{prov}:{resolved_model}",
+            "dimensions": len(vectors[0]),
+        }
+
+    # Gemini batchEmbedContents on generativelanguage.googleapis.com:443
+    model_path = resolved_model if resolved_model.startswith("models/") else f"models/{resolved_model}"
+    url = f"https://generativelanguage.googleapis.com/v1beta/{urllib.parse.quote(model_path, safe='/')}:batchEmbedContents"
+    requests_body = [
+        {
+            "model": model_path,
+            "content": {"parts": [{"text": text}]},
+            "outputDimensionality": dim,
+        }
+        for text in clean_texts
+    ]
+    resp = client.post_json(url, {"requests": requests_body}, headers={"x-goog-api-key": key})
+    if resp.status != 200:
+        return {"available": False, "reason": f"embed_http_{resp.status}", "vectors": []}
+    data = resp.json()
+    embeds = data.get("embeddings") or []
+    vectors = [[float(v) for v in (item.get("values") or [])] for item in embeds]
+    if len(vectors) != len(clean_texts) or not vectors or not vectors[0]:
+        return {"available": False, "reason": "embed_empty_response", "vectors": []}
+    return {
+        "available": True,
+        "vectors": vectors,
+        "model": f"gemini:{resolved_model}",
+        "dimensions": len(vectors[0]),
+    }

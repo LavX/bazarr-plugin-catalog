@@ -1,0 +1,1124 @@
+"use strict";
+
+(function () {
+  var state = {
+    initialized: false,
+    bridge: null,
+    pluginId: "context_memory",
+    mediaType: "",
+    mediaId: 0,
+    arrInstanceId: null,
+    title: "",
+    data: null,
+    models: [],
+    activeTab: "entities",
+    editing: null,
+  };
+
+  function el(id) {
+    return document.getElementById(id);
+  }
+
+  function make(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) {
+      node.className = className;
+    }
+    if (text !== undefined && text !== null) {
+      node.textContent = String(text);
+    }
+    return node;
+  }
+
+  function clearNode(node) {
+    while (node.firstChild) {
+      node.removeChild(node.firstChild);
+    }
+  }
+
+  function formatBytes(bytes) {
+    var num = Number(bytes || 0);
+    if (num >= 1024 * 1024) {
+      return (num / (1024 * 1024)).toFixed(1) + " MB";
+    }
+    if (num >= 1024) {
+      return (num / 1024).toFixed(1) + " KB";
+    }
+    return num + " B";
+  }
+
+  function applyTheme(theme) {
+    if (!theme || typeof theme !== "object") {
+      return;
+    }
+    if (theme.colorScheme === "light" || theme.colorScheme === "dark") {
+      document.documentElement.setAttribute("data-color-scheme", theme.colorScheme);
+    }
+    if (theme.vars && typeof theme.vars === "object") {
+      var keys = Object.keys(theme.vars);
+      for (var i = 0; i < keys.length; i++) {
+        var k = keys[i];
+        var v = theme.vars[k];
+        if (k.indexOf("--") === 0 && typeof v === "string" && v.length <= 128) {
+          document.documentElement.style.setProperty(k, v);
+        }
+      }
+    }
+  }
+
+  function showFeedback(message, level) {
+    var banner = el("feedback-banner");
+    var text = el("feedback-text");
+    banner.className = "alert";
+    if (level === "error") {
+      banner.classList.add("alert-danger");
+    } else if (level === "warning") {
+      banner.classList.add("alert-warning");
+    } else {
+      banner.classList.add("alert-success");
+    }
+    text.textContent = message;
+  }
+
+  function hideFeedback() {
+    el("feedback-banner").classList.add("hidden");
+  }
+
+  function callRpc(action, payload) {
+    if (!state.bridge || typeof state.bridge.callPanelAction !== "function") {
+      return Promise.reject(new Error("Host UI bridge is not connected."));
+    }
+    return state.bridge.callPanelAction(action, payload || {});
+  }
+
+  function switchTab(tabName) {
+    state.activeTab = tabName;
+    var tabs = ["entities", "inbox", "translate", "actions"];
+    for (var i = 0; i < tabs.length; i++) {
+      var name = tabs[i];
+      var btn = el("tab-btn-" + name);
+      var panel = el("panel-" + name);
+      var active = name === tabName;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+      panel.classList.toggle("hidden", !active);
+    }
+  }
+
+  function makeBadge(label, variant) {
+    var cls = "badge" + (variant ? " badge-" + variant : "");
+    return make("span", cls, label);
+  }
+
+  function makeButton(label, cls, onClick) {
+    var btn = make("button", "btn btn-sm " + cls, label);
+    btn.type = "button";
+    btn.addEventListener("click", onClick);
+    return btn;
+  }
+
+  async function refreshEntries() {
+    try {
+      var data = await callRpc("entries", {});
+      state.data = data;
+      renderAll();
+    } catch (err) {
+      showFeedback("Failed to load Context Memory: " + (err.message || String(err)), "error");
+    }
+  }
+
+  function renderHeader() {
+    var data = state.data || {};
+    var media = data.media || {};
+    var stats = data.stats || {};
+    var storage = data.storage || {};
+    var titleText = state.title || media.title || data.title_key || "Context Memory";
+    el("media-title").textContent = titleText;
+
+    var metaParts = [];
+    if (data.title_key) {
+      metaParts.push(data.title_key);
+    }
+    if (media.year) {
+      metaParts.push(String(media.year));
+    }
+    if (state.mediaType) {
+      metaParts.push(state.mediaType);
+    }
+    el("media-meta").textContent = metaParts.join(", ") || "Per-title memory store";
+
+    el("stat-entities").textContent = String(stats.entities_count || 0);
+    el("stat-glossary").textContent = String(stats.glossary_count || 0);
+    el("stat-registers").textContent = String(stats.registers_count || 0);
+    el("stat-facts").textContent = String(stats.fact_cards_count || 0);
+    var pending = Number(stats.pending_review_count || 0);
+    el("stat-pending").textContent = String(pending);
+
+    var inboxBadge = el("inbox-badge");
+    inboxBadge.textContent = String(pending);
+    inboxBadge.classList.toggle("hidden", pending === 0);
+
+    var dbBytes = Number(storage.db_bytes !== undefined ? storage.db_bytes : stats.db_bytes || 0);
+    var hardCap = Number(storage.hard_cap_bytes || stats.hard_cap_bytes || 67108864);
+    var warnBytes = Number(storage.warn_bytes || 41943040);
+    var limitBytes = Number(storage.limit_bytes || 52428800);
+    var pct = hardCap > 0 ? Math.min(100, Math.round((dbBytes / hardCap) * 100)) : 0;
+
+    el("storage-text").textContent = formatBytes(dbBytes) + " / " + formatBytes(hardCap);
+    var fill = el("storage-fill");
+    fill.style.width = pct + "%";
+    fill.className = "storage-fill";
+    if (dbBytes >= limitBytes) {
+      fill.classList.add("danger");
+    } else if (dbBytes >= warnBytes) {
+      fill.classList.add("warn");
+    }
+    el("storage-progressbar").setAttribute("aria-valuenow", String(pct));
+
+    var drift = data.drift || {};
+    var driftBanner = el("drift-banner");
+    if (drift.detected) {
+      el("drift-reason").textContent = drift.reason || "External ID changed since memory was bound.";
+      driftBanner.classList.remove("hidden");
+    } else {
+      driftBanner.classList.add("hidden");
+    }
+
+    var isSeries =
+      state.mediaType === "series" ||
+      state.mediaType === "source_group" ||
+      media.media_type === "series";
+    el("prescan-section").classList.toggle("hidden", !isSeries);
+    el("tmdb-season-wrap").classList.toggle("hidden", !isSeries);
+
+    if (isSeries) {
+      var select = el("prescan-season");
+      var currentVal = select.value;
+      clearNode(select);
+      var allOpt = make("option", "", "All seasons");
+      allOpt.value = "0";
+      select.appendChild(allOpt);
+      var seasons = Array.isArray(media.seasons) ? media.seasons : [];
+      for (var s = 0; s < seasons.length; s++) {
+        var opt = make("option", "", "Season " + seasons[s]);
+        opt.value = String(seasons[s]);
+        select.appendChild(opt);
+      }
+      if (currentVal) {
+        select.value = currentVal;
+      }
+    }
+
+    var sourcesAvail = Boolean(data.sources_available);
+    el("sources-unavailable-note").classList.toggle("hidden", sourcesAvail);
+    el("sources-controls").classList.toggle("hidden", !sourcesAvail);
+  }
+
+  function renderEditForm(itemType, item) {
+    var box = make("div", "edit-row");
+    if (itemType === "entity") {
+      var nameIn = make("input", "");
+      nameIn.type = "text";
+      nameIn.value = item.name || "";
+      nameIn.maxLength = 60;
+      var roleIn = make("input", "");
+      roleIn.type = "text";
+      roleIn.value = item.role || "";
+      roleIn.maxLength = 120;
+      roleIn.placeholder = "Role";
+      var gSel = make("select", "");
+      var genders = ["", "male", "female", "non_binary"];
+      for (var i = 0; i < genders.length; i++) {
+        var o = make("option", "", genders[i] || "Unspecified");
+        o.value = genders[i];
+        if ((item.gender || "") === genders[i]) {
+          o.selected = true;
+        }
+        gSel.appendChild(o);
+      }
+      box.appendChild(nameIn);
+      box.appendChild(gSel);
+      box.appendChild(roleIn);
+      box.appendChild(
+        makeButton("Save", "btn-primary", function () {
+          runReview("edit", "entity", item.id, {
+            name: nameIn.value,
+            gender: gSel.value,
+            role: roleIn.value,
+          });
+        })
+      );
+    } else if (itemType === "glossary") {
+      var tgtIn = make("input", "");
+      tgtIn.type = "text";
+      tgtIn.value = item.target_term || "";
+      tgtIn.maxLength = 60;
+      tgtIn.placeholder = "Target term";
+      var noteIn = make("input", "");
+      noteIn.type = "text";
+      noteIn.value = item.note || "";
+      noteIn.maxLength = 120;
+      noteIn.placeholder = "Note";
+      var dntLbl = make("label", "checkbox-label");
+      var dntBox = make("input", "");
+      dntBox.type = "checkbox";
+      dntBox.checked = Boolean(item.dnt);
+      dntLbl.appendChild(dntBox);
+      dntLbl.appendChild(make("span", "", "DNT"));
+      box.appendChild(tgtIn);
+      box.appendChild(noteIn);
+      box.appendChild(dntLbl);
+      box.appendChild(
+        makeButton("Save", "btn-primary", function () {
+          runReview("edit", "glossary", item.id, {
+            target_term: tgtIn.value,
+            note: noteIn.value,
+            dnt: dntBox.checked,
+          });
+        })
+      );
+    } else if (itemType === "register") {
+      var regSel = make("select", "");
+      var regs = ["informal", "formal", "honorific"];
+      for (var r = 0; r < regs.length; r++) {
+        var ro = make("option", "", regs[r]);
+        ro.value = regs[r];
+        if ((item.register || "") === regs[r]) {
+          ro.selected = true;
+        }
+        regSel.appendChild(ro);
+      }
+      var rNote = make("input", "");
+      rNote.type = "text";
+      rNote.value = item.note || "";
+      rNote.placeholder = "Note";
+      box.appendChild(regSel);
+      box.appendChild(rNote);
+      box.appendChild(
+        makeButton("Save", "btn-primary", function () {
+          runReview("edit", "register", item.id, {
+            register: regSel.value,
+            note: rNote.value,
+          });
+        })
+      );
+    } else if (itemType === "fact_card") {
+      var sumIn = make("input", "");
+      sumIn.type = "text";
+      sumIn.value = item.summary || "";
+      sumIn.maxLength = 180;
+      sumIn.style.flex = "1";
+      box.appendChild(sumIn);
+      box.appendChild(
+        makeButton("Save", "btn-primary", function () {
+          runReview("edit", "fact_card", item.id, {
+            summary: sumIn.value,
+            subject_entities: item.subject_entities || [],
+          });
+        })
+      );
+    }
+    box.appendChild(
+      makeButton("Cancel", "btn-secondary", function () {
+        state.editing = null;
+        renderAll();
+      })
+    );
+    return box;
+  }
+
+  function isEditing(itemType, itemId) {
+    return state.editing && state.editing.type === itemType && state.editing.id === itemId;
+  }
+
+  function renderEntities() {
+    var container = el("entities-list");
+    clearNode(container);
+    var items = (state.data && state.data.entities) || [];
+    el("count-entities").textContent = items.length + " items";
+    if (!items.length) {
+      container.appendChild(make("div", "list-empty", "No entities stored for this title yet."));
+      return;
+    }
+    for (var i = 0; i < items.length; i++) {
+      (function (item) {
+        var row = make("div", "list-row");
+        if (isEditing("entity", item.id)) {
+          row.appendChild(renderEditForm("entity", item));
+          container.appendChild(row);
+          return;
+        }
+        var main = make("div", "row-main");
+        main.appendChild(make("div", "row-primary", item.name));
+        var details = [];
+        if (item.entity_type) details.push(item.entity_type);
+        if (item.gender) details.push(item.gender);
+        if (item.role) details.push(item.role);
+        if (item.aliases && item.aliases.length > 1) {
+          var aliasNames = [];
+          for (var a = 0; a < item.aliases.length; a++) {
+            var sf = item.aliases[a].surface_form;
+            if (sf && sf !== item.name) aliasNames.push(sf);
+          }
+          if (aliasNames.length) {
+            details.push("Aliases: " + aliasNames.slice(0, 4).join(", "));
+          }
+        }
+        if (details.length) {
+          main.appendChild(make("div", "row-secondary", details.join(", ")));
+        }
+        var badges = make("div", "badge-row");
+        badges.appendChild(makeBadge(item.trust_tier, item.trust_tier));
+        if (item.provenance && item.provenance.source_kind) {
+          badges.appendChild(makeBadge(item.provenance.source_kind, ""));
+        }
+        main.appendChild(badges);
+
+        var actions = make("div", "row-actions");
+        if (item.trust_tier !== "pinned") {
+          actions.appendChild(makeButton("Pin", "btn-secondary", function () { runReview("pin", "entity", item.id); }));
+        }
+        actions.appendChild(makeButton("Edit", "btn-secondary", function () { state.editing = { type: "entity", id: item.id }; renderAll(); }));
+        if (item.trust_tier !== "banned") {
+          actions.appendChild(makeButton("Ban", "btn-secondary", function () { runReview("ban", "entity", item.id); }));
+        } else {
+          actions.appendChild(makeButton("Unban", "btn-secondary", function () { runReview("unban", "entity", item.id); }));
+        }
+        actions.appendChild(makeButton("Delete", "btn-secondary", function () { runReview("delete", "entity", item.id); }));
+
+        row.appendChild(main);
+        row.appendChild(actions);
+        container.appendChild(row);
+      })(items[i]);
+    }
+  }
+
+  function renderGlossary() {
+    var container = el("glossary-list");
+    clearNode(container);
+    var items = (state.data && state.data.glossary) || [];
+    el("count-glossary").textContent = items.length + " items";
+    if (!items.length) {
+      container.appendChild(make("div", "list-empty", "No glossary rules stored yet."));
+      return;
+    }
+    for (var i = 0; i < items.length; i++) {
+      (function (item) {
+        var row = make("div", "list-row");
+        if (isEditing("glossary", item.id)) {
+          row.appendChild(renderEditForm("glossary", item));
+          container.appendChild(row);
+          return;
+        }
+        var main = make("div", "row-main");
+        var targetLabel = item.dnt ? item.source_term + " (do not translate)" : (item.target_term || "(unset)");
+        main.appendChild(make("div", "row-primary", item.source_term + " -> " + targetLabel));
+        var sub = [];
+        sub.push((item.source_lang || "any") + " -> " + item.target_lang);
+        if (item.note) sub.push(item.note);
+        main.appendChild(make("div", "row-secondary", sub.join(", ")));
+
+        var badges = make("div", "badge-row");
+        badges.appendChild(makeBadge(item.trust_tier, item.trust_tier));
+        if (item.dnt) badges.appendChild(makeBadge("DNT", ""));
+        if (item.provenance && item.provenance.source_kind) badges.appendChild(makeBadge(item.provenance.source_kind, ""));
+        main.appendChild(badges);
+
+        var actions = make("div", "row-actions");
+        if (item.trust_tier !== "pinned") {
+          actions.appendChild(makeButton("Pin", "btn-secondary", function () { runReview("pin", "glossary", item.id); }));
+        }
+        actions.appendChild(makeButton("Edit", "btn-secondary", function () { state.editing = { type: "glossary", id: item.id }; renderAll(); }));
+        if (item.trust_tier !== "banned") {
+          actions.appendChild(makeButton("Ban", "btn-secondary", function () { runReview("ban", "glossary", item.id); }));
+        }
+        actions.appendChild(makeButton("Delete", "btn-secondary", function () { runReview("delete", "glossary", item.id); }));
+
+        row.appendChild(main);
+        row.appendChild(actions);
+        container.appendChild(row);
+      })(items[i]);
+    }
+  }
+
+  function renderRegisters() {
+    var container = el("registers-list");
+    clearNode(container);
+    var items = (state.data && state.data.registers) || [];
+    el("count-registers").textContent = items.length + " items";
+    if (!items.length) {
+      container.appendChild(make("div", "list-empty", "No pairwise address register rules stored yet."));
+      return;
+    }
+    for (var i = 0; i < items.length; i++) {
+      (function (item) {
+        var row = make("div", "list-row");
+        if (isEditing("register", item.id)) {
+          row.appendChild(renderEditForm("register", item));
+          container.appendChild(row);
+          return;
+        }
+        var main = make("div", "row-main");
+        main.appendChild(make("div", "row-primary", item.from_entity + " -> " + item.to_entity + ": " + item.register));
+        var sub = [item.target_lang];
+        if (item.note) sub.push(item.note);
+        main.appendChild(make("div", "row-secondary", sub.join(", ")));
+
+        var badges = make("div", "badge-row");
+        badges.appendChild(makeBadge(item.trust_tier, item.trust_tier));
+        main.appendChild(badges);
+
+        var actions = make("div", "row-actions");
+        if (item.trust_tier !== "pinned") {
+          actions.appendChild(makeButton("Pin", "btn-secondary", function () { runReview("pin", "register", item.id); }));
+        }
+        actions.appendChild(makeButton("Edit", "btn-secondary", function () { state.editing = { type: "register", id: item.id }; renderAll(); }));
+        actions.appendChild(makeButton("Ban", "btn-secondary", function () { runReview("ban", "register", item.id); }));
+        actions.appendChild(makeButton("Delete", "btn-secondary", function () { runReview("delete", "register", item.id); }));
+
+        row.appendChild(main);
+        row.appendChild(actions);
+        container.appendChild(row);
+      })(items[i]);
+    }
+  }
+
+  function renderFactCards() {
+    var container = el("facts-list");
+    clearNode(container);
+    var items = (state.data && state.data.fact_cards) || [];
+    el("count-facts").textContent = items.length + " items";
+    if (!items.length) {
+      container.appendChild(make("div", "list-empty", "No lore Fact Cards stored yet."));
+      return;
+    }
+    for (var i = 0; i < items.length; i++) {
+      (function (item) {
+        var row = make("div", "list-row");
+        if (isEditing("fact_card", item.id)) {
+          row.appendChild(renderEditForm("fact_card", item));
+          container.appendChild(row);
+          return;
+        }
+        var main = make("div", "row-main");
+        main.appendChild(make("div", "row-primary", item.summary));
+        var badges = make("div", "badge-row");
+        badges.appendChild(makeBadge(item.trust_tier, item.trust_tier));
+        badges.appendChild(makeBadge(item.category, ""));
+        if (item.season_from) {
+          badges.appendChild(makeBadge("S" + String(item.season_from).padStart(2, "0") + "+", ""));
+        }
+        if (item.provenance && item.provenance.source_kind) {
+          badges.appendChild(makeBadge(item.provenance.source_kind, ""));
+        }
+        main.appendChild(badges);
+
+        var actions = make("div", "row-actions");
+        if (item.trust_tier !== "pinned") {
+          actions.appendChild(makeButton("Pin", "btn-secondary", function () { runReview("pin", "fact_card", item.id); }));
+        }
+        actions.appendChild(makeButton("Edit", "btn-secondary", function () { state.editing = { type: "fact_card", id: item.id }; renderAll(); }));
+        actions.appendChild(makeButton("Ban", "btn-secondary", function () { runReview("ban", "fact_card", item.id); }));
+        actions.appendChild(makeButton("Delete", "btn-secondary", function () { runReview("delete", "fact_card", item.id); }));
+
+        row.appendChild(main);
+        row.appendChild(actions);
+        container.appendChild(row);
+      })(items[i]);
+    }
+  }
+
+  function renderInbox() {
+    var container = el("inbox-list");
+    clearNode(container);
+    var items = (state.data && state.data.review_inbox) || [];
+    el("count-inbox").textContent = items.length + " pending";
+    if (!items.length) {
+      container.appendChild(make("div", "list-empty", "No pending candidates in Review Inbox."));
+      return;
+    }
+    for (var i = 0; i < items.length; i++) {
+      (function (item) {
+        var row = make("div", "list-row");
+        var main = make("div", "row-main");
+        main.appendChild(make("div", "row-primary", item.summary));
+        var badges = make("div", "badge-row");
+        badges.appendChild(makeBadge(item.item_type, ""));
+        var prov = item.provenance || {};
+        if (prov.origin) badges.appendChild(makeBadge(prov.origin, ""));
+        if (prov.source_kind) badges.appendChild(makeBadge(prov.source_kind, ""));
+        if (prov.model_id) badges.appendChild(makeBadge(prov.model_id, ""));
+        if (prov.stale) badges.appendChild(makeBadge("Stale", "stale"));
+        main.appendChild(badges);
+
+        var actions = make("div", "row-actions");
+        actions.appendChild(
+          makeButton("Approve", "btn-primary", function () {
+            runReview("approve", item.item_type, item.id);
+          })
+        );
+        actions.appendChild(
+          makeButton("Pin", "btn-secondary", function () {
+            runReview("pin", item.item_type, item.id);
+          })
+        );
+        actions.appendChild(
+          makeButton("Ban", "btn-secondary", function () {
+            runReview("ban", item.item_type, item.id);
+          })
+        );
+        row.appendChild(main);
+        row.appendChild(actions);
+        container.appendChild(row);
+      })(items[i]);
+    }
+  }
+
+  function renderTranslatePanel() {
+    var data = state.data || {};
+    var conns = Array.isArray(data.ai_connections) ? data.ai_connections : [];
+    var subs = Array.isArray(data.subtitles) ? data.subtitles : [];
+    var aiAvail = Boolean(data.ai_available && conns.length > 0);
+
+    el("tr-no-ai-banner").classList.toggle("hidden", aiAvail);
+    el("tr-ai-status").textContent = aiAvail
+      ? conns.length + (conns.length === 1 ? " AI connection" : " AI connections")
+      : "No AI connection";
+    el("btn-tr-run").disabled = !aiAvail;
+
+    var subSel = el("tr-source-sub");
+    var prevSub = subSel.value;
+    clearNode(subSel);
+    if (subs.length === 0) {
+      var noneOpt = make("option", "", "No external subtitle indexed");
+      noneOpt.value = "";
+      subSel.appendChild(noneOpt);
+    } else {
+      for (var i = 0; i < subs.length; i++) {
+        var s = subs[i];
+        var label = String(s.language || "unknown").toUpperCase();
+        if (s.hi) label += " (HI)";
+        if (s.forced) label += " (Forced)";
+        if (s.format) label += " [" + s.format + "]";
+        var opt = make("option", "", label);
+        opt.value = String(i);
+        subSel.appendChild(opt);
+      }
+      if (prevSub && Number(prevSub) < subs.length) {
+        subSel.value = prevSub;
+      }
+    }
+
+    var connSel = el("tr-connection");
+    var prevConn = connSel.value;
+    clearNode(connSel);
+    var defOpt = make("option", "", "Host default AI connection");
+    defOpt.value = "";
+    connSel.appendChild(defOpt);
+    for (var j = 0; j < conns.length; j++) {
+      var c = conns[j];
+      var cLabel = c.label || c.model || c.id;
+      var cOpt = make("option", "", cLabel);
+      cOpt.value = String(c.id || "");
+      connSel.appendChild(cOpt);
+    }
+    if (prevConn) {
+      connSel.value = prevConn;
+    }
+
+    var modelSel = el("tr-model");
+    var prevModel = modelSel.value;
+    clearNode(modelSel);
+    var defM = make("option", "", "Connection default");
+    defM.value = "";
+    modelSel.appendChild(defM);
+    for (var m = 0; m < state.models.length; m++) {
+      var mOpt = make("option", "", state.models[m]);
+      mOpt.value = state.models[m];
+      modelSel.appendChild(mOpt);
+    }
+    if (prevModel) {
+      modelSel.value = prevModel;
+    }
+  }
+
+  async function loadModelsForConnection(connectionId) {
+    if (!connectionId) {
+      state.models = [];
+      renderTranslatePanel();
+      return;
+    }
+    try {
+      var res = await callRpc("connections", { connection_id: connectionId });
+      state.models = Array.isArray(res && res.models) ? res.models : [];
+      renderTranslatePanel();
+    } catch (_err) {
+      state.models = [];
+      renderTranslatePanel();
+    }
+  }
+
+  function buildTranslatePayload(dryRun) {
+    var data = state.data || {};
+    var subs = Array.isArray(data.subtitles) ? data.subtitles : [];
+    var subIdx = el("tr-source-sub").value;
+    var targetLang = el("tr-target-lang").value.trim();
+    var payload = {
+      target_lang: targetLang || "hu",
+      dry_run: Boolean(dryRun),
+      write: !dryRun,
+      extract_candidates: !dryRun && el("tr-extract").checked,
+    };
+    var connId = el("tr-connection").value;
+    if (connId) {
+      payload.connection_id = connId;
+    }
+    var model = el("tr-model").value;
+    if (model) {
+      payload.model_override = model;
+    }
+    var customText = el("tr-custom-cues").value.trim();
+    if (customText) {
+      payload.source_cues = customText.split(/\r?\n/).filter(function (l) {
+        return l.trim().length > 0;
+      });
+    } else if (subIdx !== "" && subs[Number(subIdx)]) {
+      payload.subtitle_ref = subs[Number(subIdx)];
+      if (subs[Number(subIdx)].language) {
+        payload.source_lang = subs[Number(subIdx)].language;
+      }
+    }
+    return payload;
+  }
+
+  function renderAll() {
+    renderHeader();
+    renderEntities();
+    renderGlossary();
+    renderRegisters();
+    renderFactCards();
+    renderInbox();
+    renderTranslatePanel();
+  }
+
+  async function runReview(action, itemType, itemId, fields) {
+    try {
+      var res = await callRpc("review", {
+        action: action,
+        item_type: itemType,
+        item_id: itemId,
+        fields: fields || {},
+      });
+      if (res && res.ok === false) {
+        showFeedback("Action rejected: " + (res.error || "invalid input"), "error");
+        return;
+      }
+      state.editing = null;
+      await refreshEntries();
+    } catch (err) {
+      showFeedback("Review failed: " + (err.message || String(err)), "error");
+    }
+  }
+
+  async function resolveDrift(resolution) {
+    try {
+      await callRpc("review", {
+        action: "resolve_drift",
+        drift_resolution: resolution,
+      });
+      showFeedback(resolution === "reset" ? "Title memory reset." : "Title memory rebound.", "success");
+      await refreshEntries();
+    } catch (err) {
+      showFeedback("Drift resolution failed: " + (err.message || String(err)), "error");
+    }
+  }
+
+  function renderFuzzyCandidates(candidates) {
+    var wrap = el("fuzzy-candidates-wrap");
+    var list = el("fuzzy-candidates-list");
+    clearNode(list);
+    if (!candidates || !candidates.length) {
+      wrap.classList.add("hidden");
+      return;
+    }
+    wrap.classList.remove("hidden");
+    for (var i = 0; i < candidates.length; i++) {
+      (function (cand) {
+        var row = make("div", "list-row");
+        var main = make("div", "row-main");
+        var label = cand.title_english || cand.title_romaji || cand.title_native || ("ID " + cand.anilist_id);
+        main.appendChild(make("div", "row-primary", label));
+        var meta = [cand.format || "", cand.year ? String(cand.year) : "", cand.episodes ? cand.episodes + " eps" : ""].filter(Boolean);
+        if (meta.length) {
+          main.appendChild(make("div", "row-secondary", meta.join(", ")));
+        }
+        var actions = make("div", "row-actions");
+        actions.appendChild(
+          makeButton("Use ID " + cand.anilist_id, "btn-primary", function () {
+            el("enrich-anilist-id").value = String(cand.anilist_id);
+            wrap.classList.add("hidden");
+            runEnrich(cand.anilist_id, true);
+          })
+        );
+        row.appendChild(main);
+        row.appendChild(actions);
+        list.appendChild(row);
+      })(candidates[i]);
+    }
+  }
+
+  async function runEnrich(explicitAnilistId, confirmFuzzy) {
+    var sources = [];
+    if (el("src-wikidata").checked) sources.push("wikidata");
+    if (el("src-anilist").checked) sources.push("anilist");
+    if (el("src-wikimedia").checked) sources.push("wikimedia");
+    if (!sources.length) {
+      showFeedback("Select at least one external source.", "warning");
+      return;
+    }
+    var rawId = explicitAnilistId || (el("enrich-anilist-id").value ? parseInt(el("enrich-anilist-id").value, 10) : null);
+    var payload = {
+      action: "enrich",
+      sources: sources,
+      target_lang: el("enrich-lang").value.trim(),
+      include_wikimedia_prose: el("src-wikimedia").checked,
+      confirm_fuzzy: Boolean(confirmFuzzy),
+    };
+    if (rawId) {
+      payload.anilist_id = rawId;
+    }
+    try {
+      var res = await callRpc("ingest", payload);
+      if (res && Array.isArray(res.fuzzy_candidates) && res.fuzzy_candidates.length) {
+        renderFuzzyCandidates(res.fuzzy_candidates);
+        showFeedback("Confirm an AniList match below to continue.", "warning");
+      } else {
+        renderFuzzyCandidates([]);
+        var ing = (res && res.ingested) || {};
+        showFeedback(
+          "External enrichment finished: " +
+            (ing.entities || 0) + " entities, " +
+            (ing.glossary || 0) + " glossary, " +
+            (ing.fact_cards || 0) + " fact cards.",
+          res && res.ok ? "success" : "warning"
+        );
+      }
+      await refreshEntries();
+    } catch (err) {
+      showFeedback("External enrichment failed: " + (err.message || String(err)), "error");
+    }
+  }
+
+  function wireEvents() {
+    var tabButtons = document.querySelectorAll(".tab-btn");
+    for (var i = 0; i < tabButtons.length; i++) {
+      tabButtons[i].addEventListener("click", function (ev) {
+        var target = ev.currentTarget;
+        switchTab(target.getAttribute("data-tab"));
+      });
+    }
+
+    el("btn-refresh").addEventListener("click", refreshEntries);
+    el("btn-feedback-close").addEventListener("click", hideFeedback);
+    el("btn-drift-rebind").addEventListener("click", function () { resolveDrift("rebind"); });
+    el("btn-drift-reset").addEventListener("click", function () { resolveDrift("reset"); });
+
+    el("btn-add-entity").addEventListener("click", function () {
+      var name = el("ent-name").value.trim();
+      if (!name) return;
+      runReview("add", "entity", null, {
+        name: name,
+        entity_type: el("ent-type").value,
+        gender: el("ent-gender").value,
+        role: el("ent-role").value.trim(),
+      });
+      el("ent-name").value = "";
+      el("ent-role").value = "";
+    });
+
+    el("btn-add-glossary").addEventListener("click", function () {
+      var src = el("gl-source").value.trim();
+      var tgtLang = el("gl-tgt-lang").value.trim();
+      if (!src || !tgtLang) return;
+      runReview("add", "glossary", null, {
+        source_term: src,
+        target_term: el("gl-target").value.trim(),
+        source_lang: el("gl-src-lang").value.trim(),
+        target_lang: tgtLang,
+        dnt: el("gl-dnt").checked,
+      });
+      el("gl-source").value = "";
+      el("gl-target").value = "";
+      el("gl-dnt").checked = false;
+    });
+
+    el("btn-add-register").addEventListener("click", function () {
+      var fromE = el("reg-from").value.trim();
+      var toE = el("reg-to").value.trim();
+      var lang = el("reg-lang").value.trim();
+      if (!fromE || !toE || !lang) return;
+      runReview("add", "register", null, {
+        from_entity: fromE,
+        to_entity: toE,
+        target_lang: lang,
+        register: el("reg-value").value,
+      });
+      el("reg-from").value = "";
+      el("reg-to").value = "";
+    });
+
+    el("btn-add-fact").addEventListener("click", function () {
+      var sum = el("fact-summary").value.trim();
+      if (!sum) return;
+      runReview("add", "fact_card", null, {
+        category: el("fact-cat").value,
+        season_from: parseInt(el("fact-season").value || "0", 10) || 0,
+        summary: sum,
+      });
+      el("fact-summary").value = "";
+    });
+
+    el("btn-tmdb").addEventListener("click", async function () {
+      try {
+        var maxSeason = parseInt(el("tmdb-season").value || "0", 10);
+        var payload = {
+          include_tmdb: true,
+          target_lang: el("tmdb-lang").value.trim(),
+        };
+        if (maxSeason > 0) payload.season = maxSeason;
+        var res = await callRpc("bootstrap", payload);
+        var added = (res && res.added) || {};
+        showFeedback(
+          "TMDB enrichment complete: " +
+            (added.entities || 0) + " entities, " +
+            (added.glossary || 0) + " glossary, " +
+            (added.fact_cards || 0) + " fact cards.",
+          "success"
+        );
+        await refreshEntries();
+      } catch (err) {
+        showFeedback("TMDB enrichment failed: " + (err.message || String(err)), "error");
+      }
+    });
+
+    el("btn-prescan").addEventListener("click", async function () {
+      try {
+        var season = parseInt(el("prescan-season").value || "0", 10);
+        var payload = {
+          season_prescan: true,
+          pre_scan: true,
+          include_subtitles: true,
+          include_tmdb: false,
+        };
+        if (season > 0) payload.season = season;
+        var res = await callRpc("bootstrap", payload);
+        var added = (res && res.added) || {};
+        showFeedback(
+          "Season Pre-Scan complete: " +
+            (added.entities || 0) + " promoted entities, " +
+            (added.candidates || 0) + " candidates.",
+          "success"
+        );
+        await refreshEntries();
+      } catch (err) {
+        showFeedback("Season Pre-Scan failed: " + (err.message || String(err)), "error");
+      }
+    });
+
+    el("src-wikimedia").addEventListener("change", function () {
+      el("wikimedia-spoiler-notice").classList.toggle("hidden", !el("src-wikimedia").checked);
+    });
+
+    el("btn-enrich").addEventListener("click", function () {
+      runEnrich(null, false);
+    });
+
+    el("tr-connection").addEventListener("change", function () {
+      loadModelsForConnection(el("tr-connection").value);
+    });
+
+    el("btn-tr-preview").addEventListener("click", async function () {
+      try {
+        var payload = buildTranslatePayload(true);
+        var res = await callRpc("translate", payload);
+        var stats = (res && res.stats) || {};
+        var pack = (res && res.context_pack) || {};
+        var summaryBits = [
+          (stats.estimated_tokens || 0) + " / " + (stats.token_budget || 550) + " tokens",
+          ((pack.glossary || []).length) + " glossary",
+          ((pack.entities || []).length) + " entities",
+          ((pack.registers || []).length) + " registers",
+          ((pack.notes || []).length) + " notes",
+        ];
+        el("tr-preview-stats").textContent = summaryBits.join(", ");
+        el("tr-preview-prompt").textContent = (res && res.system_prompt_preview) || "";
+        el("tr-preview-box").classList.remove("hidden");
+        showFeedback("Context pack preview updated.", "success");
+      } catch (err) {
+        showFeedback("Preview failed: " + (err.message || String(err)), "error");
+      }
+    });
+
+    el("btn-tr-run").addEventListener("click", async function () {
+      var btn = el("btn-tr-run");
+      btn.disabled = true;
+      try {
+        var payload = buildTranslatePayload(false);
+        var res = await callRpc("translate", payload);
+        var msg =
+          "Translated " + (res.cue_count || 0) + " cues into " + (res.target_lang || payload.target_lang) +
+          (res.model ? " via " + res.model : "") +
+          (res.written ? " (saved to disk)." : " (preview only).");
+        if (res.extraction && res.extraction.added) {
+          var ex = res.extraction.added;
+          var totalEx = (ex.entities || 0) + (ex.glossary || 0) + (ex.registers || 0) + (ex.fact_cards || 0);
+          if (totalEx > 0) {
+            msg += " Quarantined " + totalEx + " new candidate(s) in Review Inbox.";
+          }
+        }
+        el("tr-result-text").textContent = msg;
+        el("tr-result-box").classList.remove("hidden");
+        showFeedback(msg, "success");
+        if (state.bridge && typeof state.bridge.toast === "function") {
+          state.bridge.toast(msg, "success", "Context Memory");
+        }
+        await refreshEntries();
+      } catch (err) {
+        showFeedback("Translation failed: " + (err.message || String(err)), "error");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    el("btn-export").addEventListener("click", async function () {
+      try {
+        var includeExternal = !el("export-pinned-only").checked;
+        var pack = await callRpc("export_pack", { include_external: includeExternal });
+        var safeName = String((state.data && state.data.title_key) || "context-memory")
+          .replace(/[^a-zA-Z0-9._-]+/g, "_") + ".context-pack.json";
+        if (state.bridge && typeof state.bridge.download === "function") {
+          state.bridge.download(safeName, JSON.stringify(pack, null, 2), "application/json");
+        }
+        showFeedback("Exported JSON pack: " + safeName, "success");
+      } catch (err) {
+        showFeedback("Export failed: " + (err.message || String(err)), "error");
+      }
+    });
+
+    el("import-file").addEventListener("change", function (ev) {
+      var file = ev.target.files && ev.target.files[0];
+      if (!file) return;
+      var reader = new FileReader();
+      reader.onload = function () {
+        el("import-json").value = String(reader.result || "");
+      };
+      reader.readAsText(file);
+    });
+
+    el("btn-import").addEventListener("click", async function () {
+      var raw = el("import-json").value.trim();
+      if (!raw) {
+        showFeedback("Select a JSON file or paste pack JSON first.", "warning");
+        return;
+      }
+      var parsed;
+      try {
+        parsed = JSON.parse(raw);
+      } catch (_err) {
+        showFeedback("Invalid JSON pack syntax.", "error");
+        return;
+      }
+      try {
+        var res = await callRpc("import_pack", { pack: parsed });
+        var imp = (res && res.imported) || {};
+        showFeedback(
+          "Imported into Review Inbox: " +
+            (imp.entities || 0) + " entities, " +
+            (imp.glossary || 0) + " glossary, " +
+            (imp.registers || 0) + " registers, " +
+            (imp.fact_cards || 0) + " fact cards.",
+          "success"
+        );
+        el("import-json").value = "";
+        await refreshEntries();
+      } catch (err) {
+        showFeedback("Import failed: " + (err.message || String(err)), "error");
+      }
+    });
+
+    el("btn-compact").addEventListener("click", async function () {
+      try {
+        var res = await callRpc("compact", { force: true });
+        showFeedback("Compaction complete. Reclaimed " + formatBytes(res && res.reclaimed_bytes) + ".", "success");
+        await refreshEntries();
+      } catch (err) {
+        showFeedback("Compaction failed: " + (err.message || String(err)), "error");
+      }
+    });
+
+    el("btn-reset-arm").addEventListener("click", function () {
+      el("btn-reset-arm").classList.add("hidden");
+      el("reset-confirm-wrap").classList.remove("hidden");
+    });
+
+    el("btn-reset-cancel").addEventListener("click", function () {
+      el("reset-confirm-wrap").classList.add("hidden");
+      el("btn-reset-arm").classList.remove("hidden");
+    });
+
+    el("btn-reset-confirm").addEventListener("click", async function () {
+      try {
+        await callRpc("delete_title", {});
+        el("reset-confirm-wrap").classList.add("hidden");
+        el("btn-reset-arm").classList.remove("hidden");
+        showFeedback("Title memory cleared.", "success");
+        await refreshEntries();
+      } catch (err) {
+        showFeedback("Reset failed: " + (err.message || String(err)), "error");
+      }
+    });
+  }
+
+  async function bootBridge() {
+    if (!window.BazarrPluginUI || typeof window.BazarrPluginUI.connect !== "function") {
+      showFeedback("Bazarr UI bridge script did not load.", "error");
+      return;
+    }
+    try {
+      var bridge = await window.BazarrPluginUI.connect();
+      state.bridge = bridge;
+      state.initialized = true;
+      var tgt = bridge.target || {};
+      state.mediaType = tgt.media_type || "";
+      state.mediaId = tgt.id || 0;
+      state.arrInstanceId = tgt.arr_instance_id !== undefined ? tgt.arr_instance_id : null;
+      if (bridge.theme) {
+        applyTheme(bridge.theme);
+      }
+      if (typeof bridge.onThemeChange === "function") {
+        bridge.onThemeChange(function (nextTheme) {
+          applyTheme(nextTheme);
+        });
+      }
+      if (typeof bridge.onUpdate === "function") {
+        bridge.onUpdate(function (update) {
+          if (update && update.target) {
+            state.mediaType = update.target.media_type || state.mediaType;
+            state.mediaId = update.target.id || state.mediaId;
+            state.arrInstanceId =
+              update.target.arr_instance_id !== undefined ? update.target.arr_instance_id : state.arrInstanceId;
+          }
+          refreshEntries();
+        });
+      }
+      await refreshEntries();
+    } catch (err) {
+      showFeedback("Failed to connect host UI bridge: " + (err.message || String(err)), "error");
+    }
+  }
+
+  document.addEventListener("DOMContentLoaded", function () {
+    wireEvents();
+    bootBridge();
+  });
+})();

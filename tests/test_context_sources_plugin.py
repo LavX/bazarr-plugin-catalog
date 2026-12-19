@@ -1,0 +1,364 @@
+"""Comprehensive unit, adapter, and security tests for plugins/context_sources."""
+
+from __future__ import annotations
+
+import gzip
+import importlib.util
+import json
+import sys
+import unittest
+from pathlib import Path
+
+from sdk import cli
+
+ROOT = Path(__file__).resolve().parents[1]
+PLUGIN_DIR = ROOT / "plugins" / "context_sources"
+
+
+def _load_context_sources():
+    if str(PLUGIN_DIR) not in sys.path:
+        sys.path.insert(0, str(PLUGIN_DIR))
+    spec = importlib.util.spec_from_file_location("context_sources_plugin_under_test", PLUGIN_DIR / "context_sources.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class ContextSourcesManifestTests(unittest.TestCase):
+    def test_manifest_is_valid_stateless_network_only_exact_hosts(self):
+        manifest = json.loads((PLUGIN_DIR / "plugin.json").read_text(encoding="utf-8"))
+        cli.validate_plugin_envelope("plugins/context_sources/plugin.json", manifest)
+        self.assertEqual(manifest["id"], "context_sources")
+        self.assertEqual(manifest["kind"], "extension")
+        self.assertEqual(manifest["kind_api"], "bazarr.extension.v1")
+        self.assertEqual(manifest["min_host_version"], "2.8.3")
+        self.assertEqual(manifest["min_sdk_version"], "0.3.0")
+        self.assertEqual(manifest["permissions"], ["network"])
+        self.assertNotIn("data_dir", manifest["permissions"])
+        self.assertEqual(manifest["provides"], ["context_sources.v1"])
+        self.assertEqual(
+            sorted(manifest["endpoints"]),
+            [
+                "https://api.openai.com:443",
+                "https://api.themoviedb.org:443",
+                "https://api.wikimedia.org:443",
+                "https://generativelanguage.googleapis.com:443",
+                "https://graphql.anilist.co:443",
+                "https://openrouter.ai:443",
+                "https://www.wikidata.org:443",
+            ],
+        )
+        self.assertEqual(manifest["dependencies"]["requirements"], [])
+        self.assertEqual(manifest["requires"], [])
+        self.assertNotIn("extends", manifest)
+        self.assertEqual(manifest["bundle_sha256"], cli.bundle_sha256(manifest, PLUGIN_DIR))
+
+
+class ContextSourcesSecurityAndAdapterTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = _load_context_sources()
+
+    def test_disallowed_hosts_and_wildcards_blocked(self):
+        from cs_http import DisallowedHostError, HardenedHttpClient
+
+        client = HardenedHttpClient(transport=lambda *a: (200, {}, b"{}"))
+        for bad_url in (
+            "https://evil.example.com/api",
+            "https://en.wikipedia.org/wiki/The_Matrix",
+            "https://starwars.fandom.com/api.php",
+            "http://www.wikidata.org/w/api.php",
+            "https://www.wikidata.org:8443/w/api.php",
+            "http://127.0.0.1:8080/admin",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://user:pass@www.wikidata.org/w/api.php",
+        ):
+            with self.subTest(bad_url=bad_url):
+                with self.assertRaises(DisallowedHostError):
+                    client.get_json(bad_url)
+
+    def test_cross_host_redirect_blocked(self):
+        from cs_http import CrossHostRedirectError, HardenedHttpClient
+
+        def redirect_to_evil(_method, _scheme, _host, _port, _path, _headers, _body, _timeout):
+            return 302, {"Location": "https://evil.example.com/steal"}, b""
+
+        client = HardenedHttpClient(transport=redirect_to_evil)
+        with self.assertRaises(CrossHostRedirectError):
+            client.get_json("https://www.wikidata.org/w/api.php?action=query", allow_same_host_redirect=True)
+
+        # Even redirecting from one allowlisted host to a DIFFERENT allowlisted host is blocked
+        def redirect_cross_allowed(_method, _scheme, _host, _port, _path, _headers, _body, _timeout):
+            return 301, {"Location": "https://api.wikimedia.org/core/v1/wikipedia/en/page/X"}, b""
+
+        client2 = HardenedHttpClient(transport=redirect_cross_allowed)
+        with self.assertRaises(CrossHostRedirectError):
+            client2.get_json("https://www.wikidata.org/w/api.php?action=query", allow_same_host_redirect=True)
+
+    def test_gzip_bomb_blocked_at_1_mib_decompressed(self):
+        from cs_http import HardenedHttpClient, ResponseTooLargeError
+
+        # 5 MiB of zeros compresses to ~5 KiB gzip payload, well under 1 MiB raw but > 1 MiB decompressed!
+        bomb_gz = gzip.compress(b"A" * (5 * 1024 * 1024))
+        self.assertLess(len(bomb_gz), 32 * 1024)
+
+        def send_bomb(_method, _scheme, _host, _port, _path, _headers, _body, _timeout):
+            return 200, {"Content-Encoding": "gzip"}, bomb_gz
+
+        client = HardenedHttpClient(transport=send_bomb)
+        with self.assertRaises(ResponseTooLargeError):
+            client.get_json("https://www.wikidata.org/w/api.php?action=query")
+
+    def test_wikidata_anilist_wikimedia_adapters_and_bundle_shape(self):
+        from cs_http import USER_AGENT, HardenedHttpClient
+
+        seen_user_agents: list[str] = []
+        seen_hosts: list[str] = []
+
+        def mock_transport(method, scheme, host, port, path, headers, body, timeout):
+            del scheme, port, timeout
+            seen_hosts.append(host)
+            seen_user_agents.append(headers.get("User-Agent", ""))
+
+            if host == "www.wikidata.org":
+                if "list=search" in path and "haswbstatement%3AP345%3Dtt0133093" in path:
+                    return 200, {}, json.dumps({"query": {"search": [{"title": "Q83495"}]}}).encode("utf-8")
+                if "wbgetentities" in path and "ids=Q83495" in path:
+                    return 200, {}, json.dumps({
+                        "entities": {
+                            "Q83495": {
+                                "labels": {"en": {"value": "The Matrix"}, "hu": {"value": "Mátrix"}},
+                                "sitelinks": {"enwiki": {"title": "The Matrix"}},
+                                "claims": {
+                                    "P674": [{"mainsnak": {"datavalue": {"value": {"id": "Q174284"}}}}],
+                                    "P840": [{"mainsnak": {"datavalue": {"value": {"id": "Q205456"}}}}],
+                                    "P8729": [{"mainsnak": {"datavalue": {"value": "20458"}}}],
+                                },
+                            }
+                        }
+                    }).encode("utf-8")
+                if "wbgetentities" in path and "Q174284" in path:
+                    return 200, {}, json.dumps({
+                        "entities": {
+                            "Q174284": {
+                                "labels": {"en": {"value": "Neo"}, "hu": {"value": "Neo"}},
+                                "aliases": {"en": [{"value": "Thomas Anderson"}]},
+                                "claims": {"P21": [{"mainsnak": {"datavalue": {"value": {"id": "Q6581097"}}}}]},
+                            },
+                            "Q205456": {
+                                "labels": {"en": {"value": "Zion"}, "hu": {"value": "Zion"}},
+                                "claims": {},
+                            },
+                        }
+                    }).encode("utf-8")
+
+            if host == "graphql.anilist.co" and method == "POST":
+                req = json.loads(body.decode("utf-8"))
+                self.assertNotIn("alternativeSpoiler", req["query"])
+                if req["variables"].get("id") == 20458:
+                    return 200, {"X-RateLimit-Remaining": "50"}, json.dumps({
+                        "data": {
+                            "Media": {
+                                "id": 20458,
+                                "seasonYear": 2003,
+                                "format": "OVA",
+                                "title": {"romaji": "The Animatrix", "english": "The Animatrix", "native": "アニマトリックス"},
+                                "characters": {
+                                    "edges": [
+                                        {
+                                            "role": "MAIN",
+                                            "node": {
+                                                "id": 10,
+                                                "gender": "Male",
+                                                "name": {
+                                                    "full": "Kid",
+                                                    "native": "キッド",
+                                                    "alternative": ["Karl Popper"],
+                                                },
+                                            },
+                                        }
+                                    ]
+                                },
+                            }
+                        }
+                    }).encode("utf-8")
+
+            if host == "api.wikimedia.org" and "/core/v1/wikipedia/en/page/The_Matrix" in path:
+                wikitext = (
+                    "The Matrix is a simulated reality created by sentient machines to subdue humanity.\n\n"
+                    "== Premise ==\n"
+                    "Humanity is trapped inside a simulated world called the Matrix while rebels fight from Zion.\n\n"
+                    "== Production ==\n"
+                    "Filming began in Sydney in 1998 and cost $63 million.\n\n"
+                    "== Box office ==\n"
+                    "The Matrix grossed $467 million worldwide and won four Academy Awards.\n"
+                )
+                return 200, {}, json.dumps({"source": wikitext}).encode("utf-8")
+
+            return 404, {}, b"{}"
+
+        plugin = self.mod.ContextSourcesPluginImpl(http_client=HardenedHttpClient(transport=mock_transport))
+        bundle = plugin.run(
+            {
+                "op": "fetch",
+                "media": {"media_type": "movie", "imdb_id": "tt0133093", "title": "The Matrix", "title_key": "movie:imdb:tt0133093"},
+                "target_lang": "hu",
+                "options": {"sources": ["wikidata", "anilist", "wikimedia"], "include_wikimedia_prose": True, "season": 1},
+            },
+            None,
+        )
+
+        self.assertEqual(bundle["schema"], "bazarr.context_facts.v1")
+        self.assertEqual(set(bundle["sources_used"]), {"wikidata", "anilist", "wikimedia"})
+        # Compliant Robot-Policy User-Agent sent on every call
+        self.assertTrue(all(ua == USER_AGENT for ua in seen_user_agents))
+        # No SPARQL host queried!
+        self.assertNotIn("query.wikidata.org", seen_hosts)
+
+        names = {e["name"] for e in bundle["entities"]}
+        self.assertIn("Neo", names)
+        self.assertIn("Zion", names)
+        self.assertIn("Kid", names)
+        # Non-diegetic Production & Box office sections were stripped!
+        headings = {s["heading"] for s in bundle["raw_sections"]}
+        self.assertIn("Premise", headings)
+        self.assertNotIn("Production", headings)
+        self.assertNotIn("Box office", headings)
+        self.assertTrue(all("grossed" not in c["summary"].lower() for c in bundle["fact_cards"]))
+
+    def test_anilist_fuzzy_search_requires_confirmation(self):
+        from cs_http import HardenedHttpClient
+
+        def search_transport(_method, _scheme, host, _port, _path, _headers, body, _timeout):
+            self.assertEqual(host, "graphql.anilist.co")
+            return 200, {"X-RateLimit-Remaining": "40"}, json.dumps({
+                "data": {
+                    "Page": {
+                        "media": [
+                            {"id": 16498, "seasonYear": 2013, "format": "TV", "episodes": 25, "title": {"romaji": "Shingeki no Kyojin", "english": "Attack on Titan", "native": "進撃の巨人"}},
+                            {"id": 20958, "seasonYear": 2017, "format": "TV", "episodes": 12, "title": {"romaji": "Shingeki no Kyojin Season 2", "english": "Attack on Titan Season 2", "native": "進撃の巨人 Season 2"}},
+                        ]
+                    }
+                }
+            }).encode("utf-8")
+
+        plugin = self.mod.ContextSourcesPluginImpl(http_client=HardenedHttpClient(transport=search_transport))
+        bundle = plugin.run(
+            {
+                "op": "fetch",
+                "media": {"media_type": "series", "title": "Attack on Titan"},
+                "target_lang": "hu",
+                "options": {"sources": ["anilist"], "confirm_fuzzy": False},
+            },
+            None,
+        )
+        self.assertEqual(bundle["entities"], [])
+        self.assertEqual(len(bundle["fuzzy_candidates"]), 2)
+        self.assertIn("anilist_confirmation_required", bundle["warnings"])
+
+    def test_optional_tmdb_and_embedding_adapters(self):
+        from cs_http import HardenedHttpClient
+
+        def transport(method, _scheme, host, _port, path, headers, body, _timeout):
+            if host == "api.themoviedb.org" and method == "GET":
+                if "language=hu" in path:
+                    return 200, {}, json.dumps({"id": 603, "title": "Mátrix"}).encode("utf-8")
+                return 200, {}, json.dumps({
+                    "id": 603,
+                    "title": "The Matrix",
+                    "credits": {"cast": [{"order": 0, "gender": 2, "character": "Neo"}]},
+                    "external_ids": {"imdb_id": "tt0133093"},
+                }).encode("utf-8")
+            if host == "api.openai.com" and method == "POST":
+                self.assertEqual(headers.get("Authorization"), "Bearer sk-test")
+                req = json.loads(body.decode("utf-8"))
+                return 200, {}, json.dumps({
+                    "data": [
+                        {"index": i, "embedding": [0.1, 0.2, 0.3, 0.4]}
+                        for i in range(len(req["input"]))
+                    ]
+                }).encode("utf-8")
+            if host == "generativelanguage.googleapis.com" and method == "POST":
+                self.assertEqual(headers.get("x-goog-api-key"), "gm-test")
+                req = json.loads(body.decode("utf-8"))
+                return 200, {}, json.dumps({
+                    "embeddings": [{"values": [0.5, 0.5, 0.5, 0.5]} for _ in req["requests"]]
+                }).encode("utf-8")
+            return 404, {}, b"{}"
+
+        plugin = self.mod.ContextSourcesPluginImpl(http_client=HardenedHttpClient(transport=transport))
+
+        # Status reflects disabled embeddings and enabled TMDB cleanly
+        st = plugin.run(
+            {"op": "status", "config": {"enable_tmdb": True}, "secrets": {"tmdb_api_key": "v3key"}},
+            None,
+        )
+        self.assertTrue(st["ok"] and st["tmdb_configured"] and not st["embed_configured"])
+
+        # Optional TMDB fetch
+        res = plugin.run(
+            {
+                "op": "fetch",
+                "config": {"enable_tmdb": True, "enable_wikidata": False, "enable_anilist": False},
+                "secrets": {"tmdb_api_key": "v3key"},
+                "media": {"media_type": "movie", "tmdb_id": 603, "title": "The Matrix"},
+                "target_lang": "hu",
+                "options": {"sources": ["tmdb"]},
+            },
+            None,
+        )
+        self.assertIn("tmdb", res["sources_used"])
+        self.assertEqual(res["tmdb"]["localized_payload"]["title"], "Mátrix")
+
+        # Disabled embeddings degrade gracefully
+        no_emb = plugin.run({"op": "embed", "texts": ["hello"], "config": {"embed_provider": "none"}}, None)
+        self.assertFalse(no_emb["available"])
+
+        # OpenAI embeddings
+        oa = plugin.run(
+            {
+                "op": "embed",
+                "texts": ["Arrakis desert", "Fremen stillsuit"],
+                "config": {"embed_provider": "openai", "embed_dimensions": 4},
+                "secrets": {"embed_api_key": "sk-test"},
+            },
+            None,
+        )
+        self.assertTrue(oa["available"])
+        self.assertEqual(len(oa["vectors"]), 2)
+        self.assertEqual(oa["dimensions"], 4)
+
+        # Gemini embeddings
+        gm = plugin.run(
+            {
+                "op": "embed",
+                "texts": ["Paul Atreides"],
+                "config": {"embed_provider": "gemini", "embed_dimensions": 4},
+                "secrets": {"embed_api_key": "gm-test"},
+            },
+            None,
+        )
+        self.assertTrue(gm["available"])
+        self.assertEqual(gm["model"], "gemini:text-embedding-004")
+
+    def test_sdk_loopback_conformance(self):
+        from bazarr_plugin_sdk.testing import LoopbackHost
+
+        with LoopbackHost(self.mod.ContextSourcesPluginImpl) as host:
+            desc = host.request("describe")
+            self.assertTrue(desc.ok)
+            self.assertEqual(desc.value["id"], "context_sources")
+            self.assertEqual(desc.value["kind_api"], "bazarr.extension.v1")
+            val = host.request("validate", {"config": {"enable_wikimedia": True}})
+            self.assertTrue(val.ok and val.value["valid"])
+            contrib = host.request("contributions", {"config": {}})
+            self.assertTrue(contrib.ok and "media_actions" in contrib.value)
+            mig = host.request("migrate", {"from_version": 1, "settings": {"enable_wikidata": True}})
+            self.assertTrue(mig.ok and mig.value["enable_wikidata"])
+            st = host.request("run", {"request": {"op": "status"}})
+            self.assertTrue(st.ok and st.value["ok"])
+
+
+if __name__ == "__main__":
+    unittest.main()

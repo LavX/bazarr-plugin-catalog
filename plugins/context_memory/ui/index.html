@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="en" data-color-scheme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Context Memory</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="/api/plugins/_sdk/ui-bridge.v1.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <header class="panel-header">
+      <div class="header-top">
+        <div class="header-title-wrap">
+          <h1 id="media-title" class="panel-title">Context Memory</h1>
+          <div id="media-meta" class="panel-meta">Waiting for host context</div>
+        </div>
+        <div class="header-actions">
+          <button id="btn-refresh" type="button" class="btn btn-secondary">Refresh</button>
+        </div>
+      </div>
+
+      <div class="stats-row" aria-label="Memory statistics">
+        <div class="stat-item">
+          <span class="stat-label">Entities</span>
+          <span id="stat-entities" class="stat-value">0</span>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">Glossary</span>
+          <span id="stat-glossary" class="stat-value">0</span>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">Registers</span>
+          <span id="stat-registers" class="stat-value">0</span>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">Fact Cards</span>
+          <span id="stat-facts" class="stat-value">0</span>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">Review Inbox</span>
+          <span id="stat-pending" class="stat-value">0</span>
+        </div>
+      </div>
+
+      <div class="storage-row">
+        <div class="storage-meta">
+          <span class="storage-label">Storage usage</span>
+          <span id="storage-text" class="storage-value">0 KB / 64 MB</span>
+        </div>
+        <div class="storage-track" role="progressbar" aria-label="Context Memory storage usage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="storage-progressbar">
+          <div id="storage-fill" class="storage-fill"></div>
+        </div>
+      </div>
+
+      <div id="drift-banner" class="alert alert-warning hidden" role="alert">
+        <div class="alert-body">
+          <div class="alert-title">External ID drift detected</div>
+          <div id="drift-reason" class="alert-text"></div>
+        </div>
+        <div class="alert-actions">
+          <button id="btn-drift-rebind" type="button" class="btn btn-secondary btn-sm">Re-bind</button>
+          <button id="btn-drift-reset" type="button" class="btn btn-danger btn-sm">Start Fresh</button>
+        </div>
+      </div>
+
+      <div id="feedback-banner" class="alert hidden" role="status">
+        <span id="feedback-text"></span>
+        <button id="btn-feedback-close" type="button" class="btn-link">Dismiss</button>
+      </div>
+    </header>
+
+    <nav class="tab-bar" role="tablist" aria-label="Context Memory sections">
+      <button id="tab-btn-entities" type="button" class="tab-btn active" role="tab" aria-selected="true" aria-controls="panel-entities" data-tab="entities">
+        Entities and Glossary
+      </button>
+      <button id="tab-btn-inbox" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-inbox" data-tab="inbox">
+        Review Inbox <span id="inbox-badge" class="count-pill hidden">0</span>
+      </button>
+      <button id="tab-btn-translate" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-translate" data-tab="translate">
+        Translate
+      </button>
+      <button id="tab-btn-actions" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-actions" data-tab="actions">
+        Actions and Sources
+      </button>
+    </nav>
+
+    <main class="tab-content">
+      <section id="panel-entities" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-entities">
+        <div class="section-block">
+          <div class="section-head">
+            <h2 class="section-title">Characters and Entities</h2>
+            <span id="count-entities" class="muted-count">0 items</span>
+          </div>
+          <div class="inline-form" aria-label="Add entity">
+            <div class="field-group grow">
+              <label for="ent-name">Name</label>
+              <input id="ent-name" type="text" maxlength="60" placeholder="Canonical name">
+            </div>
+            <div class="field-group">
+              <label for="ent-type">Type</label>
+              <select id="ent-type">
+                <option value="person">Person</option>
+                <option value="place">Place</option>
+                <option value="org">Organization</option>
+                <option value="faction">Faction</option>
+                <option value="item">Item</option>
+                <option value="idiom">Idiom</option>
+                <option value="other">Other</option>
+              </select>
+            </div>
+            <div class="field-group">
+              <label for="ent-gender">Gender</label>
+              <select id="ent-gender">
+                <option value="">Unspecified</option>
+                <option value="male">Male</option>
+                <option value="female">Female</option>
+                <option value="non_binary">Non-binary</option>
+              </select>
+            </div>
+            <div class="field-group grow">
+              <label for="ent-role">Role</label>
+              <input id="ent-role" type="text" maxlength="120" placeholder="Lead, Captain, Mentor">
+            </div>
+            <button id="btn-add-entity" type="button" class="btn btn-primary">Add</button>
+          </div>
+          <div id="entities-list" class="item-list"></div>
+        </div>
+
+        <div class="section-block">
+          <div class="section-head">
+            <h2 class="section-title">Glossary Rules</h2>
+            <span id="count-glossary" class="muted-count">0 items</span>
+          </div>
+          <div class="inline-form" aria-label="Add glossary rule">
+            <div class="field-group grow">
+              <label for="gl-source">Source term</label>
+              <input id="gl-source" type="text" maxlength="60" placeholder="e.g. the One">
+            </div>
+            <div class="field-group grow">
+              <label for="gl-target">Target term</label>
+              <input id="gl-target" type="text" maxlength="60" placeholder="Canonical translation">
+            </div>
+            <div class="field-group narrow">
+              <label for="gl-src-lang">Source lang</label>
+              <input id="gl-src-lang" type="text" maxlength="12" value="en" placeholder="en">
+            </div>
+            <div class="field-group narrow">
+              <label for="gl-tgt-lang">Target lang</label>
+              <input id="gl-tgt-lang" type="text" maxlength="12" value="hu" placeholder="hu">
+            </div>
+            <div class="field-group check-group">
+              <label class="checkbox-label">
+                <input id="gl-dnt" type="checkbox">
+                <span>Do not translate</span>
+              </label>
+            </div>
+            <button id="btn-add-glossary" type="button" class="btn btn-primary">Add</button>
+          </div>
+          <div id="glossary-list" class="item-list"></div>
+        </div>
+
+        <div class="section-block">
+          <div class="section-head">
+            <h2 class="section-title">Address Register Rules</h2>
+            <span id="count-registers" class="muted-count">0 items</span>
+          </div>
+          <div class="inline-form" aria-label="Add address register rule">
+            <div class="field-group grow">
+              <label for="reg-from">Speaker</label>
+              <input id="reg-from" type="text" maxlength="60" placeholder="From character">
+            </div>
+            <div class="field-group grow">
+              <label for="reg-to">Addressee</label>
+              <input id="reg-to" type="text" maxlength="60" placeholder="To character">
+            </div>
+            <div class="field-group narrow">
+              <label for="reg-lang">Target lang</label>
+              <input id="reg-lang" type="text" maxlength="12" value="hu" placeholder="hu">
+            </div>
+            <div class="field-group">
+              <label for="reg-value">Register</label>
+              <select id="reg-value">
+                <option value="informal">Informal</option>
+                <option value="formal">Formal</option>
+                <option value="honorific">Honorific</option>
+              </select>
+            </div>
+            <button id="btn-add-register" type="button" class="btn btn-primary">Add</button>
+          </div>
+          <div id="registers-list" class="item-list"></div>
+        </div>
+
+        <div class="section-block">
+          <div class="section-head">
+            <h2 class="section-title">Lore Fact Cards</h2>
+            <span id="count-facts" class="muted-count">0 items</span>
+          </div>
+          <div class="inline-form" aria-label="Add fact card">
+            <div class="field-group">
+              <label for="fact-cat">Category</label>
+              <select id="fact-cat">
+                <option value="lore">Lore</option>
+                <option value="faction">Faction</option>
+                <option value="location">Location</option>
+                <option value="rule">Rule</option>
+                <option value="arc">Arc</option>
+                <option value="style">Style</option>
+              </select>
+            </div>
+            <div class="field-group narrow">
+              <label for="fact-season">Season</label>
+              <input id="fact-season" type="number" min="0" max="99" value="0">
+            </div>
+            <div class="field-group grow">
+              <label for="fact-summary">Summary (max 180 chars)</label>
+              <input id="fact-summary" type="text" maxlength="180" placeholder="Concise diegetic lore fact">
+            </div>
+            <button id="btn-add-fact" type="button" class="btn btn-primary">Add</button>
+          </div>
+          <div id="facts-list" class="item-list"></div>
+        </div>
+      </section>
+
+      <section id="panel-inbox" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-btn-inbox">
+        <div class="section-block">
+          <div class="section-head">
+            <h2 class="section-title">Quarantined Candidates</h2>
+            <span id="count-inbox" class="muted-count">0 pending</span>
+          </div>
+          <p class="helper-text">
+            Machine-extracted target terms, external wiki prose, and imported packs stay quarantined here until you approve or pin them.
+          </p>
+          <div id="inbox-list" class="item-list"></div>
+        </div>
+      </section>
+
+      <section id="panel-translate" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-btn-translate">
+        <div class="section-block">
+          <div class="section-head">
+            <h2 class="section-title">Translate with Context Memory</h2>
+            <span id="tr-ai-status" class="muted-count">Checking AI connections</span>
+          </div>
+          <div id="tr-no-ai-banner" class="alert alert-warning hidden" role="status">
+            <div class="alert-body">
+              <div class="alert-title">No AI Subtitle Translator connection configured</div>
+              <div class="alert-text">Configure an enabled AI Subtitle Translator backend in Bazarr settings. Context-aware translation is restricted to AI translator backends.</div>
+            </div>
+          </div>
+          <div class="inline-form" aria-label="Translation configuration">
+            <div class="field-group grow">
+              <label for="tr-source-sub">Source subtitle</label>
+              <select id="tr-source-sub">
+                <option value="">No external subtitle indexed</option>
+              </select>
+            </div>
+            <div class="field-group narrow">
+              <label for="tr-target-lang">Target lang</label>
+              <input id="tr-target-lang" type="text" maxlength="12" value="hu" placeholder="hu">
+            </div>
+            <div class="field-group grow">
+              <label for="tr-connection">AI connection</label>
+              <select id="tr-connection">
+                <option value="">Host default AI connection</option>
+              </select>
+            </div>
+            <div class="field-group grow">
+              <label for="tr-model">Model override</label>
+              <select id="tr-model">
+                <option value="">Connection default</option>
+              </select>
+            </div>
+          </div>
+          <div class="import-block">
+            <label for="tr-custom-cues" class="field-label-block">Optional sample dialogue cues (for dry-run preview without an indexed subtitle)</label>
+            <textarea id="tr-custom-cues" rows="3" placeholder="One cue per line, e.g. Paul Atreides walked across Arrakis."></textarea>
+          </div>
+          <div class="check-row">
+            <label class="checkbox-label">
+              <input id="tr-extract" type="checkbox">
+              <span>Extract new candidate terms into Review Inbox after translation</span>
+            </label>
+          </div>
+          <div class="row-actions">
+            <button id="btn-tr-preview" type="button" class="btn btn-secondary">Preview Context Pack</button>
+            <button id="btn-tr-run" type="button" class="btn btn-primary">Translate with Context Memory</button>
+          </div>
+          <div id="tr-preview-box" class="preview-box hidden">
+            <div class="section-head">
+              <h3 class="preview-title">Context Pack Preview</h3>
+              <span id="tr-preview-stats" class="muted-count">0 tokens</span>
+            </div>
+            <pre id="tr-preview-prompt" class="prompt-pre"></pre>
+          </div>
+          <div id="tr-result-box" class="alert alert-success hidden" role="status">
+            <span id="tr-result-text"></span>
+          </div>
+        </div>
+      </section>
+
+      <section id="panel-actions" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-btn-actions">
+        <div class="section-block">
+          <h2 class="section-title">Enrich from TMDB</h2>
+          <div class="inline-form">
+            <div class="field-group narrow">
+              <label for="tmdb-lang">Target lang</label>
+              <input id="tmdb-lang" type="text" maxlength="12" value="hu" placeholder="hu">
+            </div>
+            <div id="tmdb-season-wrap" class="field-group narrow hidden">
+              <label for="tmdb-season">Max season</label>
+              <input id="tmdb-season" type="number" min="0" max="99" value="0">
+            </div>
+            <button id="btn-tmdb" type="button" class="btn btn-primary">Enrich from TMDB</button>
+          </div>
+          <p class="helper-text">
+            Fetches cast, character genders, cleaned aliases, and localized titles via the optional External Context Sources plugin when TMDB is enabled.
+          </p>
+        </div>
+
+        <div id="prescan-section" class="section-block hidden">
+          <h2 class="section-title">Season Pre-Scan</h2>
+          <div class="inline-form">
+            <div class="field-group">
+              <label for="prescan-season">Season</label>
+              <select id="prescan-season">
+                <option value="0">All seasons</option>
+              </select>
+            </div>
+            <button id="btn-prescan" type="button" class="btn btn-primary">Run Season Pre-Scan</button>
+          </div>
+          <p class="helper-text">
+            Scans local subtitles to find recurring source-side character names across episodes before parallel translation.
+          </p>
+        </div>
+
+        <div class="section-block">
+          <h2 class="section-title">External Sources</h2>
+          <div id="sources-unavailable-note" class="helper-text hidden">
+            Install and enable the optional External Context Sources plugin to fetch Wikidata, AniList, or Wikimedia metadata on demand.
+          </div>
+          <div id="sources-controls" class="hidden">
+            <div class="check-row">
+              <label class="checkbox-label">
+                <input id="src-wikidata" type="checkbox" checked>
+                <span>Wikidata (CC0)</span>
+              </label>
+              <label class="checkbox-label">
+                <input id="src-anilist" type="checkbox">
+                <span>AniList (Anime)</span>
+              </label>
+              <label class="checkbox-label">
+                <input id="src-wikimedia" type="checkbox">
+                <span>Wikimedia REST (Wikipedia prose)</span>
+              </label>
+            </div>
+            <div id="wikimedia-spoiler-notice" class="alert alert-warning hidden">
+              <div class="alert-body">
+                <div class="alert-title">Spoiler notice</div>
+                <div class="alert-text">Wikipedia articles may include late-series plot spoilers. Fetched prose cards are quarantined in the Review Inbox.</div>
+              </div>
+            </div>
+            <div class="inline-form">
+              <div class="field-group narrow">
+                <label for="enrich-lang">Target lang</label>
+                <input id="enrich-lang" type="text" maxlength="12" value="hu" placeholder="hu">
+              </div>
+              <div class="field-group">
+                <label for="enrich-anilist-id">AniList ID (optional)</label>
+                <input id="enrich-anilist-id" type="number" min="1" placeholder="Exact ID">
+              </div>
+              <button id="btn-enrich" type="button" class="btn btn-primary">Enrich from External Sources</button>
+            </div>
+            <div id="fuzzy-candidates-wrap" class="fuzzy-box hidden">
+              <div class="alert-title">Select AniList match to confirm</div>
+              <div id="fuzzy-candidates-list" class="item-list"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="section-block">
+          <h2 class="section-title">Portable JSON Pack</h2>
+          <div class="inline-form">
+            <div class="field-group check-group">
+              <label class="checkbox-label">
+                <input id="export-pinned-only" type="checkbox" checked>
+                <span>Pinned entries only</span>
+              </label>
+            </div>
+            <button id="btn-export" type="button" class="btn btn-secondary">Export JSON Pack</button>
+          </div>
+          <div class="import-block">
+            <label for="import-file" class="field-label-block">Import from file or paste JSON</label>
+            <input id="import-file" type="file" accept=".json,application/json" class="file-input">
+            <textarea id="import-json" rows="4" placeholder='{"schema": "bazarr.context_memory.pack.v1", ...}'></textarea>
+            <div class="row-actions">
+              <button id="btn-import" type="button" class="btn btn-secondary">Import JSON Pack</button>
+            </div>
+          </div>
+          <p class="helper-text">
+            Imported entries land in the Review Inbox so community packs never overwrite pinned translations automatically.
+          </p>
+        </div>
+
+        <div class="section-block danger-zone">
+          <h2 class="section-title">Maintenance and Reset</h2>
+          <div class="row-actions">
+            <button id="btn-compact" type="button" class="btn btn-secondary">Compact Storage</button>
+            <button id="btn-reset-arm" type="button" class="btn btn-danger">Reset Title Memory</button>
+            <span id="reset-confirm-wrap" class="confirm-inline hidden">
+              <span class="confirm-label">Delete all stored entries for this title?</span>
+              <button id="btn-reset-confirm" type="button" class="btn btn-danger btn-sm">Confirm Reset</button>
+              <button id="btn-reset-cancel" type="button" class="btn btn-secondary btn-sm">Cancel</button>
+            </span>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

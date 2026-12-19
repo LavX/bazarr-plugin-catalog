@@ -1,0 +1,1716 @@
+"""Per-Title Context Memory extension plugin for Bazarr+ (bazarr.extension.v1).
+
+Pure Python (py3-none-any), zero network permission, zero secrets, zero native ML wheels.
+Runs directly on frozen Bazarr+ v2.8.3-rc1 and bazarr-plugin-sdk v0.3.0 using standard
+HostClient capabilities:
+- host.media.v1: read-only media metadata and subtitle index
+- host.subtitles.v1: read source subtitles and write translated subtitles atomically
+- host.ai_transform.v1: AI-only translation and out-of-band extraction/distillation
+  (structurally restricted by the host to ai_translator.backend.v1 connections)
+- host.plugins.v1: optional discovery and RPC to context_sources (provides context_sources.v1)
+- host.jobs.v1 / host.events.v1: optional background tasks and event subscriptions
+"""
+
+from __future__ import annotations
+
+import base64
+import os
+import sys
+from pathlib import Path
+from typing import Any, Mapping
+
+from bazarr_plugin_sdk import HostClient, PluginContext
+from bazarr_plugin_sdk.contributions import empty_contributions
+from bazarr_plugin_sdk.errors import INVALID_CONFIG, NOT_FOUND, PluginError
+from bazarr_plugin_sdk.extension.v1 import KIND_API, ExtensionPlugin
+
+# Ensure sibling helper modules in the plugin bundle directory are importable even
+# when loaded via importlib.util.spec_from_file_location in standalone tests.
+_BUNDLE_DIR = str(Path(__file__).resolve().parent)
+if _BUNDLE_DIR not in sys.path:
+    sys.path.insert(0, _BUNDLE_DIR)
+
+from cm_matching import harvest_human_sub_glossary, mine_season_prescan_entities  # noqa: E402
+from cm_retrieval import (  # noqa: E402
+    build_context_pack,
+    distill_external_prose_via_llm,
+    extract_candidates_via_llm,
+    index_card_vectors,
+    query_batch_notes,
+    resolve_token_budget,
+)
+from cm_security import MAX_EPISODE_BLURB_CHARS, clean_text, normalize_lang  # noqa: E402
+from cm_storage import (  # noqa: E402
+    HARD_CAP_BYTES,
+    LIMIT_BYTES,
+    PACK_SCHEMA,
+    WARN_BYTES,
+    ContextMemoryStore,
+    canonical_title_key,
+)
+from cm_subtitles import (  # noqa: E402
+    parse_subtitle,
+    render_translation_system_prompt,
+    serialize_subtitle,
+    subtitle_bytes_from_host_result,
+)
+from cm_tmdb import parse_raw_tmdb_response  # noqa: E402
+
+PLUGIN_ID = "context_memory"
+PLUGIN_VERSION = "1.0.0"
+SOURCES_CAPABILITY = "context_sources.v1"
+
+DEFAULT_CONFIG: dict[str, Any] = {
+    "auto_translate_opt_in": False,
+    "default_token_budget": 550,
+    "enable_llm_extraction": False,
+    "enable_vector_retrieval": True,
+    "enable_batch_recall": False,
+    "vector_dimensions": 512,
+    "default_connection_id": "",
+    "default_model_override": "",
+    "translation_chunk_size": 40,
+}
+
+
+def _unwrap_request(request: dict[str, Any] | None) -> dict[str, Any]:
+    """Accept flat requests as well as nested {'media': ..., 'payload': {...}} envelopes."""
+    raw = dict(request or {})
+    nested = raw.get("payload")
+    if isinstance(nested, dict):
+        merged = dict(nested)
+        for key, value in raw.items():
+            if key == "payload":
+                continue
+            if value is not None or key not in merged:
+                merged[key] = value
+        return merged
+    return raw
+
+
+def _media_from_target(target: Mapping[str, Any] | None, extra: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Build a canonical media identity dict from a host target and optional extra fields."""
+    media = dict(extra or {})
+    if not isinstance(target, Mapping):
+        return media
+    mtype = str(target.get("media_type") or media.get("media_type") or "").strip().lower()
+    raw_id = target.get("id")
+    arr_id = target.get("arr_instance_id")
+    if mtype:
+        media["media_type"] = mtype
+    if arr_id is not None and media.get("arr_instance_id") is None:
+        media["arr_instance_id"] = arr_id
+    if raw_id is not None:
+        if mtype == "movie":
+            media.setdefault("radarr_id", raw_id)
+            media.setdefault("media_id", raw_id)
+        elif mtype == "series":
+            media.setdefault("sonarr_series_id", raw_id)
+            media.setdefault("media_id", raw_id)
+        elif mtype == "episode":
+            media.setdefault("sonarr_episode_id", raw_id)
+            media.setdefault("media_id", raw_id)
+        elif mtype == "source":
+            media.setdefault("source_item_id", raw_id)
+            media.setdefault("media_id", raw_id)
+        elif mtype in ("sports", "sports_event"):
+            media.setdefault("sportarr_event_id", raw_id)
+            media.setdefault("media_id", raw_id)
+        else:
+            media.setdefault("media_id", raw_id)
+    return media
+
+
+class ContextMemoryStorePlugin(ExtensionPlugin):
+    """Per-Title Context Memory extension plugin (bazarr.extension.v1) with bundled sandboxed UI."""
+
+    kind_apis = (KIND_API,)
+    max_in_flight = 4
+
+    def __init__(self, *, data_dir: str | Path | None = None) -> None:
+        self._explicit_data_dir = Path(data_dir) if data_dir is not None else None
+        self._stores: dict[str, ContextMemoryStore] = {}
+
+    def _get_store(self, ctx: PluginContext | None = None) -> ContextMemoryStore:
+        raw_dir: str | Path | None = self._explicit_data_dir
+        if raw_dir is None and ctx is not None and getattr(ctx, "data_dir", None):
+            raw_dir = ctx.data_dir
+        if raw_dir is None:
+            env_dir = os.environ.get("BAZARR_PLUGIN_DATA_DIR")
+            if env_dir:
+                raw_dir = env_dir
+        if raw_dir is None:
+            raise RuntimeError("data_dir is required for context_memory")
+        key = str(Path(raw_dir).resolve())
+        store = self._stores.get(key)
+        if store is None:
+            store = ContextMemoryStore(key)
+            self._stores[key] = store
+        return store
+
+    def _normalize_config(self, config: dict[str, Any] | None) -> dict[str, Any]:
+        merged = {**DEFAULT_CONFIG, **(config or {})}
+        merged["auto_translate_opt_in"] = bool(merged["auto_translate_opt_in"])
+        merged["enable_llm_extraction"] = bool(merged["enable_llm_extraction"])
+        merged["enable_vector_retrieval"] = bool(merged["enable_vector_retrieval"])
+        merged["enable_batch_recall"] = bool(merged["enable_batch_recall"])
+        try:
+            budget = int(merged.get("default_token_budget") or 550)
+        except (TypeError, ValueError):
+            budget = 550
+        merged["default_token_budget"] = max(120, min(budget, 1000))
+        try:
+            dims = int(merged.get("vector_dimensions") or 512)
+        except (TypeError, ValueError):
+            dims = 512
+        merged["vector_dimensions"] = max(64, min(dims, 3072))
+        merged["default_connection_id"] = str(merged.get("default_connection_id") or "").strip()
+        merged["default_model_override"] = str(merged.get("default_model_override") or "").strip()
+        try:
+            chunk = int(merged.get("translation_chunk_size") or 40)
+        except (TypeError, ValueError):
+            chunk = 40
+        merged["translation_chunk_size"] = max(10, min(chunk, 120))
+        return merged
+
+    def _host(self, ctx: PluginContext | None) -> HostClient | None:
+        if ctx is None or not hasattr(ctx, "host_call_sync"):
+            return None
+        return HostClient(ctx)
+
+    # ------------------------------------------------------------------ Optional HostClient bridges
+
+    def _discover_sources_plugin_id(self, ctx: PluginContext | None) -> str | None:
+        host = self._host(ctx)
+        if host is None:
+            return None
+        try:
+            res = host.plugins.list_sync(provides=SOURCES_CAPABILITY, timeout=5.0)
+            for item in res.get("plugins") or []:
+                pid = str(item.get("id") or "").strip()
+                if pid and pid != PLUGIN_ID:
+                    return pid
+        except Exception:
+            return None
+        return None
+
+    def _probe_sources_status(self, ctx: PluginContext | None) -> dict[str, Any]:
+        host = self._host(ctx)
+        if host is None:
+            return {
+                "available": False,
+                "plugin_id": None,
+                "sources_enabled": [],
+                "tmdb_configured": False,
+                "embed_configured": False,
+            }
+        pid = self._discover_sources_plugin_id(ctx)
+        if not pid:
+            return {
+                "available": False,
+                "plugin_id": None,
+                "sources_enabled": [],
+                "tmdb_configured": False,
+                "embed_configured": False,
+            }
+        try:
+            status = host.plugins.call_sync(pid, "run", {"op": "status"}, timeout=8.0)
+            if isinstance(status, dict) and status.get("ok"):
+                src_map = status.get("sources") if isinstance(status.get("sources"), dict) else {}
+                enabled = sorted(k for k, v in src_map.items() if v)
+                return {
+                    "available": True,
+                    "plugin_id": pid,
+                    "sources_enabled": enabled,
+                    "tmdb_configured": bool(status.get("tmdb_configured", False)),
+                    "embed_configured": bool(status.get("embed_configured", False)),
+                    "embed_provider": str(status.get("embed_provider") or "none"),
+                }
+        except Exception:
+            pass
+        return {
+            "available": True,
+            "plugin_id": pid,
+            "sources_enabled": ["wikidata", "anilist"],
+            "tmdb_configured": False,
+            "embed_configured": False,
+        }
+
+    def _make_embed_fn(self, ctx: PluginContext | None, config: dict[str, Any] | None = None):
+        cfg = self._normalize_config(config)
+        if not cfg.get("enable_vector_retrieval", True):
+            return None
+        host = self._host(ctx)
+        if host is None:
+            return None
+        dims = int(cfg.get("vector_dimensions") or 512)
+        cached_pid: dict[str, str | None] = {"pid": None, "probed": False}
+
+        def _embed(texts: list[str]) -> dict[str, Any] | None:
+            if not texts:
+                return {"available": False}
+            if not cached_pid["probed"]:
+                cached_pid["pid"] = self._discover_sources_plugin_id(ctx)
+                cached_pid["probed"] = True
+            pid = cached_pid["pid"]
+            if not pid:
+                return {"available": False}
+            try:
+                res = host.plugins.call_sync(
+                    pid,
+                    "run",
+                    {"op": "embed", "texts": list(texts), "options": {"dimensions": dims}},
+                    timeout=20.0,
+                )
+                return res if isinstance(res, dict) else {"available": False}
+            except Exception:
+                return {"available": False}
+
+        return _embed
+
+    def _make_transform_fn(
+        self,
+        ctx: PluginContext | None,
+        *,
+        config: dict[str, Any] | None = None,
+        connection_id: str | int | None = None,
+        model_override: str | None = None,
+    ):
+        host = self._host(ctx)
+        if host is None:
+            return None
+        cfg = self._normalize_config(config)
+        conn = connection_id or cfg.get("default_connection_id") or None
+        model = model_override or cfg.get("default_model_override") or None
+
+        def _transform(payload: dict[str, Any]) -> dict[str, Any] | None:
+            try:
+                sys_prompt = str(payload.get("system_prompt") or "")
+                if payload.get("json_schema"):
+                    sys_prompt += "\nReturn a single valid JSON object matching the requested schema. No markdown fences or commentary."
+                user_prompt = str(payload.get("user_prompt") or "")
+                res = host.ai_transform.transform_lines_sync(
+                    [user_prompt],
+                    sys_prompt,
+                    task_tag=str(payload.get("task_tag") or "context_memory"),
+                    connection_id=conn,
+                    model_override=model,
+                    timeout=60.0,
+                )
+                if not isinstance(res, dict):
+                    return {"available": False}
+                lines = res.get("lines")
+                if isinstance(lines, list) and lines:
+                    return {"text": "\n".join(str(x) for x in lines), "model": res.get("model") or ""}
+                return res
+            except Exception:
+                return {"available": False}
+
+        return _transform
+
+    def _resolve_host_media(
+        self,
+        ctx: PluginContext | None,
+        target: Mapping[str, Any] | None,
+        fallback_media: Mapping[str, Any] | None = None,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """Resolve media metadata and indexed external subtitles via host.media.v1."""
+        media = _media_from_target(target, fallback_media)
+        subtitles: list[dict[str, Any]] = []
+        host = self._host(ctx)
+        if host is None or not isinstance(target, Mapping):
+            return media, subtitles
+        mtype = str(target.get("media_type") or "").strip().lower()
+        # Frozen host.media.v1 supports episode, movie, sports, source (series targets stay DB-ID keyed).
+        if mtype in ("episode", "movie", "sports", "source") and target.get("id") is not None:
+            try:
+                res = host.media.get_item_sync(target, timeout=10.0)
+                item = res.get("item") if isinstance(res, Mapping) else None
+                if isinstance(item, Mapping):
+                    if item.get("title") and not media.get("title"):
+                        media["title"] = str(item["title"])
+                    if item.get("year") and not media.get("year"):
+                        media["year"] = item["year"]
+                    if item.get("audio_languages") and not media.get("audio_languages"):
+                        media["audio_languages"] = list(item["audio_languages"])
+                    raw_subs = item.get("subtitles")
+                    if isinstance(raw_subs, list):
+                        subtitles = [dict(s) for s in raw_subs if isinstance(s, Mapping)]
+            except Exception:
+                pass
+        return media, subtitles
+
+    def _list_ai_connections(self, ctx: PluginContext | None) -> dict[str, Any]:
+        """List enabled AI translator connections via host.ai_transform.v1 (strictly AI-only)."""
+        host = self._host(ctx)
+        if host is None:
+            return {"available": False, "connections": []}
+        try:
+            res = host.ai_transform.list_connections_sync(timeout=10.0)
+            conns = [dict(c) for c in (res.get("connections") or []) if isinstance(c, Mapping)]
+            return {"available": bool(conns), "connections": conns}
+        except Exception as exc:
+            return {"available": False, "connections": [], "error": str(exc)}
+
+    def _list_connection_models(self, ctx: PluginContext | None, connection_id: str | int) -> list[str]:
+        host = self._host(ctx)
+        if host is None or not connection_id:
+            return []
+        try:
+            res = host.ai_transform.list_models_sync(connection_id, timeout=10.0)
+            raw_models = res.get("models") if isinstance(res, Mapping) else []
+            out: list[str] = []
+            for m in raw_models or []:
+                if isinstance(m, str) and m.strip():
+                    out.append(m.strip())
+                elif isinstance(m, Mapping):
+                    mid = str(m.get("id") or m.get("name") or "").strip()
+                    if mid:
+                        out.append(mid)
+            return out
+        except Exception:
+            return []
+
+    # ------------------------------------------------------------------ ExtensionPlugin lifecycle
+
+    def describe(self) -> dict[str, Any]:
+        return {
+            "id": PLUGIN_ID,
+            "name": "Per-Title Context Memory",
+            "version": PLUGIN_VERSION,
+            "kind_api": KIND_API,
+            "pack_schema": PACK_SCHEMA,
+            "fact_bundle_schema": "bazarr.context_facts.v1",
+            "capabilities": {
+                "structured_glossary": True,
+                "fts5_dual": True,
+                "season_prescan": True,
+                "llm_extraction": True,
+                "vector_rrf": True,
+                "batch_recall": True,
+                "ai_context_translation": True,
+                "bundled_ui": True,
+                "network": False,
+            },
+            "storage_limits": {
+                "warn_bytes": WARN_BYTES,
+                "limit_bytes": LIMIT_BYTES,
+                "hard_cap_bytes": HARD_CAP_BYTES,
+            },
+        }
+
+    def contributions(self, config: dict[str, Any], ctx: PluginContext | None = None) -> dict[str, Any]:
+        del ctx
+        cfg = self._normalize_config(config)
+        contrib = empty_contributions()
+        contrib["media_actions"] = [
+            {
+                "id": "translate_with_context",
+                "label": "Translate with Context Memory",
+                "description": "Translate an existing subtitle using this title's verified glossary, character genders, and T/V registers via your AI Subtitle Translator backend.",
+                "op": "run",
+                "media_types": ["episode", "movie", "source"],
+                "requires_existing_subtitle": True,
+                "group": "Context Memory",
+            },
+            {
+                "id": "bootstrap_context",
+                "label": "Bootstrap Context Memory",
+                "description": "Run local Season Pre-Scan over indexed source subtitles to populate candidate character names and terms.",
+                "op": "run",
+                "media_types": ["episode", "movie", "source"],
+                "requires_existing_subtitle": False,
+                "group": "Context Memory",
+            },
+        ]
+        contrib["subtitle_actions"] = [
+            {
+                "id": "translate_with_context",
+                "label": "Translate with Context Memory",
+                "description": "Translate this subtitle with Per-Title Context Memory injected into the AI translator prompt.",
+                "op": "run",
+                "media_types": ["episode", "movie", "source"],
+                "requires_existing_subtitle": True,
+                "supports_preview": True,
+                "formats": ["srt", "vtt", "ass", "ssa"],
+                "group": "Context Memory",
+            }
+        ]
+        if cfg["auto_translate_opt_in"]:
+            contrib["events"] = [{"event": "media_imported", "priority": 200}]
+        return contrib
+
+    def validate(self, config: dict[str, Any], ctx: PluginContext | None = None) -> dict[str, Any]:
+        raw = config or {}
+        errors: list[dict[str, str]] = []
+        raw_budget = raw.get("default_token_budget", 550)
+        if isinstance(raw_budget, bool) or not isinstance(raw_budget, int) or not (120 <= raw_budget <= 1000):
+            errors.append({"field": "default_token_budget", "message": "Token budget must be an integer between 120 and 1000."})
+        raw_dims = raw.get("vector_dimensions", 512)
+        if isinstance(raw_dims, bool) or not isinstance(raw_dims, int) or not (64 <= raw_dims <= 3072):
+            errors.append({"field": "vector_dimensions", "message": "Vector dimensions must be between 64 and 3072."})
+        raw_chunk = raw.get("translation_chunk_size", 40)
+        if isinstance(raw_chunk, bool) or not isinstance(raw_chunk, int) or not (10 <= raw_chunk <= 120):
+            errors.append({"field": "translation_chunk_size", "message": "Translation chunk size must be between 10 and 120."})
+        return {
+            "valid": not errors,
+            "errors": errors,
+            "contributions": self.contributions(raw, ctx),
+        }
+
+    def migrate(
+        self,
+        from_version: int,
+        settings: dict[str, Any],
+        ctx: PluginContext | None = None,
+    ) -> dict[str, Any]:
+        del from_version, ctx
+        return {**DEFAULT_CONFIG, **(settings or {})}
+
+    def options(
+        self,
+        field: str,
+        config: dict[str, Any],
+        secrets: dict[str, Any],
+        ctx: PluginContext | None = None,
+    ) -> list[dict[str, Any]]:
+        del secrets
+        if field == "default_connection_id":
+            info = self._list_ai_connections(ctx)
+            return [
+                {"value": str(c["id"]), "label": str(c.get("label") or c["id"])}
+                for c in info["connections"]
+                if c.get("enabled", True)
+            ]
+        if field == "default_model_override":
+            conn_id = str((config or {}).get("default_connection_id") or "").strip()
+            if not conn_id:
+                return []
+            return [{"value": m, "label": m} for m in self._list_connection_models(ctx, conn_id)]
+        return []
+
+    def test(
+        self,
+        config: dict[str, Any],
+        secrets: dict[str, Any],
+        ctx: PluginContext | None = None,
+    ) -> dict[str, Any]:
+        del secrets
+        validated = self._normalize_config(config)
+        store = self._get_store(ctx)
+        stats = store.global_stats()
+        ai_info = self._list_ai_connections(ctx)
+        sources = self._probe_sources_status(ctx)
+        return {
+            "ok": True,
+            "message": (
+                f"SQLite WAL store ready ({stats['titles']} titles, {stats['storage']['db_bytes']} bytes; "
+                f"AI connections: {len(ai_info['connections'])}; "
+                f"external sources: {'connected' if sources['available'] else 'offline'})"
+            ),
+            "config": validated,
+            "storage": stats["storage"],
+            "ai_connections": len(ai_info["connections"]),
+            "sources_available": sources["available"],
+        }
+
+    # ------------------------------------------------------------------ ExtensionPlugin entry points
+
+    def run(self, request: dict[str, Any], ctx: PluginContext) -> dict[str, Any]:
+        """Unified extension.v1 run entry point for media actions, subtitle actions, and cross-plugin RPC."""
+        req = _unwrap_request(request)
+        op = str(req.get("op") or req.get("action_id") or req.get("action") or "query").strip().lower()
+        target = req.get("target") if isinstance(req.get("target"), Mapping) else None
+        config = req.get("config") if isinstance(req.get("config"), dict) else {}
+
+        if op in ("translate", "translate_with_context"):
+            return self.translate_with_context(req, ctx, target=target, config=config)
+        if op in ("bootstrap", "bootstrap_context", "prescan"):
+            return self.bootstrap(req, ctx, target=target)
+        if op == "query":
+            return self.query(req, ctx)
+        if op == "preview":
+            return self.preview(req, ctx, target=target)
+        if op == "query_batch":
+            return self.query_batch(req, ctx)
+        if op == "enrich":
+            return self.enrich(req, ctx, target=target)
+        if op in ("ingest", "facts"):
+            return self.ingest(req, ctx)
+        if op == "review":
+            return self.review(req, ctx)
+        if op == "entries":
+            return self.entries(req, ctx, target=target)
+        if op == "connections":
+            return self.connections(req, ctx, target=target)
+        if op == "export_pack":
+            return self.export_pack(req, ctx)
+        if op == "import_pack":
+            return self.import_pack(req, ctx)
+        if op == "extract_candidates":
+            return self.extract_candidates(req, ctx)
+        if op == "compact":
+            return self.compact(req, ctx)
+        if op == "delete_title":
+            return self.delete_title(req, ctx)
+        if op == "status":
+            return self.status(req, ctx)
+        if op == "sources_status":
+            return self.sources_status(req, ctx)
+        raise PluginError(INVALID_CONFIG, f"Unsupported context_memory op '{op}'.")
+
+    def run_action(
+        self,
+        action: str,
+        config: dict[str, Any],
+        secrets: dict[str, Any],
+        ctx: PluginContext | None = None,
+        *,
+        target: dict[str, Any] | None = None,
+        params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Handle both settings_page actions and sandboxed media panel actions."""
+        del secrets
+        req = dict(params or {})
+        req["config"] = config or {}
+        if target is not None:
+            req["target"] = dict(target)
+            req["media"] = _media_from_target(target, req.get("media") if isinstance(req.get("media"), Mapping) else None)
+        act = str(action or req.get("action") or "entries").strip().lower()
+        if act in ("entries", "list"):
+            return self.entries(req, ctx, target=target)
+        if act in ("connections", "translate_options"):
+            return self.connections(req, ctx, target=target)
+        if act == "bootstrap":
+            return self.bootstrap(req, ctx, target=target)
+        if act == "enrich":
+            return self.enrich(req, ctx, target=target)
+        if act in ("ingest", "facts"):
+            return self.ingest(req, ctx)
+        if act == "review":
+            return self.review(req, ctx)
+        if act == "preview":
+            return self.preview(req, ctx, target=target)
+        if act in ("translate", "translate_with_context"):
+            return self.translate_with_context(req, ctx, target=target, config=config)
+        if act == "extract_candidates":
+            return self.extract_candidates(req, ctx)
+        if act == "export_pack":
+            return self.export_pack(req, ctx)
+        if act == "import_pack":
+            return self.import_pack(req, ctx)
+        if act in ("compact", "compact_store"):
+            return self.compact(req, ctx)
+        if act == "delete_title":
+            return self.delete_title(req, ctx)
+        if act == "status":
+            return self.status(req, ctx)
+        if act == "sources_status":
+            return self.sources_status(req, ctx)
+        raise PluginError(INVALID_CONFIG, f"Unsupported panel action '{act}'.")
+
+    def on_task(self, task_id: str, config: dict[str, Any], secrets: dict[str, Any], ctx: PluginContext) -> dict[str, Any]:
+        del secrets
+        if task_id == "compact_store":
+            return self.compact({"force": False, "config": config}, ctx)
+        return {"ok": True, "skipped": True, "task_id": task_id}
+
+    def on_event(self, event: dict[str, Any], config: dict[str, Any], secrets: dict[str, Any], ctx: PluginContext) -> dict[str, Any]:
+        del secrets
+        ev = dict(event or {})
+        name = str(ev.get("event") or "").strip().lower()
+        payload = ev.get("payload") if isinstance(ev.get("payload"), Mapping) else {}
+        if name == "media_imported" and bool((config or {}).get("auto_translate_opt_in", False)):
+            target = payload.get("target") if isinstance(payload.get("target"), Mapping) else None
+            if target is not None:
+                return self.bootstrap({"target": dict(target), "config": config}, ctx, target=target)
+        return {"ok": True, "skipped": True, "event": name}
+
+    def on_webhook(self, request: dict[str, Any], ctx: PluginContext) -> dict[str, Any]:
+        del request, ctx
+        return {"status": 404, "body": {"error": "Webhooks are not enabled."}}
+
+    # ------------------------------------------------------------------ Context-Aware AI Translation
+
+    def connections(
+        self,
+        request: dict[str, Any],
+        ctx: PluginContext | None = None,
+        *,
+        target: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Return enabled AI-only translator connections, models, and indexed external subtitles for target."""
+        req = _unwrap_request(request)
+        tgt = target or (req.get("target") if isinstance(req.get("target"), Mapping) else None)
+        media, subtitles = self._resolve_host_media(ctx, tgt, req.get("media") if isinstance(req.get("media"), Mapping) else None)
+        ai_info = self._list_ai_connections(ctx)
+        requested_conn = str(req.get("connection_id") or "").strip()
+        models: list[str] = []
+        if requested_conn:
+            models = self._list_connection_models(ctx, requested_conn)
+        elif ai_info["connections"]:
+            first_id = str(ai_info["connections"][0].get("id") or "")
+            if first_id:
+                models = self._list_connection_models(ctx, first_id)
+        external_subs = [s for s in subtitles if not s.get("embedded")]
+        return {
+            "ok": True,
+            "available": ai_info["available"],
+            "connections": ai_info["connections"],
+            "models": models,
+            "subtitles": external_subs,
+            "media": media,
+        }
+
+    def translate_with_context(
+        self,
+        request: dict[str, Any],
+        ctx: PluginContext | None = None,
+        *,
+        target: Mapping[str, Any] | None = None,
+        config: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Translate a subtitle using host.ai_transform.v1 with verified Context Memory injected."""
+        req = _unwrap_request(request)
+        cfg = self._normalize_config(config if config is not None else req.get("config"))
+        store = self._get_store(ctx)
+        host = self._host(ctx)
+
+        tgt = target or (req.get("target") if isinstance(req.get("target"), Mapping) else None)
+        media, subtitles = self._resolve_host_media(ctx, tgt, req.get("media") if isinstance(req.get("media"), Mapping) else None)
+        title_key = str(req.get("title_key") or "").strip()
+        if media:
+            title_key, drift = store.ensure_title(media)
+        elif title_key:
+            store.ensure_title({"title_key": title_key, "media_type": "movie", "title": title_key})
+            drift = {"detected": False}
+        else:
+            raise PluginError(INVALID_CONFIG, "A media target or title_key is required for translation.")
+
+        target_lang = normalize_lang(req.get("target_lang") or req.get("target_language") or "")
+        if not target_lang:
+            raise PluginError(INVALID_CONFIG, "target_lang is required for translation.")
+        source_lang = normalize_lang(req.get("source_lang") or req.get("source_language") or "")
+
+        # 1. Load source subtitle cues (from inline content, inline cues, or host.subtitles.v1).
+        parsed = None
+        inline_cues = req.get("source_cues") or req.get("lines")
+        raw_content = req.get("content")
+        raw_b64 = req.get("content_b64")
+        sub_fmt = str(req.get("format") or "srt").lstrip(".").lower()
+        source_sha = str(req.get("source_sub_sha256") or "")
+
+        if isinstance(raw_b64, str) and raw_b64:
+            parsed = parse_subtitle(base64.b64decode(raw_b64), sub_fmt)
+        elif isinstance(raw_content, str) and raw_content.strip():
+            parsed = parse_subtitle(raw_content.encode("utf-8"), sub_fmt)
+        elif isinstance(inline_cues, list) and inline_cues:
+            source_cues = [str(c) for c in inline_cues]
+        else:
+            if host is None or not isinstance(tgt, Mapping):
+                raise PluginError(NOT_FOUND, "No source subtitle or host target available.")
+            sub_ref = req.get("subtitle_ref")
+            if not isinstance(sub_ref, Mapping):
+                external_subs = [s for s in subtitles if not s.get("embedded")]
+                if source_lang:
+                    matching = [s for s in external_subs if normalize_lang(s.get("language") or "") == source_lang]
+                    if matching:
+                        sub_ref = matching[0]
+                if sub_ref is None and external_subs:
+                    sub_ref = external_subs[0]
+            if not isinstance(sub_ref, Mapping):
+                raise PluginError(NOT_FOUND, "No external source subtitle found on this media item.")
+            if not source_lang and sub_ref.get("language"):
+                source_lang = normalize_lang(str(sub_ref["language"]))
+            read_res = host.subtitles.read_sync(tgt, sub_ref, timeout=20.0)
+            raw_bytes, sub_fmt = subtitle_bytes_from_host_result(read_res)
+            parsed = parse_subtitle(raw_bytes, sub_fmt)
+
+        if parsed is not None:
+            source_cues = parsed.cues
+            source_sha = source_sha or parsed.sha256
+        if not source_cues:
+            raise PluginError(NOT_FOUND, "Source subtitle contains no dialogue cues.")
+
+        # 2. Build deterministic sanitized context pack (Layers 1 + 2 + optional v2 hybrid RRF).
+        embed_fn = self._make_embed_fn(ctx, cfg)
+        token_budget = req.get("token_budget") or cfg.get("default_token_budget")
+        context_length = req.get("context_length")
+        season = req.get("season") if req.get("season") is not None else media.get("season")
+        episode = req.get("episode") if req.get("episode") is not None else media.get("episode")
+
+        pack_result = build_context_pack(
+            store,
+            title_key,
+            target_lang,
+            source_cues,
+            source_lang=source_lang,
+            season=season,
+            episode=episode,
+            token_budget=resolve_token_budget(requested_budget=token_budget, context_length=context_length),
+            context_length=context_length,
+            embed_fn=embed_fn,
+        )
+        context_pack = pack_result.get("context_pack") or {}
+        system_prompt = render_translation_system_prompt(
+            context_pack,
+            source_lang=source_lang,
+            target_lang=target_lang,
+            title=str(media.get("title") or ""),
+        )
+
+        # Dry-run preview returns context pack + rendered prompt without calling LLM or writing disk.
+        if bool(req.get("dry_run", False)):
+            return {
+                "ok": True,
+                "dry_run": True,
+                "title_key": title_key,
+                "source_lang": source_lang,
+                "target_lang": target_lang,
+                "cue_count": len(source_cues),
+                "context_pack": context_pack,
+                "stats": pack_result.get("stats") or {},
+                "system_prompt_preview": system_prompt,
+                "drift": drift if drift.get("detected") else None,
+            }
+
+        # 3. Call frozen host.ai_transform.v1 (strictly AI translator backends; google_translate/lingarr impossible).
+        if host is None:
+            raise PluginError(INVALID_CONFIG, "Host AI transform capability is not available.")
+
+        connection_id = req.get("connection_id") or cfg.get("default_connection_id") or None
+        model_override = req.get("model_override") or cfg.get("default_model_override") or None
+        chunk_size = int(req.get("chunk_size") or cfg.get("translation_chunk_size") or 40)
+
+        ai_res = host.ai_transform.transform_lines_sync(
+            source_cues,
+            system_prompt,
+            language=target_lang,
+            task_tag="context_memory_translate",
+            connection_id=connection_id,
+            model_override=model_override,
+            chunk_size=chunk_size,
+            overlap_context=2,
+            media={"title": str(media.get("title") or ""), "media_type": str(media.get("media_type") or "")},
+            timeout=600.0,
+        )
+        translated_cues = [str(line) for line in (ai_res.get("lines") or [])]
+        if len(translated_cues) != len(source_cues):
+            raise PluginError(
+                INVALID_CONFIG,
+                f"AI translator returned {len(translated_cues)} lines for {len(source_cues)} source cues.",
+            )
+
+        # 4. Reassemble subtitle and write atomically via host.subtitles.v1 when requested.
+        written_info: dict[str, Any] | None = None
+        output_text = serialize_subtitle(parsed, translated_cues) if parsed is not None else "\n".join(translated_cues)
+        should_write = bool(req.get("write", True)) and isinstance(tgt, Mapping) and parsed is not None
+        if should_write:
+            out_b64 = base64.b64encode(output_text.encode("utf-8")).decode("ascii")
+            written_info = dict(
+                host.subtitles.write_sync(
+                    tgt,
+                    content_b64=out_b64,
+                    language=target_lang,
+                    hi=bool(req.get("hi", False)),
+                    forced=bool(req.get("forced", False)),
+                    format=parsed.fmt,
+                    create_backup=True,
+                    history_note="Translated with Per-Title Context Memory",
+                    timeout=30.0,
+                )
+            )
+
+        # 5. Optional post-translation candidate extraction (explicit opt-in, ALWAYS quarantined in Review Inbox).
+        extraction_result: dict[str, Any] | None = None
+        if bool(req.get("extract_candidates", False)):
+            extraction_result = self.extract_candidates(
+                {
+                    "title_key": title_key,
+                    "media": media,
+                    "source_lang": source_lang,
+                    "target_lang": target_lang,
+                    "source_cues": source_cues,
+                    "translated_cues": translated_cues,
+                    "season": season or 0,
+                    "episode": episode or 0,
+                    "source_sub_sha256": source_sha,
+                    "model_id": str(ai_res.get("model") or model_override or ""),
+                    "use_llm": bool(cfg.get("enable_llm_extraction", False) or req.get("use_llm", False)),
+                    "connection_id": connection_id,
+                    "model_override": model_override,
+                    "config": cfg,
+                },
+                ctx,
+            )
+
+        return {
+            "ok": True,
+            "title_key": title_key,
+            "source_lang": source_lang,
+            "target_lang": target_lang,
+            "cue_count": len(translated_cues),
+            "written": bool(written_info is not None),
+            "write_result": written_info,
+            "model": str(ai_res.get("model") or model_override or ""),
+            "connection_id": str(ai_res.get("connection_id") or connection_id or ""),
+            "context_pack_stats": pack_result.get("stats") or {},
+            "context_pack": context_pack,
+            "translated_cues": translated_cues if not should_write else translated_cues[:20],
+            "extraction": extraction_result,
+        }
+
+    # ------------------------------------------------------------------ Core memory operations
+
+    def status(self, request: dict[str, Any], ctx: PluginContext | None = None) -> dict[str, Any]:
+        del request
+        store = self._get_store(ctx)
+        stats = store.global_stats()
+        sources = self._probe_sources_status(ctx)
+        ai_info = self._list_ai_connections(ctx)
+        return {
+            "ok": True,
+            "plugin_id": PLUGIN_ID,
+            "version": PLUGIN_VERSION,
+            "titles": stats["titles"],
+            "entities": stats["entities"],
+            "glossary": stats["glossary"],
+            "fact_cards": stats["fact_cards"],
+            "fact_vectors": stats["fact_vectors"],
+            "storage": stats["storage"],
+            "sources_available": sources["available"],
+            "sources_plugin_id": sources["plugin_id"],
+            "sources_enabled": sources["sources_enabled"],
+            "tmdb_configured": sources["tmdb_configured"],
+            "embed_configured": sources["embed_configured"],
+            "ai_available": ai_info["available"],
+            "ai_connections": len(ai_info["connections"]),
+        }
+
+    def sources_status(self, request: dict[str, Any], ctx: PluginContext | None = None) -> dict[str, Any]:
+        del request
+        sources = self._probe_sources_status(ctx)
+        return {"ok": True, **sources}
+
+    def query(self, request: dict[str, Any], ctx: PluginContext | None = None) -> dict[str, Any]:
+        req = _unwrap_request(request)
+        store = self._get_store(ctx)
+        media = dict(req.get("media") or req.get("media_identity") or {})
+        title_key = str(req.get("title_key") or "").strip()
+        if not title_key:
+            title_key = canonical_title_key(media)
+        if media:
+            title_key, drift = store.ensure_title(media)
+        else:
+            drift = {"detected": False}
+
+        config = req.get("config") or {}
+        embed_fn = self._make_embed_fn(ctx, config)
+        token_budget = req.get("token_budget") or config.get("default_token_budget")
+        context_length = req.get("context_length")
+
+        result = build_context_pack(
+            store,
+            title_key,
+            str(req.get("target_lang") or req.get("target_language") or ""),
+            list(req.get("cues") or req.get("cue_sample") or req.get("lines") or []),
+            source_lang=str(req.get("source_lang") or req.get("source_language") or ""),
+            season=req.get("season") if req.get("season") is not None else media.get("season"),
+            episode=req.get("episode") if req.get("episode") is not None else media.get("episode"),
+            token_budget=token_budget,
+            context_length=context_length,
+            embed_fn=embed_fn,
+        )
+        if drift.get("detected"):
+            result["drift"] = drift
+        return result
+
+    def preview(
+        self,
+        request: dict[str, Any],
+        ctx: PluginContext | None = None,
+        *,
+        target: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Dry-run context_pack resolution with token budget and warnings (no LLM calls)."""
+        req = _unwrap_request(request)
+        store = self._get_store(ctx)
+        tgt = target or (req.get("target") if isinstance(req.get("target"), Mapping) else None)
+        media, subtitles = self._resolve_host_media(ctx, tgt, req.get("media") or req.get("media_identity"))
+        title_key = str(req.get("title_key") or "").strip() or canonical_title_key(media)
+        if media:
+            title_key, _ = store.ensure_title(media)
+
+        cues = list(req.get("cues") or req.get("cue_sample") or req.get("lines") or [])
+        source_lang = str(req.get("source_lang") or req.get("source_language") or "")
+
+        # Optionally sample cues from an indexed subtitle on the target if caller passed none.
+        host = self._host(ctx)
+        if not cues and host is not None and isinstance(tgt, Mapping):
+            sub_ref = req.get("subtitle_ref")
+            if not isinstance(sub_ref, Mapping):
+                ext_subs = [s for s in subtitles if not s.get("embedded")]
+                if ext_subs:
+                    sub_ref = ext_subs[0]
+            if isinstance(sub_ref, Mapping):
+                try:
+                    read_res = host.subtitles.read_sync(tgt, sub_ref, timeout=15.0)
+                    raw_bytes, fmt = subtitle_bytes_from_host_result(read_res)
+                    parsed = parse_subtitle(raw_bytes, fmt)
+                    cues = parsed.cues
+                    if not source_lang and sub_ref.get("language"):
+                        source_lang = str(sub_ref["language"])
+                except Exception:
+                    pass
+
+        config = req.get("config") or {}
+        token_budget = req.get("token_budget") or config.get("default_token_budget")
+        context_length = req.get("context_length")
+        return build_context_pack(
+            store,
+            title_key,
+            str(req.get("target_lang") or req.get("target_language") or ""),
+            cues,
+            source_lang=source_lang,
+            season=req.get("season") if req.get("season") is not None else media.get("season"),
+            episode=req.get("episode") if req.get("episode") is not None else media.get("episode"),
+            token_budget=resolve_token_budget(requested_budget=token_budget, context_length=context_length),
+            context_length=context_length,
+            embed_fn=self._make_embed_fn(ctx, config),
+        )
+
+    def query_batch(self, request: dict[str, Any], ctx: PluginContext | None = None) -> dict[str, Any]:
+        """v2 Tier B per-batch user-message lore recall (never mutates system prompts)."""
+        req = _unwrap_request(request)
+        store = self._get_store(ctx)
+        media = dict(req.get("media") or req.get("media_identity") or {})
+        title_key = str(req.get("title_key") or "").strip() or canonical_title_key(media)
+        config = req.get("config") or {}
+        return query_batch_notes(
+            store,
+            title_key,
+            dict(req.get("batches") or {}),
+            season=req.get("season") if req.get("season") is not None else media.get("season"),
+            episode=req.get("episode") if req.get("episode") is not None else media.get("episode"),
+            static_notes=list(req.get("static_notes") or []),
+            embed_fn=self._make_embed_fn(ctx, config),
+        )
+
+    def _ingest_tmdb_payload(
+        self,
+        store: ContextMemoryStore,
+        title_key: str,
+        media: Mapping[str, Any],
+        tmdb_raw: dict[str, Any],
+        *,
+        source_lang: str,
+        target_lang: str,
+        max_season: int | None,
+    ) -> dict[str, int]:
+        added = {"entities": 0, "glossary": 0, "fact_cards": 0}
+        tmdb = parse_raw_tmdb_response(
+            tmdb_raw,
+            media_type=str(media.get("media_type") or media.get("type") or "movie"),
+            max_season=max_season,
+        )
+        for item in tmdb.get("entities") or tmdb.get("cast") or []:
+            if not isinstance(item, dict):
+                continue
+            eid = store.upsert_entity(
+                title_key,
+                str(item.get("name") or item.get("canonical_name") or ""),
+                entity_type=str(item.get("entity_type") or "person"),
+                gender=str(item.get("gender") or ""),
+                role=str(item.get("role") or ""),
+                short_desc=str(item.get("short_desc") or ""),
+                prominence=float(item.get("prominence") or item.get("episode_count") or 1.0),
+                trust_tier="metadata",
+                origin="metadata",
+                source_kind="tmdb",
+                license_info="TMDB API",
+                aliases=item.get("aliases"),
+            )
+            if eid is not None:
+                added["entities"] += 1
+
+        for ep_item in tmdb.get("episodes") or []:
+            if not isinstance(ep_item, dict):
+                continue
+            ep_overview = clean_text(ep_item.get("overview") or "", max_chars=MAX_EPISODE_BLURB_CHARS)
+            if ep_overview:
+                s_num = int(ep_item.get("season") or 0)
+                e_num = int(ep_item.get("episode") or 0)
+                ep_title = clean_text(ep_item.get("title") or "", max_chars=60)
+                prefix = f"S{s_num:02d}E{e_num:02d} {ep_title}: " if ep_title else f"S{s_num:02d}E{e_num:02d}: "
+                fid = store.upsert_fact_card(
+                    title_key,
+                    clean_text(f"{prefix}{ep_overview}", max_chars=180),
+                    category="episode",
+                    season_from=s_num,
+                    episode_from=e_num,
+                    trust_tier="metadata",
+                    origin="metadata",
+                    source_kind="tmdb",
+                    license_info="TMDB API",
+                )
+                if fid is not None:
+                    added["fact_cards"] += 1
+
+        if target_lang and tmdb.get("localized_title") and media.get("title"):
+            loc_title = str(tmdb["localized_title"])
+            src_title = str(media["title"])
+            if loc_title.strip() and loc_title.strip().lower() != src_title.strip().lower():
+                gid = store.upsert_glossary_rule(
+                    title_key,
+                    src_title,
+                    target_lang,
+                    target_term=loc_title,
+                    source_lang=source_lang,
+                    trust_tier="metadata",
+                    origin="metadata",
+                    source_kind="tmdb",
+                    license_info="TMDB API",
+                    note="Localized title",
+                )
+                if gid is not None:
+                    added["glossary"] += 1
+        return added
+
+    def bootstrap(
+        self,
+        request: dict[str, Any],
+        ctx: PluginContext | None = None,
+        *,
+        target: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Bootstrap a title from local metadata, host.subtitles.v1 Season Pre-Scan, reference subs, and optional TMDB."""
+        req = _unwrap_request(request)
+        store = self._get_store(ctx)
+        tgt = target or (req.get("target") if isinstance(req.get("target"), Mapping) else None)
+        media, subtitles = self._resolve_host_media(ctx, tgt, req.get("media") or req.get("media_identity"))
+        title_key, drift = store.ensure_title(media)
+        warnings: list[str] = []
+        if drift.get("detected"):
+            warnings.append(f"External ID drift detected: {drift.get('reason')}")
+
+        added = {"entities": 0, "glossary": 0, "fact_cards": 0, "candidates": 0}
+        target_lang = normalize_lang(req.get("target_lang") or req.get("target_language") or "")
+        source_lang = normalize_lang(
+            req.get("source_lang") or media.get("original_language") or media.get("original_lang") or ""
+        )
+        max_season = req.get("season") if req.get("season") is not None else media.get("season")
+        max_season_int = int(max_season) if isinstance(max_season, int) else None
+
+        # 1. Optional TMDB credits (inline caller bundle or via optional context_sources plugin).
+        tmdb_fetched = False
+        tmdb_raw = req.get("tmdb") or req.get("tmdb_bundle")
+        if isinstance(tmdb_raw, dict) and tmdb_raw:
+            counts = self._ingest_tmdb_payload(
+                store, title_key, media, tmdb_raw,
+                source_lang=source_lang, target_lang=target_lang, max_season=max_season_int,
+            )
+            for k, v in counts.items():
+                added[k] += v
+            tmdb_fetched = True
+        elif req.get("include_tmdb", False):
+            host = self._host(ctx)
+            pid = self._discover_sources_plugin_id(ctx)
+            if host is not None and pid:
+                try:
+                    res = host.plugins.call_sync(
+                        pid,
+                        "run",
+                        {
+                            "op": "fetch",
+                            "media": media,
+                            "target_lang": target_lang or "en",
+                            "options": {"sources": ["tmdb"], "source_lang": source_lang},
+                        },
+                        timeout=25.0,
+                    )
+                    if isinstance(res, dict) and isinstance(res.get("tmdb"), dict):
+                        tm = res["tmdb"]
+                        tmdb_envelope = {
+                            "details": tm.get("raw_payload") or {},
+                            "localized_details": tm.get("localized_payload"),
+                        }
+                        counts = self._ingest_tmdb_payload(
+                            store, title_key, media, tmdb_envelope,
+                            source_lang=source_lang, target_lang=target_lang, max_season=max_season_int,
+                        )
+                        for k, v in counts.items():
+                            added[k] += v
+                        tmdb_fetched = True
+                    else:
+                        warnings.append("tmdb_metadata_unavailable")
+                except Exception:
+                    warnings.append("tmdb_metadata_unavailable")
+            else:
+                warnings.append("tmdb_metadata_unavailable")
+
+        # 2. Season Pre-Scan deterministic cue entity mining across local source subtitles.
+        prescan_episodes = list(req.get("prescan_episodes") or [])
+        if not prescan_episodes and isinstance(req.get("source_subtitles"), list):
+            for raw_sub in req["source_subtitles"]:
+                if not isinstance(raw_sub, dict):
+                    continue
+                cues = raw_sub.get("cues") or raw_sub.get("lines") or []
+                if not cues:
+                    continue
+                prescan_episodes.append({
+                    "season": int(raw_sub.get("season") or 0),
+                    "episode": int(raw_sub.get("episode") or 0),
+                    "source_sub_sha256": str(raw_sub.get("source_sub_sha256") or raw_sub.get("sha256") or ""),
+                    "source_lang": str(raw_sub.get("source_lang") or raw_sub.get("language") or raw_sub.get("lang") or source_lang),
+                    "cues": list(cues),
+                })
+
+        # Auto-read indexed external subtitle from host.subtitles.v1 when caller did not pass cues.
+        host = self._host(ctx)
+        if not prescan_episodes and host is not None and isinstance(tgt, Mapping):
+            ext_subs = [s for s in subtitles if not s.get("embedded")]
+            if ext_subs:
+                chosen = ext_subs[0]
+                if source_lang:
+                    for s in ext_subs:
+                        if normalize_lang(s.get("language") or "") == source_lang:
+                            chosen = s
+                            break
+                try:
+                    read_res = host.subtitles.read_sync(tgt, chosen, timeout=15.0)
+                    raw_bytes, fmt = subtitle_bytes_from_host_result(read_res)
+                    parsed = parse_subtitle(raw_bytes, fmt)
+                    if parsed.cues:
+                        prescan_episodes.append({
+                            "season": int(media.get("season") or 0),
+                            "episode": int(media.get("episode") or 0),
+                            "source_sub_sha256": parsed.sha256,
+                            "source_lang": normalize_lang(str(chosen.get("language") or source_lang)),
+                            "cues": parsed.cues,
+                        })
+                except Exception:
+                    warnings.append("host_subtitle_read_unavailable")
+
+        if prescan_episodes:
+            for ep in prescan_episodes:
+                sha = str(ep.get("source_sub_sha256") or "")
+                s_num = int(ep.get("season") or 0)
+                e_num = int(ep.get("episode") or 0)
+                if sha and (s_num or e_num):
+                    store.mark_episode_candidates_stale(title_key, s_num, e_num, sha)
+            mined = mine_season_prescan_entities(prescan_episodes)
+            for item in mined:
+                eid = store.upsert_entity(
+                    title_key,
+                    item["canonical_name"],
+                    entity_type=item["entity_type"],
+                    prominence=float(item["mentions"]),
+                    trust_tier=item["trust_tier"],
+                    origin="prescan",
+                    source_kind="season_prescan",
+                    distinct_episodes=item["distinct_episodes"],
+                    aliases=item["aliases"],
+                    source_sub_sha256=(item["source_sub_shas"][0] if item["source_sub_shas"] else ""),
+                )
+                if eid is not None:
+                    if item["trust_tier"] == "candidate":
+                        added["candidates"] += 1
+                    else:
+                        added["entities"] += 1
+
+        # 3. Trusted non-AI human reference subtitle glossary harvesting.
+        reference_subs = list(req.get("reference_subs") or [])
+        if reference_subs:
+            current = store.get_title_entries(title_key)
+            known_names = [
+                e["name"]
+                for e in current["entities"]
+                if e["trust_tier"] in ("pinned", "metadata", "human_sub", "promoted")
+            ]
+            for ref in reference_subs:
+                if not isinstance(ref, dict):
+                    continue
+                harvested = harvest_human_sub_glossary(
+                    known_names,
+                    list(ref.get("source_cues") or []),
+                    list(ref.get("target_cues") or []),
+                    str(ref.get("source_lang") or source_lang),
+                    str(ref.get("target_lang") or target_lang),
+                )
+                for g in harvested:
+                    gid = store.upsert_glossary_rule(
+                        title_key,
+                        g["source_term"],
+                        g["target_lang"],
+                        target_term=g["target_term"],
+                        source_lang=g["source_lang"],
+                        dnt=g["dnt"],
+                        note=g["note"],
+                        trust_tier="human_sub",
+                        origin="human_sub",
+                        source_kind="reference_sub",
+                    )
+                    if gid is not None:
+                        added["glossary"] += 1
+
+        # 4. Lazy vector indexing when > 30 approved cards and optional embeddings are configured.
+        embed_fn = self._make_embed_fn(ctx, req.get("config"))
+        if embed_fn is not None and req.get("index_vectors", True):
+            index_card_vectors(store, title_key, embed_fn)
+
+        return {
+            "ok": True,
+            "title_key": title_key,
+            "tmdb_fetched": tmdb_fetched,
+            "prescan_episodes": len(prescan_episodes),
+            "added": added,
+            "drift": drift,
+            "warnings": warnings,
+        }
+
+    def enrich(
+        self,
+        request: dict[str, Any],
+        ctx: PluginContext | None = None,
+        *,
+        target: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Optional external enrichment via host.plugins.v1 -> context_sources (keeping context_memory zero-network)."""
+        req = _unwrap_request(request)
+        store = self._get_store(ctx)
+        tgt = target or (req.get("target") if isinstance(req.get("target"), Mapping) else None)
+        media, _ = self._resolve_host_media(ctx, tgt, req.get("media") or req.get("media_identity"))
+        title_key = str(req.get("title_key") or "").strip()
+        if media:
+            title_key, _ = store.ensure_title(media)
+            media["title_key"] = title_key
+        elif not title_key:
+            return {
+                "ok": False,
+                "error": "missing_media_identity",
+                "sources_used": [],
+                "ingested": {},
+                "fuzzy_candidates": [],
+                "warnings": [],
+            }
+
+        host = self._host(ctx)
+        pid = self._discover_sources_plugin_id(ctx)
+        if host is None or not pid:
+            return {
+                "ok": False,
+                "error": "context_sources_unavailable",
+                "sources_used": [],
+                "ingested": {"entities": 0, "glossary": 0, "registers": 0, "fact_cards": 0},
+                "fuzzy_candidates": [],
+                "warnings": ["context_sources_unavailable"],
+            }
+
+        target_lang = str(req.get("target_lang") or req.get("target_language") or "")
+        fetch_options: dict[str, Any] = {
+            "sources": list(req.get("sources") or ["wikidata", "anilist"]),
+            "include_wikimedia_prose": bool(req.get("include_wikimedia_prose", False)),
+            "confirm_fuzzy": bool(req.get("confirm_fuzzy", False)),
+        }
+        if req.get("season") is not None:
+            fetch_options["season"] = req["season"]
+        if req.get("anilist_id") is not None:
+            fetch_options["anilist_id"] = req["anilist_id"]
+        if req.get("source_lang"):
+            fetch_options["source_lang"] = req["source_lang"]
+
+        try:
+            bundle = host.plugins.call_sync(
+                pid,
+                "run",
+                {
+                    "op": "fetch",
+                    "media": media,
+                    "target_lang": target_lang,
+                    "options": fetch_options,
+                },
+                timeout=35.0,
+            )
+        except Exception as exc:
+            return {
+                "ok": False,
+                "error": str(exc),
+                "sources_used": [],
+                "ingested": {"entities": 0, "glossary": 0, "registers": 0, "fact_cards": 0},
+                "fuzzy_candidates": [],
+                "warnings": [f"context_sources_error:{exc}"],
+            }
+
+        if not isinstance(bundle, dict):
+            return {
+                "ok": False,
+                "error": "invalid_context_sources_response",
+                "sources_used": [],
+                "ingested": {"entities": 0, "glossary": 0, "registers": 0, "fact_cards": 0},
+                "fuzzy_candidates": [],
+                "warnings": ["invalid_context_sources_response"],
+            }
+
+        ing = self.ingest(
+            {
+                "title_key": title_key,
+                "media": media,
+                "bundle": bundle,
+                "distill_prose": bool(req.get("distill_prose", False)),
+                "config": req.get("config"),
+                "target_lang": target_lang,
+            },
+            ctx,
+        )
+        return {
+            "ok": bool(ing.get("ok")),
+            "title_key": title_key,
+            "sources_used": list(bundle.get("sources_used") or []),
+            "ingested": ing.get("ingested") or {"entities": 0, "glossary": 0, "registers": 0, "fact_cards": 0},
+            "fuzzy_candidates": list(bundle.get("fuzzy_candidates") or []),
+            "warnings": sorted(set(list(ing.get("warnings") or []) + list(bundle.get("warnings") or []))),
+        }
+
+    def facts(self, request: dict[str, Any], ctx: PluginContext | None = None) -> dict[str, Any]:
+        """Alias forwarding straight to ingest()."""
+        return self.ingest(request, ctx)
+
+    def ingest(self, request: dict[str, Any], ctx: PluginContext | None = None) -> dict[str, Any]:
+        """Ingest a normalized ExternalFactBundle (bazarr.context_facts.v1)."""
+        req = _unwrap_request(request)
+        if req.get("action") == "enrich":
+            return self.enrich(req, ctx)
+        store = self._get_store(ctx)
+        bundle = req.get("bundle") if isinstance(req.get("bundle"), dict) else req
+        if not isinstance(bundle, dict):
+            return {"ok": False, "error": "bundle_must_be_object", "ingested": {}, "warnings": []}
+
+        schema = bundle.get("schema")
+        if schema and schema != "bazarr.context_facts.v1":
+            return {"ok": False, "error": f"unsupported_bundle_schema:{schema}", "ingested": {}, "warnings": []}
+
+        media = dict(req.get("media") or bundle.get("media") or {})
+        title_key = str(req.get("title_key") or bundle.get("title_key") or "").strip()
+        if media:
+            title_key, _ = store.ensure_title(media)
+        elif title_key:
+            store.ensure_title({"title_key": title_key, "media_type": "movie", "title": title_key})
+        else:
+            return {"ok": False, "error": "missing_title_key_or_media", "ingested": {}, "warnings": []}
+
+        source_meta = bundle.get("source") if isinstance(bundle.get("source"), dict) else {}
+        source_kind = str(source_meta.get("source_kind") or "external")
+        external_url = str(source_meta.get("external_url") or "")
+        license_info = str(source_meta.get("license") or source_meta.get("license_info") or "")
+        content_sha = str(source_meta.get("content_sha256") or "")
+
+        ingested = {"entities": 0, "glossary": 0, "registers": 0, "fact_cards": 0}
+        warnings = list(bundle.get("warnings") or [])
+
+        for bind in bundle.get("external_bindings") or []:
+            if isinstance(bind, dict) and bind.get("provider") and bind.get("external_id"):
+                store.add_external_binding(
+                    title_key,
+                    str(bind["provider"]),
+                    str(bind["external_id"]),
+                    season_from=int(bind.get("season_from") or 0),
+                    season_to=int(bind.get("season_to") or 0),
+                    verified=bool(bind.get("verified", True)),
+                )
+
+        # Optional TMDB raw payload included by context_sources when user configured TMDB API key.
+        if isinstance(bundle.get("tmdb"), dict) and isinstance(bundle["tmdb"].get("raw_payload"), dict):
+            tm = bundle["tmdb"]
+            tmdb_envelope = {
+                "details": tm["raw_payload"],
+                "localized_details": tm.get("localized_payload"),
+            }
+            counts = self._ingest_tmdb_payload(
+                store,
+                title_key,
+                media,
+                tmdb_envelope,
+                source_lang=normalize_lang(str(media.get("original_language") or "en")),
+                target_lang=normalize_lang(str(req.get("target_lang") or "")),
+                max_season=int(media["season"]) if isinstance(media.get("season"), int) else None,
+            )
+            for k, v in counts.items():
+                ingested[k] += v
+
+        for e in bundle.get("entities") or []:
+            if not isinstance(e, dict):
+                continue
+            tier = str(e.get("trust_tier") or "external_structured")
+            origin = str(e.get("origin") or ("metadata" if tier == "metadata" else "external_structured"))
+            eid = store.upsert_entity(
+                title_key,
+                str(e.get("name") or e.get("canonical_name") or ""),
+                entity_type=str(e.get("entity_type") or "person"),
+                gender=str(e.get("gender") or ""),
+                role=str(e.get("role") or ""),
+                short_desc=str(e.get("short_desc") or ""),
+                prominence=float(e.get("prominence") or 1.0),
+                trust_tier=tier,
+                origin=origin,
+                source_kind=str(e.get("source_kind") or source_kind),
+                license_info=str(e.get("license_info") or license_info),
+                aliases=e.get("aliases"),
+                season=int(e.get("season_from") or 0),
+                episode=int(e.get("episode_from") or 0),
+            )
+            if eid is not None:
+                ingested["entities"] += 1
+
+        for g in bundle.get("glossary") or []:
+            if not isinstance(g, dict):
+                continue
+            tier = str(g.get("trust_tier") or "candidate")
+            origin = str(g.get("origin") or ("metadata" if tier == "metadata" else "external_structured"))
+            gid = store.upsert_glossary_rule(
+                title_key,
+                str(g.get("source_term") or ""),
+                str(g.get("target_lang") or ""),
+                target_term=str(g.get("target_term") or ""),
+                source_lang=str(g.get("source_lang") or ""),
+                dnt=bool(g.get("dnt", False)),
+                note=str(g.get("note") or ""),
+                trust_tier=tier,
+                origin=origin,
+                source_kind=str(g.get("source_kind") or source_kind),
+                license_info=str(g.get("license_info") or license_info),
+            )
+            if gid is not None:
+                ingested["glossary"] += 1
+
+        rel_items = bundle.get("relationships") if bundle.get("relationships") is not None else (bundle.get("registers") or [])
+        for r in rel_items:
+            if not isinstance(r, dict):
+                continue
+            rid = store.upsert_register_rule(
+                title_key,
+                str(r.get("from_entity") or r.get("from") or ""),
+                str(r.get("to_entity") or r.get("to") or ""),
+                str(r.get("target_lang") or ""),
+                str(r.get("register") or ""),
+                note=str(r.get("note") or ""),
+                trust_tier=str(r.get("trust_tier") or "candidate"),
+                origin=str(r.get("origin") or "external_structured"),
+                source_kind=str(r.get("source_kind") or source_kind),
+            )
+            if rid is not None:
+                ingested["registers"] += 1
+
+        for card in bundle.get("fact_cards") or []:
+            if not isinstance(card, dict):
+                continue
+            origin = str(card.get("origin") or "external_prose")
+            tier = str(card.get("trust_tier") or "candidate")
+            fid = store.upsert_fact_card(
+                title_key,
+                str(card.get("summary") or ""),
+                category=str(card.get("category") or "lore"),
+                subject_entities=card.get("subject_entities") or [],
+                season_from=int(card.get("season_from") or 0),
+                episode_from=int(card.get("episode_from") or 0),
+                trust_tier=tier,
+                origin=origin,
+                source_kind=str(card.get("source_kind") or source_kind),
+                external_url=str(card.get("external_url") or external_url),
+                license_info=str(card.get("license_info") or license_info),
+                content_sha256=content_sha,
+            )
+            if fid is not None:
+                ingested["fact_cards"] += 1
+
+        # Optional v1.5 zero-tool LLM distillation of raw diegetic wiki sections into quarantined Fact Cards.
+        raw_sections = bundle.get("raw_sections") or []
+        if raw_sections and req.get("distill_prose", False):
+            transform_fn = self._make_transform_fn(ctx, config=req.get("config"))
+            if transform_fn is not None:
+                dist = distill_external_prose_via_llm(
+                    store,
+                    title_key,
+                    list(raw_sections),
+                    transform_fn,
+                    source_kind=source_kind,
+                    external_url=external_url,
+                    license_info=license_info or "CC BY-SA 4.0",
+                )
+                if dist.get("ok"):
+                    ingested["fact_cards"] += int(dist.get("added") or 0)
+                else:
+                    warnings.append("prose_distillation_unavailable")
+
+        embed_fn = self._make_embed_fn(ctx, req.get("config"))
+        if embed_fn is not None and req.get("index_vectors", True):
+            index_card_vectors(store, title_key, embed_fn)
+
+        return {"ok": True, "title_key": title_key, "ingested": ingested, "warnings": warnings}
+
+    def review(self, request: dict[str, Any], ctx: PluginContext | None = None) -> dict[str, Any]:
+        req = _unwrap_request(request)
+        store = self._get_store(ctx)
+        media = dict(req.get("media") or req.get("media_identity") or {})
+        action = str(req.get("action") or "").strip().lower()
+        if action == "resolve_drift":
+            resolution = str(req.get("drift_resolution") or req.get("resolution") or "rebind").strip().lower()
+            return store.resolve_drift(media, resolution)
+        title_key = str(req.get("title_key") or "").strip() or canonical_title_key(media)
+        if media and action == "add":
+            title_key, _ = store.ensure_title(media)
+        res = store.review_item(
+            title_key,
+            action,
+            req.get("item_type"),
+            req.get("item_id"),
+            req.get("fields"),
+        )
+        if res.get("ok") and req.get("item_type") == "fact_card" and action in ("pin", "approve", "add", "edit"):
+            embed_fn = self._make_embed_fn(ctx, req.get("config"))
+            if embed_fn is not None:
+                index_card_vectors(store, title_key, embed_fn)
+        return {"ok": bool(res.get("ok")), "updated": res}
+
+    def entries(
+        self,
+        request: dict[str, Any],
+        ctx: PluginContext | None = None,
+        *,
+        target: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        req = _unwrap_request(request)
+        store = self._get_store(ctx)
+        tgt = target or (req.get("target") if isinstance(req.get("target"), Mapping) else None)
+        media, subtitles = self._resolve_host_media(ctx, tgt, req.get("media") or req.get("media_identity"))
+        title_key = str(req.get("title_key") or "").strip() or canonical_title_key(media)
+        drift_override = None
+        if media:
+            title_key, drift_override = store.ensure_title(media)
+        data = store.get_title_entries(
+            title_key,
+            target_lang=req.get("target_lang") or req.get("target_language"),
+        )
+        if drift_override and drift_override.get("detected"):
+            data["drift"] = drift_override
+        sources = self._probe_sources_status(ctx)
+        ai_info = self._list_ai_connections(ctx)
+        data["available"] = True
+        data["media"] = media
+        data["subtitles"] = [s for s in subtitles if not s.get("embedded")]
+        data["ai_available"] = ai_info["available"]
+        data["ai_connections"] = ai_info["connections"]
+        data["sources_available"] = sources["available"]
+        data["sources_enabled"] = sources["sources_enabled"]
+        data["tmdb_configured"] = sources["tmdb_configured"]
+        data["embed_configured"] = sources["embed_configured"]
+        data["storage"] = store.storage_status()
+        return data
+
+    def export_pack(self, request: dict[str, Any], ctx: PluginContext | None = None) -> dict[str, Any]:
+        req = _unwrap_request(request)
+        store = self._get_store(ctx)
+        media = dict(req.get("media") or req.get("media_identity") or {})
+        title_key = str(req.get("title_key") or "").strip() or canonical_title_key(media)
+        return store.export_pack(title_key, include_external=bool(req.get("include_external", False)))
+
+    def import_pack(self, request: dict[str, Any], ctx: PluginContext | None = None) -> dict[str, Any]:
+        req = _unwrap_request(request)
+        store = self._get_store(ctx)
+        media = dict(req.get("media") or req.get("media_identity") or {})
+        pack = req.get("pack") if isinstance(req.get("pack"), dict) else req
+        title_key = str(req.get("title_key") or "").strip()
+        if media:
+            title_key, _ = store.ensure_title(media)
+        else:
+            if not title_key and isinstance(pack, dict):
+                title_key = str(pack.get("title_key") or "").strip()
+            if title_key:
+                store.ensure_title({"title_key": title_key, "media_type": "movie", "title": title_key})
+        if not title_key:
+            return {"ok": False, "error": "missing_title_key", "imported": {}, "warnings": []}
+        return store.import_pack(title_key, pack)
+
+    def extract_candidates(self, request: dict[str, Any], ctx: PluginContext | None = None) -> dict[str, Any]:
+        """v1.5 out-of-band candidate extraction (quarantined in Review Inbox, never auto-promoted)."""
+        req = _unwrap_request(request)
+        store = self._get_store(ctx)
+        media = dict(req.get("media") or req.get("media_identity") or {})
+        title_key = str(req.get("title_key") or "").strip() or canonical_title_key(media)
+        if media:
+            title_key, _ = store.ensure_title(media)
+
+        source_cues = list(req.get("source_cues") or [])
+        translated_cues = list(req.get("translated_cues") or [])
+        season = int(req.get("season") or media.get("season") or 0)
+        episode = int(req.get("episode") or media.get("episode") or 0)
+        source_sha = str(req.get("source_sub_sha256") or "")
+
+        if source_sha and (season or episode):
+            store.mark_episode_candidates_stale(title_key, season, episode, source_sha)
+
+        transform_fn = self._make_transform_fn(
+            ctx,
+            config=req.get("config"),
+            connection_id=req.get("connection_id"),
+            model_override=req.get("model_override"),
+        )
+        if transform_fn is not None and req.get("use_llm", True):
+            res = extract_candidates_via_llm(
+                store,
+                title_key,
+                transform_fn,
+                source_lang=str(req.get("source_lang") or ""),
+                target_lang=str(req.get("target_lang") or ""),
+                source_cues=source_cues,
+                translated_cues=translated_cues,
+                season=season,
+                episode=episode,
+                source_sub_sha256=source_sha,
+                model_id=str(req.get("model_id") or ""),
+            )
+            if res.get("ok"):
+                return res
+
+        mined = mine_season_prescan_entities([
+            {"season": season, "episode": episode, "source_sub_sha256": source_sha, "cues": source_cues}
+        ])
+        added_entities = 0
+        for item in mined:
+            eid = store.upsert_entity(
+                title_key,
+                item["canonical_name"],
+                entity_type=item["entity_type"],
+                prominence=float(item["mentions"]),
+                trust_tier="candidate",
+                origin="prescan",
+                source_kind="deterministic_extract",
+                distinct_episodes=item["distinct_episodes"],
+                aliases=item["aliases"],
+                source_sub_sha256=source_sha,
+                season=season,
+                episode=episode,
+            )
+            if eid is not None:
+                added_entities += 1
+        return {
+            "ok": True,
+            "available": False,
+            "mode": "deterministic_fallback",
+            "added": {"entities": added_entities, "glossary": 0, "registers": 0, "fact_cards": 0},
+        }
+
+    def compact(self, request: dict[str, Any], ctx: PluginContext | None = None) -> dict[str, Any]:
+        req = _unwrap_request(request)
+        store = self._get_store(ctx)
+        return store.compact(
+            force=bool(req.get("force", True)),
+            pages_per_step=int(req.get("pages_per_step") or 256),
+        )
+
+    def delete_title(self, request: dict[str, Any], ctx: PluginContext | None = None) -> dict[str, Any]:
+        req = _unwrap_request(request)
+        store = self._get_store(ctx)
+        media = dict(req.get("media") or req.get("media_identity") or {})
+        title_key = str(req.get("title_key") or "").strip() or canonical_title_key(media)
+        deleted = store.delete_title(title_key)
+        return {"ok": True, "deleted": deleted, "title_key": title_key}

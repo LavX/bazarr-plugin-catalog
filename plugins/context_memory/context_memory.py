@@ -759,6 +759,12 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             title=str(media.get("title") or ""),
         )
 
+        pack_stats = {
+            "estimated_tokens": int(pack_result.get("estimated_tokens") or 0),
+            "token_budget": int(pack_result.get("token_budget") or 550),
+            "retrieval": pack_result.get("retrieval") or {},
+        }
+
         # Dry-run preview returns context pack + rendered prompt without calling LLM or writing disk.
         if bool(req.get("dry_run", False)):
             return {
@@ -769,7 +775,7 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                 "target_lang": target_lang,
                 "cue_count": len(source_cues),
                 "context_pack": context_pack,
-                "stats": pack_result.get("stats") or {},
+                "stats": pack_stats,
                 "system_prompt_preview": system_prompt,
                 "drift": drift if drift.get("detected") else None,
             }
@@ -854,7 +860,7 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             "write_result": written_info,
             "model": str(ai_res.get("model") or model_override or ""),
             "connection_id": str(ai_res.get("connection_id") or connection_id or ""),
-            "context_pack_stats": pack_result.get("stats") or {},
+            "context_pack_stats": pack_stats,
             "context_pack": context_pack,
             "translated_cues": translated_cues if not should_write else translated_cues[:20],
             "extraction": extraction_result,

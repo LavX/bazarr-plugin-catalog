@@ -208,11 +208,11 @@ def render_translation_system_prompt(
     ])
 
     glossary = list(context_pack.get("glossary") or [])
-    entities = list(context_pack.get("entities") or [])
-    registers = list(context_pack.get("registers") or [])
+    characters = list(context_pack.get("characters") or context_pack.get("entities") or [])
+    registers = list(context_pack.get("relationships") or context_pack.get("registers") or [])
     notes = list(context_pack.get("notes") or [])
 
-    if glossary or entities or registers or notes:
+    if glossary or characters or registers or notes:
         lines.append("")
         lines.append("<TITLE_CONTEXT_REFERENCE>")
         if glossary:
@@ -228,15 +228,16 @@ def render_translation_system_prompt(
                 if note:
                     rule += f" ({note})"
                 lines.append(rule)
-        if entities:
+        if characters:
             lines.append("Characters and Entities:")
-            for e in entities:
+            for e in characters:
                 name = str(e.get("name") or "").strip()
                 if not name:
                     continue
+                tgt_name = str(e.get("target_name") or "").strip()
                 bits = [bit for bit in (e.get("type"), e.get("gender"), e.get("role")) if bit]
                 desc = str(e.get("short_desc") or "").strip()
-                entry = f"- {name}"
+                entry = f"- {name}" + (f" => {tgt_name}" if tgt_name and tgt_name != name else "")
                 if bits:
                     entry += f" [{', '.join(str(b) for b in bits)}]"
                 if desc:

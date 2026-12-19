@@ -944,10 +944,10 @@
         var stats = (res && res.stats) || {};
         var pack = (res && res.context_pack) || {};
         var summaryBits = [
-          (stats.estimated_tokens || 0) + " / " + (stats.token_budget || 550) + " tokens",
+          (stats.estimated_tokens || pack.estimated_tokens || 0) + " / " + (stats.token_budget || pack.token_budget || 550) + " tokens",
           ((pack.glossary || []).length) + " glossary",
-          ((pack.entities || []).length) + " entities",
-          ((pack.registers || []).length) + " registers",
+          ((pack.characters || pack.entities || []).length) + " characters",
+          ((pack.relationships || pack.registers || []).length) + " registers",
           ((pack.notes || []).length) + " notes",
         ];
         el("tr-preview-stats").textContent = summaryBits.join(", ");

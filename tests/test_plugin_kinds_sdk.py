@@ -439,7 +439,7 @@ class SdkKindAndFieldTests(unittest.TestCase):
         self.assertEqual(pin["version"], "2.5.0")
         self.assertEqual(
             pin["hashes"],
-            ["sha256:0b6fe0f4616be9280a2a8df89fa8afd2f996e6ed736421457d89168ac6f4b50b"],
+            ["sha256:3f4e9e0caff8a41666c980f5a0744f51d8b9b3c1b24fddde37c51b574328eec4"],
         )
 
     def test_settings_page_parity_review_fixes(self):

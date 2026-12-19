@@ -47,23 +47,82 @@
     return num + " B";
   }
 
+  function plural(count, singular, pluralWord) {
+    var n = Number(count || 0);
+    return n + " " + (n === 1 ? singular : pluralWord);
+  }
+
+  function parseCssColorRgb(raw) {
+    if (!raw || typeof raw !== "string") return null;
+    var s = raw.trim();
+    var hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(s);
+    if (hex) {
+      var h = hex[1];
+      if (h.length === 3) {
+        return [
+          parseInt(h[0] + h[0], 16),
+          parseInt(h[1] + h[1], 16),
+          parseInt(h[2] + h[2], 16),
+        ];
+      }
+      return [
+        parseInt(h.slice(0, 2), 16),
+        parseInt(h.slice(2, 4), 16),
+        parseInt(h.slice(4, 6), 16),
+      ];
+    }
+    var rgb = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(s);
+    if (rgb) {
+      return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
+    }
+    return null;
+  }
+
+  function relativeLuminance(rgb) {
+    var channels = rgb.map(function (c) {
+      var v = Math.max(0, Math.min(255, c)) / 255;
+      return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+  }
+
+  function syncAccentContrast() {
+    var computed = getComputedStyle(document.documentElement);
+    var accentVal = computed.getPropertyValue("--accent") || "";
+    var rgb = parseCssColorRgb(accentVal);
+    if (!rgb) return;
+    var ink = relativeLuminance(rgb) > 0.36 ? "#11131a" : "#ffffff";
+    document.documentElement.style.setProperty("--accent-text", ink);
+    document.documentElement.style.setProperty("--accent-fg", ink);
+  }
+
+  function friendlyMediaKind(kind) {
+    var low = String(kind || "").toLowerCase();
+    if (low === "source") return "Local library";
+    if (low === "movie") return "Movie";
+    if (low === "series") return "Series";
+    if (low === "episode") return "Episode";
+    if (low === "sports" || low === "sports_event") return "Sports";
+    return low ? low.charAt(0).toUpperCase() + low.slice(1) : "";
+  }
+
   function applyTheme(theme) {
-    if (!theme || typeof theme !== "object") {
-      return;
-    }
-    if (theme.colorScheme === "light" || theme.colorScheme === "dark") {
-      document.documentElement.setAttribute("data-color-scheme", theme.colorScheme);
-    }
-    if (theme.vars && typeof theme.vars === "object") {
-      var keys = Object.keys(theme.vars);
-      for (var i = 0; i < keys.length; i++) {
-        var k = keys[i];
-        var v = theme.vars[k];
-        if (k.indexOf("--") === 0 && typeof v === "string" && v.length <= 128) {
-          document.documentElement.style.setProperty(k, v);
+    if (theme && typeof theme === "object") {
+      if (theme.colorScheme === "light" || theme.colorScheme === "dark") {
+        document.documentElement.setAttribute("data-color-scheme", theme.colorScheme);
+      }
+      if (theme.vars && typeof theme.vars === "object") {
+        var keys = Object.keys(theme.vars);
+        for (var i = 0; i < keys.length; i++) {
+          var k = keys[i];
+          var v = theme.vars[k];
+          if (k.indexOf("--") === 0 && typeof v === "string" && v.length <= 128) {
+            document.documentElement.style.setProperty(k, v);
+          }
         }
       }
     }
+    syncAccentContrast();
   }
 
   function showFeedback(message, level) {
@@ -136,24 +195,31 @@
     el("media-title").textContent = titleText;
 
     var metaParts = [];
-    if (data.title_key) {
-      metaParts.push(data.title_key);
-    }
     if (media.year) {
       metaParts.push(String(media.year));
     }
-    if (state.mediaType) {
-      metaParts.push(state.mediaType);
+    var kindLabel = friendlyMediaKind(state.mediaType || media.media_type);
+    if (kindLabel) {
+      metaParts.push(kindLabel);
     }
-    el("media-meta").textContent = metaParts.join(", ") || "Per-title memory store";
+    var metaNode = el("media-meta");
+    metaNode.textContent = metaParts.join(", ") || "Per-title memory store";
+    if (data.title_key) {
+      metaNode.title = "Key: " + data.title_key;
+    }
 
-    el("stat-entities").textContent = String(stats.entities_count || 0);
-    el("stat-glossary").textContent = String(stats.glossary_count || 0);
-    el("stat-registers").textContent = String(stats.registers_count || 0);
-    el("stat-facts").textContent = String(stats.fact_cards_count || 0);
+    var totalStored =
+      Number(stats.entities_count || 0) +
+      Number(stats.glossary_count || 0) +
+      Number(stats.registers_count || 0) +
+      Number(stats.fact_cards_count || 0);
+    var entitiesBadge = el("entities-badge");
+    if (entitiesBadge) {
+      entitiesBadge.textContent = String(totalStored);
+      entitiesBadge.classList.toggle("hidden", totalStored === 0);
+    }
+
     var pending = Number(stats.pending_review_count || 0);
-    el("stat-pending").textContent = String(pending);
-
     var inboxBadge = el("inbox-badge");
     inboxBadge.textContent = String(pending);
     inboxBadge.classList.toggle("hidden", pending === 0);
@@ -612,33 +678,49 @@
     var connSel = el("tr-connection");
     var prevConn = connSel.value;
     clearNode(connSel);
-    var defOpt = make("option", "", "Host default AI connection");
-    defOpt.value = "";
-    connSel.appendChild(defOpt);
-    for (var j = 0; j < conns.length; j++) {
-      var c = conns[j];
-      var cLabel = c.label || c.model || c.id;
-      var cOpt = make("option", "", cLabel);
-      cOpt.value = String(c.id || "");
-      connSel.appendChild(cOpt);
-    }
-    if (prevConn) {
-      connSel.value = prevConn;
+    if (!aiAvail) {
+      var noConnOpt = make("option", "", "No AI connections available");
+      noConnOpt.value = "";
+      connSel.appendChild(noConnOpt);
+      connSel.disabled = true;
+    } else {
+      connSel.disabled = false;
+      var defOpt = make("option", "", "Host default AI connection");
+      defOpt.value = "";
+      connSel.appendChild(defOpt);
+      for (var j = 0; j < conns.length; j++) {
+        var c = conns[j];
+        var cLabel = c.label || c.model || c.id;
+        var cOpt = make("option", "", cLabel);
+        cOpt.value = String(c.id || "");
+        connSel.appendChild(cOpt);
+      }
+      if (prevConn) {
+        connSel.value = prevConn;
+      }
     }
 
     var modelSel = el("tr-model");
     var prevModel = modelSel.value;
     clearNode(modelSel);
-    var defM = make("option", "", "Connection default");
-    defM.value = "";
-    modelSel.appendChild(defM);
-    for (var m = 0; m < state.models.length; m++) {
-      var mOpt = make("option", "", state.models[m]);
-      mOpt.value = state.models[m];
-      modelSel.appendChild(mOpt);
-    }
-    if (prevModel) {
-      modelSel.value = prevModel;
+    if (!aiAvail) {
+      var noModelOpt = make("option", "", "No AI connections available");
+      noModelOpt.value = "";
+      modelSel.appendChild(noModelOpt);
+      modelSel.disabled = true;
+    } else {
+      modelSel.disabled = false;
+      var defM = make("option", "", "Connection default");
+      defM.value = "";
+      modelSel.appendChild(defM);
+      for (var m = 0; m < state.models.length; m++) {
+        var mOpt = make("option", "", state.models[m]);
+        mOpt.value = state.models[m];
+        modelSel.appendChild(mOpt);
+      }
+      if (prevModel) {
+        modelSel.value = prevModel;
+      }
     }
   }
 
@@ -945,10 +1027,10 @@
         var pack = (res && res.context_pack) || {};
         var summaryBits = [
           (stats.estimated_tokens || pack.estimated_tokens || 0) + " / " + (stats.token_budget || pack.token_budget || 550) + " tokens",
-          ((pack.glossary || []).length) + " glossary",
-          ((pack.characters || pack.entities || []).length) + " characters",
-          ((pack.relationships || pack.registers || []).length) + " registers",
-          ((pack.notes || []).length) + " notes",
+          plural((pack.glossary || []).length, "glossary term", "glossary terms"),
+          plural((pack.characters || pack.entities || []).length, "character", "characters"),
+          plural((pack.relationships || pack.registers || []).length, "register", "registers"),
+          plural((pack.notes || []).length, "note", "notes"),
         ];
         el("tr-preview-stats").textContent = summaryBits.join(", ");
         el("tr-preview-prompt").textContent = (res && res.system_prompt_preview) || "";
@@ -1095,9 +1177,12 @@
       if (bridge.theme) {
         applyTheme(bridge.theme);
       }
+      syncAccentContrast();
+      requestAnimationFrame(syncAccentContrast);
       if (typeof bridge.onThemeChange === "function") {
         bridge.onThemeChange(function (nextTheme) {
           applyTheme(nextTheme);
+          requestAnimationFrame(syncAccentContrast);
         });
       }
       if (typeof bridge.onUpdate === "function") {

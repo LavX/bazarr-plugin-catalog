@@ -11,46 +11,19 @@
 <body>
   <div id="app" class="app-shell">
     <header class="panel-header">
-      <div class="header-top">
+      <div class="header-bar">
         <div class="header-title-wrap">
           <h1 id="media-title" class="panel-title">Context Memory</h1>
-          <div id="media-meta" class="panel-meta">Waiting for host context</div>
+          <span id="media-meta" class="panel-meta">Waiting for host context</span>
         </div>
-        <div class="header-actions">
-          <button id="btn-refresh" type="button" class="btn btn-secondary">Refresh</button>
-        </div>
-      </div>
-
-      <div class="stats-row" aria-label="Memory statistics">
-        <div class="stat-item">
-          <span class="stat-label">Entities</span>
-          <span id="stat-entities" class="stat-value">0</span>
-        </div>
-        <div class="stat-item">
-          <span class="stat-label">Glossary</span>
-          <span id="stat-glossary" class="stat-value">0</span>
-        </div>
-        <div class="stat-item">
-          <span class="stat-label">Registers</span>
-          <span id="stat-registers" class="stat-value">0</span>
-        </div>
-        <div class="stat-item">
-          <span class="stat-label">Fact Cards</span>
-          <span id="stat-facts" class="stat-value">0</span>
-        </div>
-        <div class="stat-item">
-          <span class="stat-label">Review Inbox</span>
-          <span id="stat-pending" class="stat-value">0</span>
-        </div>
-      </div>
-
-      <div class="storage-row">
-        <div class="storage-meta">
-          <span class="storage-label">Storage usage</span>
-          <span id="storage-text" class="storage-value">0 KB / 64 MB</span>
-        </div>
-        <div class="storage-track" role="progressbar" aria-label="Context Memory storage usage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="storage-progressbar">
-          <div id="storage-fill" class="storage-fill"></div>
+        <div class="header-right">
+          <div class="storage-inline">
+            <span id="storage-text" class="storage-value">0 KB / 64.0 MB</span>
+            <div class="storage-track" role="progressbar" aria-label="Context Memory storage usage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="storage-progressbar">
+              <div id="storage-fill" class="storage-fill"></div>
+            </div>
+          </div>
+          <button id="btn-refresh" type="button" class="btn btn-secondary btn-sm">Refresh</button>
         </div>
       </div>
 
@@ -73,7 +46,7 @@
 
     <nav class="tab-bar" role="tablist" aria-label="Context Memory sections">
       <button id="tab-btn-entities" type="button" class="tab-btn active" role="tab" aria-selected="true" aria-controls="panel-entities" data-tab="entities">
-        Entities and Glossary
+        Entities and Glossary <span id="entities-badge" class="count-pill count-pill-muted hidden">0</span>
       </button>
       <button id="tab-btn-inbox" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-inbox" data-tab="inbox">
         Review Inbox <span id="inbox-badge" class="count-pill hidden">0</span>
@@ -272,19 +245,19 @@
               </select>
             </div>
           </div>
-          <div class="import-block">
+          <div class="translate-sample-block">
             <label for="tr-custom-cues" class="field-label-block">Optional sample dialogue cues (for dry-run preview without an indexed subtitle)</label>
-            <textarea id="tr-custom-cues" rows="3" placeholder="One cue per line, e.g. Paul Atreides walked across Arrakis."></textarea>
+            <textarea id="tr-custom-cues" rows="2" placeholder="One cue per line, e.g. Paul Atreides walked across Arrakis."></textarea>
           </div>
-          <div class="check-row">
+          <div class="translate-footer-row">
             <label class="checkbox-label">
               <input id="tr-extract" type="checkbox">
-              <span>Extract new candidate terms into Review Inbox after translation</span>
+              <span>Extract candidate terms into Review Inbox after translation</span>
             </label>
-          </div>
-          <div class="row-actions">
-            <button id="btn-tr-preview" type="button" class="btn btn-secondary">Preview Context Pack</button>
-            <button id="btn-tr-run" type="button" class="btn btn-primary">Translate with Context Memory</button>
+            <div class="row-actions">
+              <button id="btn-tr-preview" type="button" class="btn btn-secondary btn-sm">Preview Context Pack</button>
+              <button id="btn-tr-run" type="button" class="btn btn-primary btn-sm">Translate with Context Memory</button>
+            </div>
           </div>
           <div id="tr-preview-box" class="preview-box hidden">
             <div class="section-head">

@@ -813,6 +813,19 @@
         })),
       );
       cfg.appendChild(row);
+      cfg.appendChild(
+        switchRow(
+          "Use Context Memory (when installed)",
+          Boolean(params.use_context_memory),
+          (checked) => {
+            api.snapshot();
+            if (checked) params.use_context_memory = true;
+            else delete params.use_context_memory;
+            api.mutated({});
+          },
+          "Injects Per-Title Context Memory when installed; falls back to standard translation otherwise.",
+        ),
+      );
     }
     els.body.appendChild(cfg);
 

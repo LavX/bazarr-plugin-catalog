@@ -1045,7 +1045,8 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         target_lang = normalize_lang(req.get("target_lang") or req.get("target_language") or "")
         if not target_lang:
             raise PluginError(INVALID_CONFIG, "target_lang is required for translation.")
-        source_lang = normalize_lang(req.get("source_lang") or req.get("source_language") or "")
+        raw_src_lang = str(req.get("source_lang") or req.get("source_language") or "").strip()
+        source_lang = "" if raw_src_lang.lower() == "auto" else normalize_lang(raw_src_lang)
 
         # 1. Load source subtitle cues (from inline content, inline cues, or host.subtitles.v1).
         parsed = None
@@ -1176,8 +1177,10 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         written_info: dict[str, Any] | None = None
         output_text = serialize_subtitle(parsed, translated_cues) if parsed is not None else "\n".join(translated_cues)
         should_write = bool(req.get("write", True)) and isinstance(tgt, Mapping) and parsed is not None
-        if should_write:
+        out_b64: str | None = None
+        if parsed is not None and (should_write or bool(req.get("return_content", False)) or not should_write):
             out_b64 = base64.b64encode(output_text.encode("utf-8")).decode("ascii")
+        if should_write and out_b64 is not None:
             written_info = dict(
                 host.subtitles.write_sync(
                     _host_target(tgt) or tgt,
@@ -1215,7 +1218,7 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                 ctx,
             )
 
-        return {
+        out_payload: dict[str, Any] = {
             "ok": True,
             "title_key": title_key,
             "source_lang": source_lang,
@@ -1230,6 +1233,10 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             "translated_cues": translated_cues if not should_write else translated_cues[:20],
             "extraction": extraction_result,
         }
+        if parsed is not None and (bool(req.get("return_content", False)) or not should_write) and out_b64 is not None:
+            out_payload["content_b64"] = out_b64
+            out_payload["format"] = parsed.fmt
+        return out_payload
 
     # ------------------------------------------------------------------ Core memory operations
 

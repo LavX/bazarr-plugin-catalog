@@ -176,7 +176,20 @@ class WorkflowPluginTests(unittest.TestCase):
         res = self.plugin.validate(_cfg(all_presets))
         self.assertTrue(res["valid"], res["errors"])
         c = res["contributions"]
-        self.assertEqual({a["id"] for a in c["subtitle_actions"]}, {"sync_repair", "repair_translate"})
+        self.assertEqual(
+            {a["id"] for a in c["subtitle_actions"]},
+            {"sync_repair", "repair_translate", "transcribe_repair_translate", "search_repair"},
+        )
+        sub_req_map = {a["id"]: a["requires_existing_subtitle"] for a in c["subtitle_actions"]}
+        self.assertEqual(
+            sub_req_map,
+            {
+                "sync_repair": True,
+                "repair_translate": True,
+                "transcribe_repair_translate": False,
+                "search_repair": False,
+            },
+        )
         self.assertEqual({a["id"] for a in c["media_actions"]}, {"transcribe_repair_translate", "search_repair"})
         self.assertIsInstance(c["selectable_options"], dict)
         self.assertEqual(
@@ -1434,6 +1447,128 @@ class WorkflowPluginTests(unittest.TestCase):
         self.assertTrue(plan_res["ok"])
         self.assertFalse(plan_res["catalog_checked"])
         self.assertEqual(plan_res["plans"][0]["primary_order"], ["s1"])
+
+    def test_missing_subtitle_contributions_and_optional_context_memory_translator(self):
+        import asyncio
+        import base64
+        import threading
+        from bazarr_plugin_sdk import PluginContext
+        from bazarr_plugin_sdk.errors import CANCELLED, PluginError
+
+        # 1. build_contributions emits requires_existing_subtitle=False manual workflows into BOTH media_actions & subtitle_actions
+        wf_missing = {
+            "id": "transcribe_repair_translate",
+            "name": "Transcribe, Repair, and Translate",
+            "description": "Full pipeline",
+            "enabled": True,
+            "modes": ["manual"],
+            "match": {
+                "media_types": ["episode", "movie", "sports", "source"],
+                "target_languages": ["*"],
+                "hi": "any",
+                "forced": "any",
+                "requires_existing_subtitle": False,
+            },
+            "steps": [
+                {
+                    "id": "translate",
+                    "label": "Translate subtitle",
+                    "kind": "translator",
+                    "target": {"engine": "default"},
+                    "params": {"target_language": "$target_lang", "use_context_memory": True},
+                    "on_error": "fail",
+                }
+            ],
+        }
+        wfs, errs = self.wf_mod.parse_workflows({"workflows_json": json.dumps([wf_missing])})
+        self.assertEqual(errs, [])
+        contrib = self.wf_mod.build_contributions(wfs)
+        m_acts = [a for a in contrib["media_actions"] if a["id"] == "transcribe_repair_translate"]
+        s_acts = [a for a in contrib["subtitle_actions"] if a["id"] == "transcribe_repair_translate"]
+        self.assertEqual(len(m_acts), 1)
+        self.assertEqual(len(s_acts), 1)
+        self.assertIsNot(m_acts[0], s_acts[0])
+        self.assertFalse(s_acts[0]["requires_existing_subtitle"])
+        self.assertEqual(s_acts[0]["group"], "Workflows")
+
+        # 2. Executor translator step: uses context_memory.v1 when installed, falls back when absent, propagates CANCELLED
+        srt_in = b"1\n00:00:01,000 --> 00:00:02,000\nHello sleeve.\n"
+        srt_cm_out = b"1\n00:00:01,000 --> 00:00:02,000\nSzia burok.\n"
+        srt_fb_out = b"1\n00:00:01,000 --> 00:00:02,000\nSzia ujj.\n"
+
+        base_req = {
+            "config": _cfg([wf_missing]),
+            "workflow_id": "transcribe_repair_translate",
+            "target": {"media_type": "episode", "id": 3},
+            "target_language": "hu",
+            "source_language": "auto",
+            "content_b64": base64.b64encode(srt_in).decode("ascii"),
+            "format": "srt",
+            "write": False,
+        }
+
+        # 2a. context_memory installed -> calls host.plugins.v1 call(context_memory, target_op="run")
+        seen_cm: list[dict] = []
+
+        def _plug_cm(payload):
+            if payload.get("op") == "list":
+                return {"plugins": [{"id": "context_memory", "kind": "extension", "provides": ["context_memory.v1"]}]}
+            if payload.get("op") == "call" and payload.get("plugin_id") == "context_memory":
+                seen_cm.append(payload)
+                return {"ok": True, "content_b64": base64.b64encode(srt_cm_out).decode("ascii"), "format": "srt"}
+            raise AssertionError(f"Unexpected host.plugins.v1 call {payload}")
+
+        ctx_cm = _FakeCtx(
+            handlers={
+                "host.media.v1": lambda _p: {"media": {"media_type": "episode", "id": 3, "title": "Altered Carbon"}, "subtitles": []},
+                "host.plugins.v1": _plug_cm,
+            }
+        )
+        res_cm = asyncio.run(self.plugin.run(base_req, ctx_cm))
+        self.assertEqual(len(seen_cm), 1)
+        self.assertEqual(seen_cm[0]["target_op"], "run")
+        self.assertEqual(seen_cm[0]["request"]["op"], "translate_with_context")
+        self.assertEqual(seen_cm[0]["request"]["source_lang"], "")
+        self.assertEqual(seen_cm[0]["request"]["target_lang"], "hu")
+        self.assertEqual(base64.b64decode(res_cm["content_b64"]), srt_cm_out)
+
+        # 2b. context_memory NOT installed -> falls back cleanly to host.subtitles.v1 translate
+        seen_fb: list[dict] = []
+
+        def _sub_fb(payload):
+            if payload.get("op") == "translate":
+                seen_fb.append(payload)
+                return {"content_b64": base64.b64encode(srt_fb_out).decode("ascii"), "format": "srt"}
+            raise AssertionError(f"Unexpected host.subtitles.v1 call {payload}")
+
+        ctx_fb = _FakeCtx(
+            handlers={
+                "host.media.v1": lambda _p: {"media": {"media_type": "episode", "id": 3, "title": "Altered Carbon"}, "subtitles": []},
+                "host.plugins.v1": lambda p: {"plugins": []} if p.get("op") == "list" else (_ for _ in ()).throw(AssertionError(p)),
+                "host.subtitles.v1": _sub_fb,
+            }
+        )
+        res_fb = asyncio.run(self.plugin.run(base_req, ctx_fb))
+        self.assertEqual(len(seen_fb), 1)
+        self.assertEqual(base64.b64decode(res_fb["content_b64"]), srt_fb_out)
+
+        # 2c. CANCELLED from context_memory must NEVER be swallowed into fallback
+        def _plug_cancel(payload):
+            if payload.get("op") == "list":
+                return {"plugins": [{"id": "context_memory", "kind": "extension", "provides": ["context_memory.v1"]}]}
+            if payload.get("op") == "call":
+                raise PluginError(CANCELLED, "user cancelled")
+            raise AssertionError(f"Should not fall back on CANCELLED: {payload}")
+
+        ctx_cancel = _FakeCtx(
+            handlers={
+                "host.media.v1": lambda _p: {"media": {"media_type": "episode", "id": 3, "title": "Altered Carbon"}, "subtitles": []},
+                "host.plugins.v1": _plug_cancel,
+            }
+        )
+        with self.assertRaises(PluginError) as c_exc:
+            asyncio.run(self.plugin.run(base_req, ctx_cancel))
+        self.assertEqual(c_exc.exception.code, CANCELLED)
 
 
 if __name__ == "__main__":

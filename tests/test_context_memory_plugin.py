@@ -1737,6 +1737,28 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
         self.assertEqual(st_cancel["status"], "cancelled")
         self.assertIsNone(st_cancel["result"])
 
+        # 5. translate_with_context with return_content=True, write=False, source_lang="auto" returns content_b64 + format
+        import base64
+        srt_bytes = b"1\n00:00:01,000 --> 00:00:03,000\nHello sleeve.\n"
+        ret_res = self.plugin.translate_with_context(
+            {
+                "content_b64": base64.b64encode(srt_bytes).decode("ascii"),
+                "format": "srt",
+                "source_lang": "auto",
+                "target_lang": "hu",
+                "write": False,
+                "return_content": True,
+                "sync": True,
+            },
+            ctx,
+            target=ep_target,
+        )
+        self.assertTrue(ret_res["ok"])
+        self.assertEqual(ret_res["source_lang"], "")
+        self.assertFalse(ret_res["written"])
+        self.assertEqual(ret_res["format"], "srt")
+        self.assertIn("HU:Hello sleeve.", base64.b64decode(ret_res["content_b64"]).decode("utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1759,6 +1759,139 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
         self.assertEqual(ret_res["format"], "srt")
         self.assertIn("HU:Hello sleeve.", base64.b64decode(ret_res["content_b64"]).decode("utf-8"))
 
+    def test_asr_fuzzy_surname_entity_matching_prominence_and_same_lang_glossary_ref(self):
+        from cm_retrieval import build_context_pack
+        from cm_storage import ContextMemoryStore
+
+        store = ContextMemoryStore(self.data_dir)
+        title_key, _ = store.ensure_title(
+            {"media_type": "series", "title": "Altered Carbon", "year": 2018, "imdb_id": "tt2261227"}
+        )
+
+        # Seed main + recurring cast with realistic prominence ordering.
+        cast = [
+            ("Takeshi Kovacs", 1.0, "Former Envoy soldier"),
+            ("Laurens Bancroft", 0.98, "Wealthy Meth patriarch"),
+            ("Kristin Ortega", 0.96, "Bay City detective"),
+            ("Edgar Poe", 0.94, "AI hotelier of The Raven"),
+            ("Quellcrist Falconer", 0.92, "Leader of the Envoys"),
+            ("Konrad Harlan", 0.88, "Founder of Harlan's World"),
+            ("Miriam Bancroft", 0.86, "Laurens's wife"),
+            ("Alazne Ortega", 0.35, "Kristin Ortega's mother"),
+            ("Carnage", 0.33, "Fightdrome owner"),
+            ("Dig 301", 0.31, "Archaeologist AI"),
+        ]
+        for name, prom, role in cast:
+            store.upsert_entity(
+                title_key,
+                name,
+                entity_type="person",
+                role=role,
+                prominence=prom,
+                trust_tier="pinned",
+                origin="user",
+            )
+
+        # Verify upsert_entity preserves max(existing, incoming) prominence without overwriting user edits/tier.
+        store.upsert_entity(
+            title_key,
+            "Alazne Ortega",
+            entity_type="person",
+            role="Should not overwrite pinned",
+            prominence=0.50,
+            trust_tier="candidate",
+            origin="external_prose",
+        )
+        store.upsert_entity(
+            title_key,
+            "Takeshi Kovacs",
+            entity_type="person",
+            role="Should not overwrite pinned",
+            prominence=0.20,
+            trust_tier="candidate",
+            origin="external_prose",
+        )
+        ent_rows = {e["name"]: e for e in store.get_title_entries(title_key)["entities"]}
+        self.assertAlmostEqual(ent_rows["Alazne Ortega"]["prominence"], 0.50, places=3)
+        self.assertEqual(ent_rows["Alazne Ortega"]["role"], "Kristin Ortega's mother")
+        self.assertEqual(ent_rows["Alazne Ortega"]["trust_tier"], "pinned")
+        self.assertAlmostEqual(ent_rows["Takeshi Kovacs"]["prominence"], 1.0, places=3)
+
+        # Seed en -> hu glossary rules (active pinned) plus quarantined candidate & banned terms.
+        for src, tgt, tier in [
+            ("sleeve", "burok", "pinned"),
+            ("Meth", "Meth", "pinned"),
+            ("Envoy", "Küldött", "pinned"),
+            ("Harlan's World", "Harlan világa", "pinned"),
+            ("cortical stack", "kérgi verem", "pinned"),
+            ("bad_candidate", "rossz", "candidate"),
+            ("banned_term", "tiltott", "banned"),
+        ]:
+            store.upsert_glossary_rule(
+                title_key,
+                src,
+                "hu",
+                source_lang="en",
+                target_term=tgt,
+                dnt=(src == tgt),
+                trust_tier=tier,
+                origin="user" if tier != "candidate" else "ai_translated",
+            )
+
+        # Noisy Whisper ASR cues: "Christen Ortega", "Kovech", "Beckroff", "Lawrence", "Calchrist Falconer", "Conrad"
+        noisy_cues = [
+            "Christen Ortega told Kovech to watch out.",
+            "Lawrence Beckroff invited the mets and the envol to the party.",
+            "Remember what Calchrist Falconer taught on Harlan's War.",
+            "Conrad built this whole system.",
+        ]
+        res = build_context_pack(
+            store,
+            title_key,
+            source_lang="en",
+            target_lang="en",
+            cues=noisy_cues,
+            token_budget=550,
+        )
+        self.assertTrue(res["ok"])
+        self.assertLessEqual(res["estimated_tokens"], 550)
+        pack = res["context_pack"]
+        char_names = [c["name"] for c in pack["characters"]]
+        for expected in ("Kristin Ortega", "Takeshi Kovacs", "Laurens Bancroft", "Quellcrist Falconer", "Konrad Harlan"):
+            self.assertIn(expected, char_names, f"Missing {expected} in {char_names}")
+        # Kristin Ortega ("Christen Ortega") MUST rank strictly above Alazne Ortega!
+        self.assertLess(char_names.index("Kristin Ortega"), char_names.index("Alazne Ortega"))
+
+        # Same-language en -> en repair MUST pull active en -> hu source_terms as DNT canonical spellings,
+        # while NEVER leaking candidate or banned terms.
+        gl_sources = {g["source"] for g in pack["glossary"]}
+        for term in ("sleeve", "Meth", "Envoy", "Harlan's World", "cortical stack"):
+            self.assertIn(term, gl_sources, f"Missing glossary spelling ref {term} in {gl_sources}")
+        self.assertNotIn("bad_candidate", gl_sources)
+        self.assertNotIn("banned_term", gl_sources)
+        self.assertTrue(all(g["dnt"] and g["target"] == g["source"] for g in pack["glossary"]))
+
+        # Non-English same-language repair (ja -> ja) pulls active ja -> en source_terms too.
+        store.upsert_glossary_rule(
+            title_key,
+            "新世紀",
+            "en",
+            source_lang="ja",
+            target_term="New Century",
+            trust_tier="pinned",
+            origin="user",
+        )
+        ja_res = build_context_pack(
+            store,
+            title_key,
+            source_lang="ja",
+            target_lang="ja",
+            cues=["新世紀の始まりだ。"],
+            token_budget=550,
+        )
+        ja_gl = {g["source"] for g in ja_res["context_pack"]["glossary"]}
+        self.assertIn("新世紀", ja_gl)
+
 
 if __name__ == "__main__":
     unittest.main()

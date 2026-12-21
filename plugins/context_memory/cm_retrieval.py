@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 import json
 import math
 import re
@@ -32,6 +33,217 @@ MAX_BATCH_NOTES_TOKENS = 150
 
 _FTS_TOKEN_RE = re.compile(r"[A-Za-z0-9\u00c0-\u024f\u0400-\u04ff]{3,32}")
 _CJK_CHUNK_RE = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]{2,12}")
+_WORD_TOKEN_RE = re.compile(r"[A-Za-z0-9\u00c0-\u024f\u0400-\u04ff]{2,40}")
+
+_NAME_PART_STOPWORDS = frozenset({
+    "mr", "mrs", "ms", "dr", "sir", "lord", "lady", "king", "queen",
+    "captain", "detective", "lieutenant", "officer", "agent", "doctor",
+    "professor", "mister", "original", "young", "old", "the", "van",
+    "von", "del", "der", "san", "st", "of", "and", "de", "la", "le",
+    "el", "al", "jr", "sr",
+})
+
+
+def _extract_haystack_words(folded_haystack: str, *, min_len: int = 4, limit: int = 2500) -> list[str]:
+    """Extract bounded unique folded word tokens from cues for fast O(N) fuzzy ASR matching."""
+    if not folded_haystack:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for m in _WORD_TOKEN_RE.finditer(folded_haystack):
+        w = m.group(0).lower()
+        if len(w) < min_len or w in seen:
+            continue
+        seen.add(w)
+        out.append(w)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _edit_distance_le(a: str, b: str, max_dist: int) -> int:
+    """Bounded Levenshtein distance; returns max_dist + 1 early when exceeded."""
+    la, lb = len(a), len(b)
+    if abs(la - lb) > max_dist:
+        return max_dist + 1
+    if a == b:
+        return 0
+    if la == 0:
+        return lb
+    if lb == 0:
+        return la
+    prev = list(range(lb + 1))
+    for i, ca in enumerate(a, 1):
+        curr = [i] + [0] * lb
+        row_min = i
+        for j, cb in enumerate(b, 1):
+            cost = 0 if ca == cb else 1
+            v = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
+            curr[j] = v
+            if v < row_min:
+                row_min = v
+        if row_min > max_dist:
+            return max_dist + 1
+        prev = curr
+    return prev[lb]
+
+
+def _phonetic_skeleton(word: str) -> str:
+    """Lightweight Latin phonetic skeleton for Whisper ASR consonant/vowel confusions."""
+    s = word.lower()
+    for src, dst in (
+        ("qu", "k"),
+        ("ch", "k"),
+        ("ck", "k"),
+        ("ph", "f"),
+        ("sh", "s"),
+        ("th", "t"),
+        ("wh", "w"),
+        ("wr", "r"),
+        ("kn", "n"),
+    ):
+        s = s.replace(src, dst)
+    s = re.sub(r"c(?=[eiy])", "s", s)
+    s = s.replace("c", "k").replace("q", "k").replace("z", "s").replace("x", "ks")
+    if len(s) > 4 and s.endswith("e"):
+        s = s[:-1]
+    out: list[str] = []
+    for idx, ch in enumerate(s):
+        if idx > 0 and ch in "aeiouyhw":
+            continue
+        if not out or out[-1] != ch:
+            out.append(ch)
+    return "".join(out)
+
+
+def _fuzzy_token_score(
+    token_low: str,
+    haystack_words: list[str],
+    word_skeletons: dict[str, str],
+    *,
+    min_len: int = 5,
+) -> float:
+    """Return > 0.0 when token_low has a close ASR/phonetic match in haystack_words."""
+    if len(token_low) < min_len or not haystack_words:
+        return 0.0
+    tok_skel = _phonetic_skeleton(token_low) if token_low.isascii() else ""
+    best = 0.0
+    for w in haystack_words:
+        if len(w) < min_len - 1:
+            continue
+        if abs(len(w) - len(token_low)) > 2:
+            continue
+        if w == token_low:
+            return 1.0
+        d = _edit_distance_le(token_low, w, 2)
+        if d <= 1:
+            return 0.90
+        if d == 2 and len(token_low) >= 7:
+            ratio = difflib.SequenceMatcher(None, token_low, w).ratio()
+            if w[0] == token_low[0] or ratio >= 0.78:
+                best = max(best, 0.80)
+                continue
+        if tok_skel and len(tok_skel) >= 4:
+            w_skel = word_skeletons.get(w)
+            if w_skel is None:
+                w_skel = _phonetic_skeleton(w) if w.isascii() else ""
+                word_skeletons[w] = w_skel
+            if w_skel and len(w_skel) >= 3:
+                sd = _edit_distance_le(tok_skel, w_skel, 1)
+                if sd == 0:
+                    ratio = difflib.SequenceMatcher(None, token_low, w).ratio()
+                    if ratio >= 0.55:
+                        best = max(best, 0.85)
+                elif sd == 1 and len(tok_skel) >= 4:
+                    ratio = difflib.SequenceMatcher(None, token_low, w).ratio()
+                    if ratio >= 0.58 and (w[0] == token_low[0] or tok_skel[0] == w_skel[0]):
+                        best = max(best, 0.72)
+                elif len(tok_skel) >= 6 and _edit_distance_le(tok_skel, w_skel, 2) <= 2:
+                    ratio = difflib.SequenceMatcher(None, token_low, w).ratio()
+                    if ratio >= 0.60 and w[0] == token_low[0]:
+                        best = max(best, 0.68)
+    return best
+
+
+def _score_entity_surfaces(
+    surfaces: list[str],
+    haystack: str,
+    folded_haystack: str,
+    haystack_words: list[str],
+    word_skeletons: dict[str, str],
+) -> tuple[int, float]:
+    """Tiered entity match: Tier 3 exact surface, Tier 2 distinctive name-part, Tier 1 ASR fuzzy."""
+    if not haystack:
+        return 0, 0.0
+    for s in surfaces:
+        if s and match_term_in_text(s, haystack, folded_haystack):
+            return 3, 1.0
+
+    best_tier = 0
+    best_score = 0.0
+    for s in surfaces:
+        if not s or has_cjk(s):
+            continue
+        folded_s = fold_diacritics(s)
+        raw_parts = [m.group(0) for m in _WORD_TOKEN_RE.finditer(folded_s)]
+        parts = [p for p in raw_parts if len(p) >= 3 and p.lower() not in _NAME_PART_STOPWORDS]
+        if not parts:
+            continue
+        exact_hits = 0
+        fuzzy_sum = 0.0
+        for p in parts:
+            if len(parts) >= 2 and match_term_in_text(p, haystack, folded_haystack):
+                exact_hits += 1
+            elif len(p) >= 5:
+                fs = _fuzzy_token_score(p.lower(), haystack_words, word_skeletons, min_len=5)
+                if fs > 0.0:
+                    fuzzy_sum += fs
+        if exact_hits > 0:
+            score = float(exact_hits) + 0.6 * fuzzy_sum
+            if best_tier < 2 or (best_tier == 2 and score > best_score):
+                best_tier = 2
+                best_score = score
+        elif fuzzy_sum > 0.0 and best_tier <= 1:
+            if best_tier < 1 or fuzzy_sum > best_score:
+                best_tier = 1
+                best_score = fuzzy_sum
+    return best_tier, best_score
+
+
+def _glossary_term_matches(
+    src: str,
+    haystack: str,
+    folded_haystack: str,
+    haystack_words: list[str],
+    word_skeletons: dict[str, str],
+    *,
+    allow_fuzzy: bool = False,
+) -> bool:
+    """Match a glossary source term via exact lexical match or optional ASR fuzzy token match."""
+    if not haystack:
+        return True
+    if match_term_in_text(src, haystack, folded_haystack):
+        return True
+    if not allow_fuzzy or has_cjk(src):
+        return False
+    folded_src = fold_diacritics(src)
+    parts = [m.group(0).lower() for m in _WORD_TOKEN_RE.finditer(folded_src) if m.group(0).lower() not in _NAME_PART_STOPWORDS]
+    if not parts:
+        return False
+    if len(parts) == 1:
+        tok = parts[0]
+        if len(tok) < 4:
+            return False
+        if len(tok) == 4:
+            for w in haystack_words:
+                if abs(len(w) - 4) <= 1 and _edit_distance_le(tok, w, 1) <= 1:
+                    return True
+            return False
+        return _fuzzy_token_score(tok, haystack_words, word_skeletons, min_len=5) > 0.0
+    for tok in parts:
+        if len(tok) >= 5 and _fuzzy_token_score(tok, haystack_words, word_skeletons, min_len=5) > 0.0:
+            return True
+    return False
 
 
 def estimate_tokens(text: str) -> int:
@@ -448,6 +660,9 @@ def build_context_pack(
         seen_ent_names: set[str] = set()
         seen_gl_keys: set[tuple[str, str]] = set()
         seen_reg_keys: set[tuple[str, str, str]] = set()
+        banned_gl_sources: set[str] = set()
+        spelling_ref_rows: list[Any] = []
+        same_lang_repair = bool(s_lang and t_lang and s_lang == t_lang)
 
         # Record locally banned items on the primary title_key BEFORE merging parent League entries
         # so banning an inherited entity/glossary/register on an Event actually suppresses it.
@@ -460,13 +675,15 @@ def build_context_pack(
         for b_gl in conn.execute(
             """
             SELECT source_term, target_lang, season FROM glossary_rules
-            WHERE title_key = ? AND target_lang = ? AND trust_tier = 'banned'
+            WHERE title_key = ? AND trust_tier = 'banned'
               AND (source_lang = '' OR source_lang = ?);
             """,
-            (title_key, t_lang, s_lang),
+            (title_key, s_lang),
         ).fetchall():
             if _season_matches(int(b_gl["season"] or 0), season, is_sports=is_sports):
-                seen_gl_keys.add((str(b_gl["source_term"]).lower(), str(b_gl["target_lang"])))
+                if str(b_gl["target_lang"]) == t_lang:
+                    seen_gl_keys.add((str(b_gl["source_term"]).lower(), str(b_gl["target_lang"])))
+                banned_gl_sources.add(str(b_gl["source_term"]).lower())
         for b_reg in conn.execute(
             """
             SELECT from_entity, to_entity, target_lang, season FROM register_rules
@@ -529,6 +746,26 @@ def build_context_pack(
                 seen_gl_keys.add(gkey)
                 g_rows.append(grow)
 
+            if same_lang_repair:
+                cur_g_all = conn.execute(
+                    """
+                    SELECT * FROM glossary_rules
+                    WHERE title_key = ? AND stale = 0
+                      AND trust_tier IN ('pinned', 'metadata', 'human_sub', 'external_structured', 'promoted')
+                      AND (source_lang = '' OR source_lang = ?)
+                    ORDER BY season DESC, source_term ASC;
+                    """,
+                    (tk, s_lang),
+                ).fetchall()
+                for srow in cur_g_all:
+                    row_season = int(srow["season"] or 0) if "season" in srow.keys() else 0
+                    if not _season_matches(row_season, season, is_sports=is_sports):
+                        continue
+                    src_low = str(srow["source_term"]).lower()
+                    if src_low in banned_gl_sources:
+                        continue
+                    spelling_ref_rows.append(srow)
+
             cur_r = conn.execute(
                 """
                 SELECT * FROM register_rules
@@ -555,7 +792,9 @@ def build_context_pack(
             "surface_form": a["surface_form"],
         })
 
-    # 1. Match entities against episode cues (exact/alias/inflection/CJK hygiene).
+    # 1. Match entities against episode cues (Tier 3 exact, Tier 2 surname/name-part, Tier 1 ASR fuzzy).
+    haystack_words = _extract_haystack_words(folded_haystack, min_len=4, limit=2500) if haystack else []
+    word_skeletons: dict[str, str] = {}
     matched_entities: list[dict[str, Any]] = []
     core_cast: list[dict[str, Any]] = []
     matched_names: set[str] = set()
@@ -570,18 +809,24 @@ def build_context_pack(
             if a["lang"] == t_lang and a["surface_form"] != e["canonical_name"]:
                 target_name = a["surface_form"]
                 break
+        raw_role = str(e["role"] or "").strip()
+        trimmed_role = clean_text(raw_role, max_chars=60) if raw_role else None
         ent_obj = {
             "id": eid,
             "name": e["canonical_name"],
             "target_name": target_name,
             "gender": e["gender"] or None,
-            "role": e["role"] or None,
+            "role": trimmed_role,
             "prominence": float(e["prominence"] or 0.0),
             "trust_tier": e["trust_tier"],
             "entity_type": e["entity_type"],
+            "_match_tier": 0,
+            "_part_score": 0.0,
         }
-        is_hit = bool(haystack) and any(match_term_in_text(s, haystack, folded_haystack) for s in surfaces)
-        if is_hit:
+        m_tier, p_score = _score_entity_surfaces(surfaces, haystack, folded_haystack, haystack_words, word_skeletons)
+        if m_tier > 0:
+            ent_obj["_match_tier"] = m_tier
+            ent_obj["_part_score"] = p_score
             matched_entities.append(ent_obj)
             matched_names.add(e["canonical_name"])
             for s in surfaces:
@@ -589,31 +834,87 @@ def build_context_pack(
         elif not haystack or ent_obj["entity_type"] in ("person", "team", "athlete", "venue", "jargon"):
             core_cast.append(ent_obj)
 
-    # Sort deterministically: trust_tier desc, prominence desc, name asc.
-    matched_entities.sort(key=lambda x: (-trust_rank(x["trust_tier"]), -x["prominence"], x["name"].lower()))
+    # Sort deterministically: match_tier desc, part_score desc, trust_tier desc, prominence desc, name asc.
+    matched_entities.sort(
+        key=lambda x: (-x["_match_tier"], -x["_part_score"], -trust_rank(x["trust_tier"]), -x["prominence"], x["name"].lower())
+    )
     core_cast.sort(key=lambda x: (-trust_rank(x["trust_tier"]), -x["prominence"], x["name"].lower()))
-    # Include matched entities plus core cast (up to 25 when no cue filter is given, e.g. ASR/OCR spelling reference).
+    # Include matched entities plus top unmatched core cast (strictly bounded by token budget packer below).
     selected_characters = list(matched_entities)
     existing_char_names = {c["name"].lower() for c in selected_characters}
-    core_limit = 25 if not haystack else 5
-    for cc in core_cast[:core_limit]:
+    core_limit = 25 if not haystack else 20
+    unmatched_core_chars: list[dict[str, Any]] = []
+    for idx, cc in enumerate(core_cast[:core_limit]):
         if cc["name"].lower() not in existing_char_names:
+            if haystack and idx >= 8:
+                cc = dict(cc, role=None)
             selected_characters.append(cc)
+            unmatched_core_chars.append(cc)
             existing_char_names.add(cc["name"].lower())
 
-    # 2. Match glossary rules against episode cues (always include pinned high-priority terms if matched or no cues given).
+    # 2. Match glossary rules against episode cues (plus cross-target spelling references for same-language repair).
     matched_glossary: list[dict[str, Any]] = []
+    unmatched_glossary_fallback: list[dict[str, Any]] = []
+    seen_out_glossary_src: set[str] = set()
     for g in g_rows:
         src = g["source_term"]
-        if not haystack or match_term_in_text(src, haystack, folded_haystack):
-            matched_glossary.append({
+        src_low = src.lower()
+        is_hit = _glossary_term_matches(
+            src,
+            haystack,
+            folded_haystack,
+            haystack_words,
+            word_skeletons,
+            allow_fuzzy=same_lang_repair,
+        )
+        entry_g = {
+            "source": src,
+            "target": g["target_term"],
+            "dnt": bool(g["dnt"]),
+            "note": g["note"] or "",
+            "_rank": trust_rank(g["trust_tier"]),
+        }
+        if is_hit:
+            matched_glossary.append(entry_g)
+            seen_out_glossary_src.add(src_low)
+        elif same_lang_repair:
+            unmatched_glossary_fallback.append(entry_g)
+            seen_out_glossary_src.add(src_low)
+
+    if same_lang_repair and spelling_ref_rows:
+        best_ref_by_src: dict[str, tuple[int, str]] = {}
+        for srow in spelling_ref_rows:
+            src = str(srow["source_term"]).strip()
+            src_low = src.lower()
+            if not src or src_low in seen_out_glossary_src:
+                continue
+            rk = trust_rank(srow["trust_tier"])
+            prev_ref = best_ref_by_src.get(src_low)
+            if prev_ref is None or rk > prev_ref[0]:
+                best_ref_by_src[src_low] = (rk, src)
+        for _src_low, (rk, src) in best_ref_by_src.items():
+            entry_ref = {
                 "source": src,
-                "target": g["target_term"],
-                "dnt": bool(g["dnt"]),
-                "note": g["note"] or "",
-                "_rank": trust_rank(g["trust_tier"]),
-            })
+                "target": src,
+                "dnt": True,
+                "note": "Canonical spelling",
+                "_rank": rk,
+            }
+            if _glossary_term_matches(
+                src,
+                haystack,
+                folded_haystack,
+                haystack_words,
+                word_skeletons,
+                allow_fuzzy=True,
+            ):
+                matched_glossary.append(entry_ref)
+            else:
+                unmatched_glossary_fallback.append(entry_ref)
+
     matched_glossary.sort(key=lambda x: (-x["_rank"], x["source"].lower()))
+    unmatched_glossary_fallback.sort(key=lambda x: (-x["_rank"], x["source"].lower()))
+    unmatched_glossary_fallback = unmatched_glossary_fallback[:15]
 
     # 3. Match pairwise T/V register rules where at least one participant is active/core.
     active_char_low = {c["name"].lower() for c in selected_characters}
@@ -663,7 +964,7 @@ def build_context_pack(
             if len(cards) >= 3:
                 break
 
-    # 5. Token-budgeted deterministic packing.
+    # 5. Token-budgeted deterministic packing (matched items first, then fallback glossary/cast).
     used_tokens = 24  # structural JSON overhead
     out_glossary: list[dict[str, Any]] = []
     for g in matched_glossary:
@@ -674,7 +975,27 @@ def build_context_pack(
             used_tokens += cost
 
     out_characters: list[dict[str, Any]] = []
-    for c in selected_characters:
+    for c in matched_entities:
+        entry = {
+            "name": c["name"],
+            "type": c["entity_type"],
+            "target_name": c["target_name"],
+            "gender": c["gender"],
+            "role": c["role"],
+        }
+        cost = estimate_tokens(json.dumps(entry, ensure_ascii=False))
+        if used_tokens + cost <= budget:
+            out_characters.append(entry)
+            used_tokens += cost
+
+    for g in unmatched_glossary_fallback:
+        entry = {"source": g["source"], "target": g["target"], "dnt": g["dnt"], "note": g["note"]}
+        cost = estimate_tokens(json.dumps(entry, ensure_ascii=False))
+        if used_tokens + cost <= budget:
+            out_glossary.append(entry)
+            used_tokens += cost
+
+    for c in unmatched_core_chars:
         entry = {
             "name": c["name"],
             "type": c["entity_type"],

@@ -347,6 +347,7 @@ def fetch_wikidata(
         batch_resp = client.get_json(f"https://www.wikidata.org/w/api.php?{batch_q}")
         if batch_resp.status == 200:
             linked_map = batch_resp.json().get("entities") or {}
+            char_idx = 0
             for l_qid, l_type in dedup_specs:
                 node = linked_map.get(l_qid) or {}
                 labels = node.get("labels") or {}
@@ -373,10 +374,17 @@ def fetch_wikidata(
                         if isinstance(a, dict) and a.get("value"):
                             alias_items.append({"lang": l_code, "surface_form": a["value"], "is_canonical": False})
 
+                if l_type == "person":
+                    ent_prominence = max(0.60, round(0.95 - char_idx * 0.02, 3))
+                    char_idx += 1
+                else:
+                    ent_prominence = 0.40
+
                 entities_out.append({
                     "canonical_name": src_label,
                     "entity_type": l_type,
                     "gender": gender,
+                    "prominence": ent_prominence,
                     "trust_tier": "external_structured",
                     "origin": "external_structured",
                     "source_kind": "wikidata",
@@ -679,7 +687,7 @@ def parse_wikimedia_cast_entities(
     if not matches:
         return []
 
-    cast_bodies: list[str] = []
+    cast_bodies: list[tuple[str, str]] = []
     in_cast_parent = False
     parent_level = 0
     for i, m in enumerate(matches):
@@ -698,17 +706,28 @@ def parse_wikimedia_cast_entities(
             if not in_cast_parent or level <= parent_level:
                 in_cast_parent = True
                 parent_level = level
-            cast_bodies.append(body)
+            if "supporting" in low:
+                tier_bucket = "supporting"
+            elif "recurring" in low or "guest" in low or "other" in low:
+                tier_bucket = "recurring"
+            else:
+                tier_bucket = "main"
+            cast_bodies.append((tier_bucket, body))
         elif in_cast_parent and level > parent_level:
-            if low in ("main", "recurring", "supporting", "guest", "guests", "voice", "others"):
-                cast_bodies.append(body)
+            if low in ("main", "main cast", "starring"):
+                cast_bodies.append(("main", body))
+            elif low in ("supporting", "supporting cast"):
+                cast_bodies.append(("supporting", body))
+            elif low in ("recurring", "recurring cast", "guest", "guests", "voice", "others"):
+                cast_bodies.append(("recurring", body))
         else:
             if level <= parent_level:
                 in_cast_parent = False
 
     entities: list[dict[str, Any]] = []
     seen_names: set[str] = set()
-    for body in cast_bodies:
+    tier_counts = {"main": 0, "supporting": 0, "recurring": 0}
+    for tier_bucket, body in cast_bodies:
         for raw_line in body.splitlines():
             ln = raw_line.strip()
             if not ln.startswith("*") or ln.startswith("**"):
@@ -780,6 +799,15 @@ def parse_wikimedia_cast_entities(
                         seen_al.add(al_low)
                         aliases_out.append(al)
 
+                sec_idx = tier_counts[tier_bucket]
+                tier_counts[tier_bucket] = sec_idx + 1
+                if tier_bucket == "main":
+                    cast_prominence = max(0.55, round(1.0 - sec_idx * 0.02, 3))
+                elif tier_bucket == "supporting":
+                    cast_prominence = max(0.35, round(0.65 - sec_idx * 0.01, 3))
+                else:
+                    cast_prominence = max(0.05, round(0.35 - sec_idx * 0.01, 3))
+
                 entities.append({
                     "name": char_name,
                     "canonical_name": char_name,
@@ -787,7 +815,7 @@ def parse_wikimedia_cast_entities(
                     "gender": "",
                     "role": role_note,
                     "short_desc": "",
-                    "prominence": 8.0,
+                    "prominence": cast_prominence,
                     "trust_tier": "candidate",
                     "origin": "external_prose",
                     "source_kind": "wikimedia_cast",

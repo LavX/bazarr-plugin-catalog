@@ -770,6 +770,7 @@ async def _query_optional_context_memory(
     query_req: dict[str, Any] = {
         "op": "query",
         "media": target_media,
+        "source_lang": language,
         "target_lang": language,
         "cues": [str(c) for c in (cues or [])[:120] if str(c).strip()],
         "token_budget": token_budget,

@@ -1,5 +1,5 @@
 {
-  "bundle_sha256": "c55f1f85cf14004f6740166dc98e4f01ba8f1dedc67de20c12bcfbe862a76844",
+  "bundle_sha256": "fe8714af96921e42708bca50b0b0d37cfbe90fbabbecbca7c139c148d3482e21",
   "dependencies": {
     "requirements": [
       {
@@ -16,7 +16,7 @@
   "entry_class": "AiRepairPlugin",
   "entry_module": "ai_repair",
   "files": {
-    "ai_repair.py": "0c11a168f4c96a345e416102f514cbf243e0a54747945915fd2b59d120b50b4e"
+    "ai_repair.py": "abb5a6b01bb2ee756cae483814d2f3bcee8a48c581b264aabdb731cf997dcdaf"
   },
   "id": "ai_repair",
   "kind": "post_processor",

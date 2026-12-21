@@ -408,6 +408,7 @@ class ContextSourcesPluginImpl(ExtensionPlugin):
                                 "gender": _normalize_gender(e.get("gender")),
                                 "role": "",
                                 "short_desc": "",
+                                "prominence": float(e.get("prominence") or 0.0),
                                 "season": int(e.get("season") or 0),
                                 "trust_tier": "external_structured",
                                 "aliases": e.get("aliases") or [],

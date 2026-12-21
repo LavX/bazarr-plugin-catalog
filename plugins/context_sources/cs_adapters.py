@@ -1084,13 +1084,29 @@ def fetch_wikidata_sports(
 
 
 _TEAM_HQ_RE = re.compile(
-    r"\b(?:technical\s+cent(?:re|er)|technology\s+cent(?:re|er)|headquarters|factory|campus|hq|base)\b",
+    r"\b(?:technical\s+cent(?:re|er)|technology\s+cent(?:re|er)|headquarters|factory|campus|hq|base|"
+    r"f1\s+team|formula\s+(?:one|1)\s+team|racing|motorsport|scuderia|llc|gmbh|ltd)\b",
     re.IGNORECASE,
 )
 
 
-def _is_team_hq_venue(name: str) -> bool:
-    return bool(_TEAM_HQ_RE.search(name or ""))
+def _is_team_hq_venue(name: str, team_name: str = "") -> bool:
+    n = (name or "").strip()
+    if not n:
+        return True
+    if _TEAM_HQ_RE.search(n):
+        return True
+    t = (team_name or "").strip()
+    if t:
+        n_low = n.lower()
+        t_low = t.lower()
+        if n_low == t_low or n_low in t_low or t_low in n_low:
+            return True
+        n_toks = {w for w in re.findall(r"[a-z0-9]+", n_low) if len(w) >= 3}
+        t_toks = {w for w in re.findall(r"[a-z0-9]+", t_low) if len(w) >= 3}
+        if n_toks and t_toks and len(n_toks & t_toks) >= max(2, min(len(n_toks), len(t_toks))):
+            return True
+    return False
 
 
 def fetch_thesportsdb(
@@ -1107,13 +1123,11 @@ def fetch_thesportsdb(
     current_year = datetime.now(timezone.utc).year
     req_year = int(season) if (isinstance(season, int) and not isinstance(season, bool) and 1900 <= season <= 2100) else 0
     tsdb_warnings: list[str] = []
-    # TheSportsDB search_all_teams/lookup_all_players only return current rosters; never falsely stamp a past year.
-    if req_year and req_year == current_year:
-        roster_season = current_year
-    else:
-        roster_season = 0
-        if req_year and req_year != current_year:
-            tsdb_warnings.append("thesportsdb_current_roster_only")
+    # TheSportsDB search_all_teams/lookup_all_players ALWAYS return the current year's roster;
+    # tag with current_year (never 0) so current teams never leak into historical years.
+    roster_season = current_year
+    if req_year and req_year != current_year:
+        tsdb_warnings.append("thesportsdb_current_roster_only")
 
     key = (api_key or "").strip() or "123"
     encoded_key = urllib.parse.quote(key, safe="")
@@ -1181,7 +1195,7 @@ def fetch_thesportsdb(
         })
 
         stadium = _clean_sports_term(t.get("strStadium"))
-        if stadium and not _is_team_hq_venue(stadium) and stadium.lower() not in seen_venues:
+        if stadium and not _is_team_hq_venue(stadium, tname) and stadium.lower() not in seen_venues:
             seen_venues.add(stadium.lower())
             entities.append({
                 "name": stadium,

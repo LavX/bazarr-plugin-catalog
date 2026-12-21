@@ -490,12 +490,20 @@ class ContextSourcesSecurityAndAdapterTests(unittest.TestCase):
             if host == "www.thesportsdb.com":
                 if "search_all_teams.php" in path:
                     return 200, {}, json.dumps({
-                        "teams": [{
-                            "idTeam": "101",
-                            "idLeague": "4370",
-                            "strTeam": "Red Bull Racing",
-                            "strStadium": "Silverstone Circuit",
-                        }]
+                        "teams": [
+                            {
+                                "idTeam": "101",
+                                "idLeague": "4370",
+                                "strTeam": "Red Bull Racing",
+                                "strStadium": "Milton Keynes Factory",
+                            },
+                            {
+                                "idTeam": "102",
+                                "idLeague": "4370",
+                                "strTeam": "Mercedes-AMG PETRONAS Formula One Team",
+                                "strStadium": "Mercedes-AMG PETRONAS F1 Team",
+                            },
+                        ]
                     }).encode()
                 if "lookup_all_players.php" in path:
                     return 200, {}, json.dumps({
@@ -504,6 +512,7 @@ class ContextSourcesSecurityAndAdapterTests(unittest.TestCase):
                 return 200, {}, b"{}"
             return 404, {}, b"{}"
 
+        from datetime import datetime, timezone
         from cs_http import HardenedHttpClient
 
         plugin = self.mod.ContextSourcesPluginImpl(http_client=HardenedHttpClient(transport=transport))
@@ -514,16 +523,18 @@ class ContextSourcesSecurityAndAdapterTests(unittest.TestCase):
         )
         self.assertTrue(any("2024" in p and "wbsearchentities" in p for p in seen_paths))
         by_name = {e["name"]: e for e in bundle["entities"]}
+        current_year = datetime.now(timezone.utc).year
         self.assertEqual(by_name["Formula One"]["season"], 0)
         self.assertEqual(by_name["FIA"]["season"], 0)
         self.assertEqual(by_name["Sergio Perez"]["season"], 2024)
         self.assertEqual(by_name["Sergio Perez"]["gender"], "male")
-        # TheSportsDB is current-roster-only: historical 2024 request must NOT stamp 2024 and must emit warning!
-        self.assertEqual(by_name["Red Bull Racing"]["season"], 0)
-        self.assertEqual(by_name["Max Verstappen"]["season"], 0)
+        # TheSportsDB is current-roster-only: ALWAYS tag with current_year (never 0, never past year) + emit warning!
+        self.assertEqual(by_name["Red Bull Racing"]["season"], current_year)
+        self.assertEqual(by_name["Max Verstappen"]["season"], current_year)
         self.assertIn("thesportsdb_current_roster_only", bundle["warnings"])
-        # Team factory/HQ must NOT be imported as a venue!
+        # Team factory/HQ and team-name-as-stadium must NOT be imported as venues!
         self.assertNotIn("Milton Keynes Factory", by_name)
+        self.assertNotIn("Mercedes-AMG PETRONAS F1 Team", by_name)
 
         # Local Source Series (media_type="source", source_kind="show") routes to TV endpoints in Wikidata & TMDB!
         from cs_adapters import _is_tv_media

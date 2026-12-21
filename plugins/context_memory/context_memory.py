@@ -1398,27 +1398,46 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                 is_series_container = tgt_mtype == "series" or (
                     tgt_mtype == "source" and str(tgt.get("entity") or media.get("entity") or "").lower() == "group" and tgt_skind in ("show", "")
                 )
-                if is_series_container and hasattr(host.media, "list_items_sync"):
+                if is_series_container and ctx is not None and hasattr(ctx, "host_call_sync"):
                     filter_season = parse_season_int(req.get("season"))
                     list_mtype = "episode" if tgt_mtype == "series" else "source"
-                    list_kwargs: dict[str, Any] = {"media_type": list_mtype, "limit": 200}
+                    raw_list_payload: dict[str, Any] = {
+                        "op": "list_items",
+                        "media_types": [list_mtype],
+                        "limit": 200,
+                    }
                     if tgt_mtype == "series":
-                        list_kwargs["series_id"] = tgt.get("id")
+                        raw_list_payload["series_id"] = tgt.get("id")
                     else:
-                        list_kwargs["source_group_id"] = tgt.get("id")
+                        raw_list_payload["source_group_id"] = tgt.get("id")
                     if tgt.get("arr_instance_id") is not None:
-                        list_kwargs["arr_instance_id"] = tgt.get("arr_instance_id")
+                        raw_list_payload["arr_instance_id"] = tgt.get("arr_instance_id")
+                    if filter_season > 0:
+                        raw_list_payload["season_number"] = filter_season
                     try:
-                        listed = host.media.list_items_sync(**list_kwargs, timeout=15.0)
+                        try:
+                            listed = ctx.host_call_sync("host.media.v1", raw_list_payload, timeout=15.0)
+                        except Exception:
+                            # Fallback for older hosts/LoopbackHost that only accept canonical list_items_sync args.
+                            listed = host.media.list_items_sync(media_types=[list_mtype], limit=200, timeout=15.0)
                         items = (listed.get("items") if isinstance(listed, Mapping) else None) or []
                         scanned_count = 0
                         for ep_item in items:
                             if not isinstance(ep_item, Mapping):
                                 continue
-                            # Guard filter in case older host ignored series_id/source_group_id filter param
+                            # Guard filter in case older host ignored series_id/source_group_id/arr_instance_id filter params.
                             if tgt_mtype == "series" and ep_item.get("series_id") is not None and str(ep_item["series_id"]) != str(tgt.get("id")):
                                 continue
                             if tgt_mtype == "source" and ep_item.get("source_group_id") is not None and str(ep_item["source_group_id"]) != str(tgt.get("id")):
+                                continue
+                            raw_ep_target = ep_item.get("target") if isinstance(ep_item.get("target"), Mapping) else {}
+                            ep_id = raw_ep_target.get("id") if raw_ep_target.get("id") is not None else ep_item.get("id")
+                            if ep_id is None:
+                                continue
+                            ep_arr_id = raw_ep_target.get("arr_instance_id")
+                            if ep_arr_id is None:
+                                ep_arr_id = ep_item.get("arr_instance_id")
+                            if tgt.get("arr_instance_id") is not None and ep_arr_id is not None and str(ep_arr_id) != str(tgt.get("arr_instance_id")):
                                 continue
                             ep_season = parse_season_int(ep_item.get("season_number") or ep_item.get("season"))
                             if filter_season > 0 and ep_season and ep_season != filter_season:
@@ -1432,9 +1451,12 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                                     if normalize_lang(s.get("language") or "") == source_lang:
                                         chosen_ep_sub = s
                                         break
-                            ep_target: dict[str, Any] = {"media_type": list_mtype, "id": ep_item.get("id")}
-                            if ep_item.get("arr_instance_id") is not None:
-                                ep_target["arr_instance_id"] = ep_item["arr_instance_id"]
+                            ep_target: dict[str, Any] = {
+                                "media_type": str(raw_ep_target.get("media_type") or list_mtype),
+                                "id": ep_id,
+                            }
+                            if ep_arr_id is not None:
+                                ep_target["arr_instance_id"] = ep_arr_id
                             elif tgt.get("arr_instance_id") is not None:
                                 ep_target["arr_instance_id"] = tgt["arr_instance_id"]
                             try:

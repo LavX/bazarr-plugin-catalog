@@ -2259,78 +2259,82 @@ class ContextMemoryStore:
                 edit_season = parse_season_int(
                     fields.get("season") if "season" in fields else fields.get("season_from")
                 ) if has_season else None
-                if table == "entities":
-                    name = clean_text(fields.get("name") or fields.get("canonical_name") or "", max_chars=MAX_NAME_CHARS)
-                    g = normalize_gender(fields.get("gender") or "")
-                    role = clean_text(fields.get("role") or "", max_chars=MAX_ROLE_CHARS)
-                    desc = clean_text(fields.get("short_desc") or "", max_chars=MAX_NOTE_CHARS)
-                    raw_etype = str(fields.get("entity_type") or "").strip().lower()
-                    etype = raw_etype if raw_etype in VALID_ENTITY_TYPES else ""
-                    if name and not validate_no_injection(name, strict_name=True)[0]:
-                        return {"ok": False, "error": "invalid_name"}
-                    conn.execute(
-                        """
-                        UPDATE entities SET
-                            canonical_name = CASE WHEN ? != '' THEN ? ELSE canonical_name END,
-                            entity_type = CASE WHEN ? != '' THEN ? ELSE entity_type END,
-                            gender = CASE WHEN ? != '' THEN ? ELSE gender END,
-                            role = ?, short_desc = ?,
-                            season = COALESCE(?, season),
-                            trust_tier = 'pinned', stale = 0, updated_at = ?
-                        WHERE id = ? AND title_key = ?;
-                        """,
-                        (name, name, etype, etype, g, g, role, desc, edit_season, now, int(item_id), title_key),
-                    )
-                elif table == "glossary_rules":
-                    tgt = clean_text(fields.get("target_term") or "", max_chars=MAX_NAME_CHARS)
-                    note = clean_text(fields.get("note") or "", max_chars=MAX_NOTE_CHARS)
-                    if tgt and not validate_no_injection(tgt, strict_name=True)[0]:
-                        return {"ok": False, "error": "invalid_target_term"}
-                    dnt = 1 if fields.get("dnt") else 0
-                    conn.execute(
-                        """
-                        UPDATE glossary_rules SET
-                            target_term = ?, dnt = ?, note = ?,
-                            season = COALESCE(?, season),
-                            trust_tier = 'pinned', stale = 0, updated_at = ?
-                        WHERE id = ? AND title_key = ?;
-                        """,
-                        (tgt, dnt, note, edit_season, now, int(item_id), title_key),
-                    )
-                elif table == "register_rules":
-                    reg = clean_text(fields.get("register") or "", max_chars=40)
-                    note = clean_text(fields.get("note") or "", max_chars=MAX_NOTE_CHARS)
-                    if not reg or not validate_no_injection(reg, strict_name=True)[0]:
-                        return {"ok": False, "error": "invalid_register"}
-                    conn.execute(
-                        """
-                        UPDATE register_rules SET
-                            register = ?, note = ?,
-                            season = COALESCE(?, season),
-                            trust_tier = 'pinned', stale = 0, updated_at = ?
-                        WHERE id = ? AND title_key = ?;
-                        """,
-                        (reg, note, edit_season, now, int(item_id), title_key),
-                    )
-                elif table == "fact_cards":
-                    summary = clean_text(fields.get("summary") or "", max_chars=MAX_FACT_SUMMARY_CHARS)
-                    if not summary or not validate_no_injection(summary)[0]:
-                        return {"ok": False, "error": "invalid_summary"}
-                    raw_cat = str(fields.get("category") or "").strip().lower()
-                    cat = raw_cat if raw_cat in VALID_FACT_CATEGORIES else ""
-                    subjects = [clean_text(s, max_chars=MAX_NAME_CHARS) for s in (fields.get("subject_entities") or []) if clean_text(s)]
-                    conn.execute(
-                        """
-                        UPDATE fact_cards SET
-                            summary = ?, summary_fingerprint = ?, subject_entities_json = ?,
-                            category = CASE WHEN ? != '' THEN ? ELSE category END,
-                            season_from = COALESCE(?, season_from),
-                            trust_tier = 'pinned', stale = 0, updated_at = ?
-                        WHERE id = ? AND title_key = ?;
-                        """,
-                        (summary, fingerprint_text(summary), json.dumps(subjects), cat, cat, edit_season, now, int(item_id), title_key),
-                    )
-                    self._upsert_fts(conn, title_key, int(item_id), summary, subjects)
+                try:
+                    if table == "entities":
+                        name = clean_text(fields.get("name") or fields.get("canonical_name") or "", max_chars=MAX_NAME_CHARS)
+                        has_gender = "gender" in fields
+                        g = normalize_gender(fields.get("gender") or "") if has_gender else None
+                        role = clean_text(fields.get("role") or "", max_chars=MAX_ROLE_CHARS)
+                        desc = clean_text(fields.get("short_desc") or "", max_chars=MAX_NOTE_CHARS)
+                        raw_etype = str(fields.get("entity_type") or "").strip().lower()
+                        etype = raw_etype if raw_etype in VALID_ENTITY_TYPES else ""
+                        if name and not validate_no_injection(name, strict_name=True)[0]:
+                            return {"ok": False, "error": "invalid_name"}
+                        conn.execute(
+                            """
+                            UPDATE entities SET
+                                canonical_name = CASE WHEN ? != '' THEN ? ELSE canonical_name END,
+                                entity_type = CASE WHEN ? != '' THEN ? ELSE entity_type END,
+                                gender = CASE WHEN ? THEN ? ELSE gender END,
+                                role = ?, short_desc = ?,
+                                season = COALESCE(?, season),
+                                trust_tier = 'pinned', stale = 0, updated_at = ?
+                            WHERE id = ? AND title_key = ?;
+                            """,
+                            (name, name, etype, etype, 1 if has_gender else 0, g or "", role, desc, edit_season, now, int(item_id), title_key),
+                        )
+                    elif table == "glossary_rules":
+                        tgt = clean_text(fields.get("target_term") or "", max_chars=MAX_NAME_CHARS)
+                        note = clean_text(fields.get("note") or "", max_chars=MAX_NOTE_CHARS)
+                        if tgt and not validate_no_injection(tgt, strict_name=True)[0]:
+                            return {"ok": False, "error": "invalid_target_term"}
+                        dnt = 1 if fields.get("dnt") else 0
+                        conn.execute(
+                            """
+                            UPDATE glossary_rules SET
+                                target_term = ?, dnt = ?, note = ?,
+                                season = COALESCE(?, season),
+                                trust_tier = 'pinned', stale = 0, updated_at = ?
+                            WHERE id = ? AND title_key = ?;
+                            """,
+                            (tgt, dnt, note, edit_season, now, int(item_id), title_key),
+                        )
+                    elif table == "register_rules":
+                        reg = clean_text(fields.get("register") or "", max_chars=40)
+                        note = clean_text(fields.get("note") or "", max_chars=MAX_NOTE_CHARS)
+                        if not reg or not validate_no_injection(reg, strict_name=True)[0]:
+                            return {"ok": False, "error": "invalid_register"}
+                        conn.execute(
+                            """
+                            UPDATE register_rules SET
+                                register = ?, note = ?,
+                                season = COALESCE(?, season),
+                                trust_tier = 'pinned', stale = 0, updated_at = ?
+                            WHERE id = ? AND title_key = ?;
+                            """,
+                            (reg, note, edit_season, now, int(item_id), title_key),
+                        )
+                    elif table == "fact_cards":
+                        summary = clean_text(fields.get("summary") or "", max_chars=MAX_FACT_SUMMARY_CHARS)
+                        if not summary or not validate_no_injection(summary)[0]:
+                            return {"ok": False, "error": "invalid_summary"}
+                        raw_cat = str(fields.get("category") or "").strip().lower()
+                        cat = raw_cat if raw_cat in VALID_FACT_CATEGORIES else ""
+                        subjects = [clean_text(s, max_chars=MAX_NAME_CHARS) for s in (fields.get("subject_entities") or []) if clean_text(s)]
+                        conn.execute(
+                            """
+                            UPDATE fact_cards SET
+                                summary = ?, summary_fingerprint = ?, subject_entities_json = ?,
+                                category = CASE WHEN ? != '' THEN ? ELSE category END,
+                                season_from = COALESCE(?, season_from),
+                                trust_tier = 'pinned', stale = 0, updated_at = ?
+                            WHERE id = ? AND title_key = ?;
+                            """,
+                            (summary, fingerprint_text(summary), json.dumps(subjects), cat, cat, edit_season, now, int(item_id), title_key),
+                        )
+                        self._upsert_fts(conn, title_key, int(item_id), summary, subjects)
+                except sqlite3.IntegrityError:
+                    return {"ok": False, "error": "duplicate_entry"}
                 return {"ok": True, "id": int(item_id), "trust_tier": "pinned"}
 
         return {"ok": False, "error": "unknown_action"}

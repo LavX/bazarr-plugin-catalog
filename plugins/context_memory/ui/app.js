@@ -261,6 +261,8 @@
     bar.classList.toggle("hidden", !show);
     if (!show) {
       state.selectedScope = 0;
+      var hideWraps = document.querySelectorAll(".scope-field-wrap");
+      for (var hw = 0; hw < hideWraps.length; hw++) hideWraps[hw].classList.add("hidden");
       return;
     }
 
@@ -324,7 +326,7 @@
     }
     var scopeLabels = document.querySelectorAll(".scope-field-label");
     for (var sl = 0; sl < scopeLabels.length; sl++) {
-      scopeLabels[sl].textContent = isSportsAny ? "Year" : "Season";
+      scopeLabels[sl].textContent = isSportsAny ? "Year (0=All)" : "Season (0=All)";
     }
     var scopeInputs = ["ent-season", "gl-season", "reg-season", "fact-season"];
     for (var si = 0; si < scopeInputs.length; si++) {
@@ -359,7 +361,7 @@
     var factTitle = el("facts-section-title");
     if (factTitle) factTitle.textContent = isSportsAny ? "Sports Rules and Notes" : "Lore Fact Cards";
     var factLbl = el("fact-season-label");
-    if (factLbl) factLbl.textContent = isSportsAny ? "Year" : "Season";
+    if (factLbl) factLbl.textContent = isSportsAny ? "Year (0=All)" : "Season (0=All)";
     var factSum = el("fact-summary");
     if (factSum) {
       factSum.placeholder = isSportsAny
@@ -1249,7 +1251,7 @@
       return "Link this event to a parent league with a title before enriching.";
     }
     if (code === "thesportsdb_current_roster_only") {
-      return "TheSportsDB only provides current rosters; historical year teams were stored as unversioned.";
+      return "TheSportsDB only provides current-year rosters; teams were tagged with the current year.";
     }
     if (code === "tmdb_api_key_missing") {
       return "TMDB is disabled or missing an API key in External Context Sources settings.";

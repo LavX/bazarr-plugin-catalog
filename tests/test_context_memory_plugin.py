@@ -1404,6 +1404,77 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
         self.assertEqual(imp_entries["entities"][0]["season"], 2025)
         self.assertEqual(imp_entries["glossary"][0]["season"], 2025)
 
+        # 4. Real Season Pre-Scan contract (host.media.v1 list_items returning nested {target: {media_type, id, arr_instance_id}, subtitles: [...]})
+        sub_reads: list[dict] = []
+
+        def prescan_media(payload):
+            op = (payload or {}).get("op")
+            if op == "get_item":
+                return {"item": {"title": "Fullmetal Alchemist", "entity": "group", "source_kind": "show", "source_group_id": 1, "seasons": [1]}}
+            if op == "list_items":
+                return {
+                    "items": [
+                        {
+                            "target": {"media_type": "source", "id": 101, "arr_instance_id": None},
+                            "source_group_id": 1,
+                            "season_number": 1,
+                            "episode_number": 1,
+                            "subtitles": [{"language": "en", "format": "srt", "embedded": False, "path": "/ep1.en.srt"}],
+                        },
+                        {
+                            "target": {"media_type": "source", "id": 102, "arr_instance_id": None},
+                            "source_group_id": 1,
+                            "season_number": 1,
+                            "episode_number": 2,
+                            "subtitles": [{"language": "en", "format": "srt", "embedded": False, "path": "/ep2.en.srt"}],
+                        },
+                    ]
+                }
+            raise RuntimeError("unexpected")
+
+        def prescan_subs(payload):
+            sub_reads.append(payload)
+            srt = b"1\n00:00:01,000 --> 00:00:03,000\nRoy Mustang arrived at Central Command!\n\n"
+            import base64
+            return {"content_b64": base64.b64encode(srt).decode("ascii"), "format": "srt"}
+
+        ps_ctx = _FakeCtx(self.data_dir, media_handler=prescan_media, subtitles_handler=prescan_subs)
+        ps_res = self.plugin.run_action(
+            "bootstrap", {}, {}, ps_ctx, target=show_tgt,
+            params={"season_prescan": True, "include_subtitles": True, "include_tmdb": False},
+        )
+        self.assertTrue(ps_res["ok"])
+        self.assertEqual(ps_res["prescan_episodes"], 2)
+        self.assertEqual([r["target"]["id"] for r in sub_reads], [101, 102])
+
+        # 5. review_item edit can clear gender="" AND returns clean error on duplicate collision (never HTTP 500)!
+        add_e1 = self.plugin.run_action(
+            "review", {}, {}, ctx, target=show_tgt,
+            params={"action": "add", "item_type": "entity", "fields": {"name": "Roy Mustang", "gender": "male", "season": 0}},
+        )
+        add_e2 = self.plugin.run_action(
+            "review", {}, {}, ctx, target=show_tgt,
+            params={"action": "add", "item_type": "entity", "fields": {"name": "Riza Hawkeye", "gender": "female", "season": 0}},
+        )
+        e1_id = add_e1["updated"]["id"]
+        e2_id = add_e2["updated"]["id"]
+        # Clear gender back to Unspecified ("")
+        clr = self.plugin.run_action(
+            "review", {}, {}, ctx, target=show_tgt,
+            params={"action": "edit", "item_type": "entity", "item_id": e1_id, "fields": {"name": "Roy Mustang", "gender": "", "role": "Colonel"}},
+        )
+        self.assertTrue(clr["ok"])
+        after_clr = self.plugin.run_action("entries", {}, {}, ctx, target=show_tgt, params={})
+        roy = [x for x in after_clr["entities"] if x["id"] == e1_id][0]
+        self.assertIsNone(roy["gender"])
+        # Rename e2 to collide with e1 -> clean duplicate_entry error (not IntegrityError)
+        dup = self.plugin.run_action(
+            "review", {}, {}, ctx, target=show_tgt,
+            params={"action": "edit", "item_type": "entity", "item_id": e2_id, "fields": {"name": "Roy Mustang", "gender": "female"}},
+        )
+        self.assertFalse(dup["ok"])
+        self.assertEqual(dup["updated"]["error"], "duplicate_entry")
+
 
 if __name__ == "__main__":
     unittest.main()

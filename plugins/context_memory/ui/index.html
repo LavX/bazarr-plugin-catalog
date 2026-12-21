@@ -126,8 +126,8 @@
               <input id="ent-role" type="text" maxlength="120" placeholder="Lead, Captain, Mentor">
             </div>
             <div class="field-group narrow scope-field-wrap hidden">
-              <label class="scope-field-label" for="ent-season">Season</label>
-              <input id="ent-season" type="number" min="0" max="2100" value="0">
+              <label class="scope-field-label" for="ent-season">Season (0=All)</label>
+              <input id="ent-season" type="number" min="0" max="2100" value="0" placeholder="0 = All">
             </div>
             <button id="btn-add-entity" type="button" class="btn btn-primary">Add</button>
           </div>
@@ -157,8 +157,8 @@
               <input id="gl-tgt-lang" type="text" maxlength="12" value="en" placeholder="en">
             </div>
             <div class="field-group narrow scope-field-wrap hidden">
-              <label class="scope-field-label" for="gl-season">Season</label>
-              <input id="gl-season" type="number" min="0" max="2100" value="0">
+              <label class="scope-field-label" for="gl-season">Season (0=All)</label>
+              <input id="gl-season" type="number" min="0" max="2100" value="0" placeholder="0 = All">
             </div>
             <div class="field-group check-group">
               <label class="checkbox-label">
@@ -198,8 +198,8 @@
               </select>
             </div>
             <div class="field-group narrow scope-field-wrap hidden">
-              <label class="scope-field-label" for="reg-season">Season</label>
-              <input id="reg-season" type="number" min="0" max="2100" value="0">
+              <label class="scope-field-label" for="reg-season">Season (0=All)</label>
+              <input id="reg-season" type="number" min="0" max="2100" value="0" placeholder="0 = All">
             </div>
             <button id="btn-add-register" type="button" class="btn btn-primary">Add</button>
           </div>
@@ -225,9 +225,9 @@
                 <option value="style">Style</option>
               </select>
             </div>
-            <div class="field-group narrow">
-              <label id="fact-season-label" for="fact-season">Season</label>
-              <input id="fact-season" type="number" min="0" max="2100" value="0">
+            <div class="field-group narrow scope-field-wrap hidden">
+              <label id="fact-season-label" class="scope-field-label" for="fact-season">Season (0=All)</label>
+              <input id="fact-season" type="number" min="0" max="2100" value="0" placeholder="0 = All">
             </div>
             <div class="field-group grow">
               <label for="fact-summary">Summary (max 180 chars)</label>

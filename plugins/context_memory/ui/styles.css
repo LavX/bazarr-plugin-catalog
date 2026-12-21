@@ -423,9 +423,14 @@ body {
   flex: 1 1 140px;
 }
 
+.field-group.role-field {
+  flex: 1 1 180px;
+  min-width: 175px;
+}
+
 .field-group.narrow {
-  width: 84px;
-  min-width: 72px;
+  width: 108px;
+  min-width: 100px;
 }
 
 .field-group.check-group {
@@ -720,11 +725,14 @@ textarea:disabled {
 
 .translate-footer-row {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.translate-footer-row .row-actions {
   gap: 8px;
-  margin-top: 8px;
 }
 
 .preview-box {
@@ -754,6 +762,17 @@ textarea:disabled {
   word-break: break-word;
   max-height: 180px;
   overflow: auto;
+}
+
+@media (max-width: 780px) {
+  .inline-form .field-group.grow {
+    flex: 1 1 160px;
+  }
+
+  .inline-form .field-group.role-field {
+    flex: 1 1 200px;
+    min-width: 185px;
+  }
 }
 
 @media (max-width: 560px) {

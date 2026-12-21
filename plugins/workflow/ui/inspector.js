@@ -70,7 +70,7 @@
     return sel;
   }
 
-  function switchRow(label, checked, onChange) {
+  function switchRow(label, checked, onChange, hint) {
     const row = h("label", "switch-row");
     row.appendChild(h("span", "switch-text", label));
     const input = h("input", "switch-input");
@@ -82,7 +82,11 @@
     track.appendChild(h("span", "switch-thumb"));
     row.appendChild(input);
     row.appendChild(track);
-    return row;
+    if (!hint) return row;
+    const wrap = h("div", "switch-field");
+    wrap.appendChild(row);
+    wrap.appendChild(h("div", "field-help", hint));
+    return wrap;
   }
 
   function checkGrid(items, selectedList, onChange) {

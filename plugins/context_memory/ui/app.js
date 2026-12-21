@@ -240,6 +240,69 @@
     }
   }
 
+  function titleCaseToken(raw) {
+    var s = String(raw || "").trim();
+    if (!s) return "";
+    return s.replace(/_/g, " ").replace(/\b([a-z])/g, function (_m, c) { return c.toUpperCase(); });
+  }
+
+  function formatSourceKind(raw) {
+    var k = String(raw || "").trim().toLowerCase();
+    var map = {
+      wikimedia_cast: "Wikipedia",
+      wikimedia: "Wikipedia",
+      wikidata: "Wikidata",
+      wikipedia_glossary: "Wikipedia Glossary",
+      ai_glossary_suggest: "AI Suggest",
+      season_prescan: "Pre-Scan",
+      tmdb: "TMDB",
+      thesportsdb: "TheSportsDB",
+      anilist: "AniList",
+      user: "Manual",
+      human_sub: "Human Sub",
+      metadata: "Metadata",
+    };
+    return map[k] || titleCaseToken(k);
+  }
+
+  function formatEntityType(raw) {
+    var k = String(raw || "").trim().toLowerCase();
+    var map = {
+      person: "Person",
+      athlete: "Athlete",
+      team: "Team",
+      venue: "Venue",
+      jargon: "Jargon",
+      place: "Place",
+      org: "Organization",
+      faction: "Faction",
+      item: "Item",
+      idiom: "Idiom",
+      other: "Other",
+    };
+    return map[k] || titleCaseToken(k);
+  }
+
+  function formatGender(raw) {
+    var k = String(raw || "").trim().toLowerCase();
+    if (k === "non_binary") return "Non-binary";
+    return titleCaseToken(k);
+  }
+
+  function formatTrustTier(raw) {
+    var k = String(raw || "").trim().toLowerCase();
+    var map = {
+      pinned: "Pinned",
+      metadata: "Verified",
+      human_sub: "Verified",
+      external_structured: "Verified",
+      promoted: "Verified",
+      candidate: "Candidate",
+      banned: "Banned",
+    };
+    return map[k] || titleCaseToken(k);
+  }
+
   function makeBadge(label, variant) {
     var cls = "badge" + (variant ? " badge-" + variant : "");
     return make("span", cls, label);
@@ -341,7 +404,7 @@
       if (state.selectedScope > 0) {
         hint.textContent = isSportsAny
           ? "Permanent + " + state.selectedScope + " roster (also sent to Enrich)"
-          : "Permanent + S1 to S" + state.selectedScope;
+          : (state.selectedScope === 1 ? "Permanent + S1" : "Permanent + S1 to S" + state.selectedScope);
       } else {
         hint.textContent = isSportsAny
           ? "Showing all years"
@@ -414,15 +477,24 @@
     el("media-title").textContent = titleText;
 
     var metaParts = [];
-    if (media.year) {
-      metaParts.push(String(media.year));
+    var yearVal = media.year || data.year;
+    if (yearVal) {
+      metaParts.push(String(yearVal));
     }
     if (data.sport) {
       metaParts.push(String(data.sport));
     }
-    var kindLabel = friendlyMediaKind(state.mediaType || media.media_type);
-    if (kindLabel) {
-      metaParts.push(kindLabel);
+    var seasonNum = Number(media.season != null ? media.season : (media.season_number != null ? media.season_number : (data.active_season || 0)));
+    var episodeNum = Number(media.episode != null ? media.episode : (media.episode_number != null ? media.episode_number : 0));
+    if (seasonNum > 0 && episodeNum > 0) {
+      var sPad = seasonNum < 10 ? "0" + seasonNum : String(seasonNum);
+      var ePad = episodeNum < 10 ? "0" + episodeNum : String(episodeNum);
+      metaParts.push("S" + sPad + "E" + ePad);
+    } else {
+      var kindLabel = friendlyMediaKind(state.mediaType || media.media_type);
+      if (kindLabel) {
+        metaParts.push(kindLabel);
+      }
     }
     var metaNode = el("media-meta");
     metaNode.textContent = metaParts.join(", ") || "Per-title memory store";
@@ -766,8 +838,8 @@
         var main = make("div", "row-main");
         main.appendChild(make("div", "row-primary", item.name));
         var details = [];
-        if (item.entity_type) details.push(item.entity_type);
-        if (item.gender) details.push(item.gender);
+        if (item.entity_type) details.push(formatEntityType(item.entity_type));
+        if (item.gender) details.push(formatGender(item.gender));
         if (item.role) details.push(item.role);
         if (item.aliases && item.aliases.length > 1) {
           var aliasNames = [];
@@ -786,9 +858,9 @@
         if (item.inherited) badges.appendChild(makeBadge("League", "inherited"));
         var entScope = formatScopePill(item.season);
         if (entScope) badges.appendChild(makeBadge(entScope, "scope"));
-        badges.appendChild(makeBadge(item.trust_tier, item.trust_tier));
+        badges.appendChild(makeBadge(formatTrustTier(item.trust_tier), item.trust_tier));
         if (item.provenance && item.provenance.source_kind) {
-          badges.appendChild(makeBadge(item.provenance.source_kind, ""));
+          badges.appendChild(makeBadge(formatSourceKind(item.provenance.source_kind), ""));
         }
         main.appendChild(badges);
 
@@ -843,9 +915,9 @@
         if (item.inherited) badges.appendChild(makeBadge("League", "inherited"));
         var glScope = formatScopePill(item.season);
         if (glScope) badges.appendChild(makeBadge(glScope, "scope"));
-        badges.appendChild(makeBadge(item.trust_tier, item.trust_tier));
+        badges.appendChild(makeBadge(formatTrustTier(item.trust_tier), item.trust_tier));
         if (item.dnt) badges.appendChild(makeBadge("DNT", ""));
-        if (item.provenance && item.provenance.source_kind) badges.appendChild(makeBadge(item.provenance.source_kind, ""));
+        if (item.provenance && item.provenance.source_kind) badges.appendChild(makeBadge(formatSourceKind(item.provenance.source_kind), ""));
         main.appendChild(badges);
 
         var actions = make("div", "row-actions");
@@ -895,7 +967,7 @@
         if (item.inherited) badges.appendChild(makeBadge("League", "inherited"));
         var regScope = formatScopePill(item.season);
         if (regScope) badges.appendChild(makeBadge(regScope, "scope"));
-        badges.appendChild(makeBadge(item.trust_tier, item.trust_tier));
+        badges.appendChild(makeBadge(formatTrustTier(item.trust_tier), item.trust_tier));
         main.appendChild(badges);
 
         var actions = make("div", "row-actions");
@@ -939,10 +1011,10 @@
         if (item.inherited) badges.appendChild(makeBadge("League", "inherited"));
         var fcScope = formatScopePill(item.season || item.season_from);
         if (fcScope) badges.appendChild(makeBadge(fcScope, "scope"));
-        badges.appendChild(makeBadge(item.trust_tier, item.trust_tier));
-        badges.appendChild(makeBadge(item.category, ""));
+        badges.appendChild(makeBadge(formatTrustTier(item.trust_tier), item.trust_tier));
+        badges.appendChild(makeBadge(titleCaseToken(item.category), ""));
         if (item.provenance && item.provenance.source_kind) {
-          badges.appendChild(makeBadge(item.provenance.source_kind, ""));
+          badges.appendChild(makeBadge(formatSourceKind(item.provenance.source_kind), ""));
         }
         main.appendChild(badges);
 
@@ -993,13 +1065,13 @@
         var badges = make("div", "badge-row");
         var inboxScope = formatScopePill(inboxPayload.season || inboxPayload.season_from);
         if (inboxScope) badges.appendChild(makeBadge(inboxScope, "scope"));
-        badges.appendChild(makeBadge(item.item_type, ""));
+        badges.appendChild(makeBadge(titleCaseToken(item.item_type), ""));
         if (inboxPayload.dnt || inboxPayload.do_not_translate) {
           badges.appendChild(makeBadge("DNT", "dnt"));
         }
         var prov = item.provenance || {};
-        if (prov.origin) badges.appendChild(makeBadge(prov.origin, ""));
-        if (prov.source_kind) badges.appendChild(makeBadge(prov.source_kind, ""));
+        if (prov.origin) badges.appendChild(makeBadge(titleCaseToken(prov.origin), ""));
+        if (prov.source_kind) badges.appendChild(makeBadge(formatSourceKind(prov.source_kind), ""));
         if (prov.model_id) badges.appendChild(makeBadge(prov.model_id, ""));
         if (prov.stale) badges.appendChild(makeBadge("Stale", "stale"));
         main.appendChild(badges);
@@ -1279,9 +1351,9 @@
         msg += " Quarantined " + totalEx + " new candidate(s) in Review Inbox.";
       }
     }
+    hideFeedback();
     el("tr-result-text").textContent = msg;
     el("tr-result-box").classList.remove("hidden");
-    showFeedback(msg, "success");
     if (state.bridge && typeof state.bridge.toast === "function") {
       state.bridge.toast(msg, "success", "Context Memory");
     }

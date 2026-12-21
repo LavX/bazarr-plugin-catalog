@@ -17,12 +17,6 @@
           <span id="media-meta" class="panel-meta">Waiting for host context</span>
         </div>
         <div class="header-right">
-          <div class="storage-inline">
-            <span id="storage-text" class="storage-value">0 KB / 64.0 MB</span>
-            <div class="storage-track" role="progressbar" aria-label="Context Memory storage usage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="storage-progressbar">
-              <div id="storage-fill" class="storage-fill"></div>
-            </div>
-          </div>
           <button id="btn-refresh" type="button" class="btn btn-secondary btn-sm">Refresh</button>
         </div>
       </div>
@@ -121,7 +115,7 @@
                 <option value="non_binary">Non-binary</option>
               </select>
             </div>
-            <div class="field-group grow">
+            <div class="field-group grow role-field">
               <label for="ent-role">Role</label>
               <input id="ent-role" type="text" maxlength="120" placeholder="Lead, Captain, Mentor">
             </div>
@@ -149,11 +143,11 @@
               <input id="gl-target" type="text" maxlength="60" placeholder="Canonical translation">
             </div>
             <div class="field-group narrow">
-              <label for="gl-src-lang">Source lang</label>
+              <label for="gl-src-lang">Source language</label>
               <input id="gl-src-lang" type="text" maxlength="12" value="en" placeholder="en">
             </div>
             <div class="field-group narrow">
-              <label for="gl-tgt-lang">Target lang</label>
+              <label for="gl-tgt-lang">Target language</label>
               <input id="gl-tgt-lang" type="text" maxlength="12" value="en" placeholder="en">
             </div>
             <div class="field-group narrow scope-field-wrap hidden">
@@ -186,7 +180,7 @@
               <input id="reg-to" type="text" maxlength="60" placeholder="To character">
             </div>
             <div class="field-group narrow">
-              <label for="reg-lang">Target lang</label>
+              <label for="reg-lang">Target language</label>
               <input id="reg-lang" type="text" maxlength="12" value="en" placeholder="en">
             </div>
             <div class="field-group">
@@ -278,7 +272,7 @@
               </select>
             </div>
             <div class="field-group narrow">
-              <label for="tr-target-lang">Target lang</label>
+              <label for="tr-target-lang">Target language</label>
               <input id="tr-target-lang" type="text" maxlength="12" value="en" placeholder="en">
             </div>
             <div class="field-group grow">
@@ -388,7 +382,7 @@
             </div>
             <div class="inline-form">
               <div class="field-group narrow">
-                <label for="enrich-lang">Target lang</label>
+                <label for="enrich-lang">Target language</label>
                 <input id="enrich-lang" type="text" maxlength="12" value="en" placeholder="en">
               </div>
               <div id="enrich-anilist-id-wrap" class="field-group">
@@ -420,11 +414,11 @@
           </div>
           <div class="inline-form" aria-label="Suggest glossary terms with AI">
             <div class="field-group narrow">
-              <label for="suggest-src-lang">Source lang</label>
+              <label for="suggest-src-lang">Source language</label>
               <input id="suggest-src-lang" type="text" maxlength="12" value="en" placeholder="en">
             </div>
             <div class="field-group narrow">
-              <label for="suggest-tgt-lang">Target lang</label>
+              <label for="suggest-tgt-lang">Target language</label>
               <input id="suggest-tgt-lang" type="text" maxlength="12" value="en" placeholder="hu">
             </div>
             <div class="field-group grow">
@@ -474,7 +468,15 @@
         </div>
 
         <div class="section-block danger-zone">
-          <h2 class="section-title">Maintenance and Reset</h2>
+          <div class="section-head">
+            <h2 class="section-title">Maintenance and Reset</h2>
+            <div class="storage-inline">
+              <span id="storage-text" class="storage-value">0 KB / 64.0 MB</span>
+              <div class="storage-track" role="progressbar" aria-label="Context Memory storage usage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="storage-progressbar">
+                <div id="storage-fill" class="storage-fill"></div>
+              </div>
+            </div>
+          </div>
           <div class="row-actions">
             <button id="btn-compact" type="button" class="btn btn-secondary">Compact Storage</button>
             <button id="btn-reset-arm" type="button" class="btn btn-danger">Reset Title Memory</button>

@@ -1,5 +1,5 @@
 {
-  "bundle_sha256": "9d2f051330c08f632612be40e9dc845a710ced82d71bfca06fd6620a03d0e099",
+  "bundle_sha256": "1209fc1103055bc543dec8620a17bc30a77cb1fdf00e1ff76ca9d3f517fd359c",
   "dependencies": {
     "requirements": []
   },
@@ -15,9 +15,9 @@
     "cm_subtitles.py": "f92de6facf55083ab2e50819f28515330e73a1491c2dd848ee47afec210d9f9f",
     "cm_tmdb.py": "bbcc7ed70a44242ccb38d7acedcb6d442d8f4e5fb3f68c98759c03ff74cc78ba",
     "context_memory.py": "37e662b8789964a1d8a708ba728b95353612d748314e2349484bc3f4e0644930",
-    "ui/app.js": "1c6c019088959fffc5b4235253aba1cadf588781fcff98255dc0af6d1cd164a8",
-    "ui/index.html": "ca791bd90aeffba83184c800d8918990d3a288b78625894183d80dd0ce9a5fe4",
-    "ui/styles.css": "90f9c043b4e15a6f7f8ea933bfb3a7f060ae36533cde32c7014e5ca692db1d29"
+    "ui/app.js": "fa11ae4dd15da085b75855694a723f2f1695847f7008b8b07cdc2665c25f641d",
+    "ui/index.html": "67391aa7e5840ad5221d89787e0119a98a41da88f5511b50d41454fdfa81010b",
+    "ui/styles.css": "60ee78202649a8c21ede8d44561b03e2488c032807963e9a2bd9a790be734aaa"
   },
   "id": "context_memory",
   "kind": "extension",

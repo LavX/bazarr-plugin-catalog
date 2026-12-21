@@ -17,6 +17,9 @@
     selectedScope: 0,
     scopeAutoInitialized: false,
     customScopes: [],
+    domainDefaultsSet: false,
+    langDefaultsSet: false,
+    pollGeneration: 0,
   };
 
   function el(id) {
@@ -126,6 +129,13 @@
     return mt === "series" || mt === "episode" || mt === "source_group" || (mt === "source" && (sk === "show" || sk === "episode"));
   }
 
+  function isContainerTarget() {
+    var m = (state.data && state.data.media) || {};
+    var mt = String(state.mediaType || m.media_type || "").toLowerCase();
+    var ent = String(state.mediaEntity || m.entity || "").toLowerCase();
+    return isSportsLeagueTarget() || mt === "series" || (mt === "source" && ent === "group");
+  }
+
   function supportsScopeBar() {
     return isSportsLeagueTarget() || isSportsEventTarget() || isSeriesOrEpisodeTarget();
   }
@@ -155,6 +165,7 @@
     var sk = String(m.source_kind || "").toLowerCase();
     var low = String(kind || "").toLowerCase();
     if (low === "source") {
+      if (sk === "movie") return "Movie";
       if (sk === "league") return "Sports League";
       if (sk === "sports_event") return "Sports Event";
       if (sk === "show") return "Series";
@@ -265,6 +276,7 @@
 
     lbl.textContent = isSportsAny ? "Year" : "Scope";
     var rawAvail = Array.isArray(data.available_seasons) ? data.available_seasons : [];
+    var rawHost = Array.isArray(data.host_seasons) ? data.host_seasons : [];
     var seen = {};
     var opts = [];
     function pushOpt(v) {
@@ -274,12 +286,11 @@
         opts.push(n);
       }
     }
+    for (var h = 0; h < rawHost.length; h++) pushOpt(rawHost[h]);
     for (var i = 0; i < rawAvail.length; i++) pushOpt(rawAvail[i]);
     for (var j = 0; j < state.customScopes.length; j++) pushOpt(state.customScopes[j]);
     if (state.selectedScope > 0) pushOpt(state.selectedScope);
     if (isSportsAny) {
-      pushOpt(2025);
-      pushOpt(2024);
       opts.sort(function (a, b) { return b - a; });
     } else {
       opts.sort(function (a, b) { return a - b; });
@@ -306,9 +317,21 @@
       customIn.min = isSportsAny ? "1900" : "1";
       customIn.max = isSportsAny ? "2100" : "99";
     }
-    var factSeasonIn = el("fact-season");
-    if (factSeasonIn && document.activeElement !== factSeasonIn) {
-      factSeasonIn.value = String(state.selectedScope || 0);
+    // Sync explicit scope inputs on Add forms (so user can override to 0 = permanent at any time).
+    var scopeWraps = document.querySelectorAll(".scope-field-wrap");
+    for (var sw = 0; sw < scopeWraps.length; sw++) {
+      scopeWraps[sw].classList.toggle("hidden", !show);
+    }
+    var scopeLabels = document.querySelectorAll(".scope-field-label");
+    for (var sl = 0; sl < scopeLabels.length; sl++) {
+      scopeLabels[sl].textContent = isSportsAny ? "Year" : "Season";
+    }
+    var scopeInputs = ["ent-season", "gl-season", "reg-season", "fact-season"];
+    for (var si = 0; si < scopeInputs.length; si++) {
+      var inp = el(scopeInputs[si]);
+      if (inp && document.activeElement !== inp) {
+        inp.value = String(state.selectedScope || 0);
+      }
     }
     if (hint) {
       if (state.selectedScope > 0) {
@@ -320,6 +343,49 @@
           ? "Showing all years"
           : "Showing all seasons";
       }
+    }
+  }
+
+  function applyDomainCopyAndDefaults(isSportsAny) {
+    var data = state.data || {};
+    var entTitle = el("entities-section-title");
+    if (entTitle) entTitle.textContent = isSportsAny ? "Teams, Athletes, and Venues" : "Characters and Entities";
+    var entRole = el("ent-role");
+    if (entRole) entRole.placeholder = isSportsAny ? "Driver, Coach, Club, Circuit" : "Lead, Captain, Mentor";
+    var glSrc = el("gl-source");
+    if (glSrc) glSrc.placeholder = isSportsAny ? "e.g. undercut, Parc Fermé" : "e.g. the One";
+    var regSec = el("registers-section");
+    if (regSec) regSec.classList.toggle("hidden", isSportsAny);
+    var factTitle = el("facts-section-title");
+    if (factTitle) factTitle.textContent = isSportsAny ? "Sports Rules and Notes" : "Lore Fact Cards";
+    var factLbl = el("fact-season-label");
+    if (factLbl) factLbl.textContent = isSportsAny ? "Year" : "Season";
+    var factSum = el("fact-summary");
+    if (factSum) {
+      factSum.placeholder = isSportsAny
+        ? "Concise rule, roster note, or circuit detail"
+        : "Concise diegetic lore fact";
+    }
+    var cuesArea = el("tr-custom-cues");
+    if (cuesArea) {
+      cuesArea.placeholder = isSportsAny
+        ? "One cue per line, e.g. Max Verstappen dives inside Charles Leclerc at Sainte Dévote."
+        : "One cue per line, e.g. Paul Atreides walked across Arrakis.";
+    }
+    if (!state.domainDefaultsSet) {
+      if (el("ent-type")) el("ent-type").value = isSportsAny ? "athlete" : "person";
+      if (el("fact-cat")) el("fact-cat").value = isSportsAny ? "sports_rule" : "lore";
+      state.domainDefaultsSet = true;
+    }
+    if (!state.langDefaultsSet && data.default_target_lang) {
+      var defTgt = String(data.default_target_lang || "en");
+      var defSrc = String(data.default_source_lang || "en");
+      if (el("gl-src-lang")) el("gl-src-lang").value = defSrc;
+      if (el("gl-tgt-lang")) el("gl-tgt-lang").value = defTgt;
+      if (el("reg-lang")) el("reg-lang").value = defTgt;
+      if (el("tr-target-lang")) el("tr-target-lang").value = defTgt;
+      if (el("enrich-lang")) el("enrich-lang").value = defTgt;
+      state.langDefaultsSet = true;
     }
   }
 
@@ -360,14 +426,15 @@
 
     var isLeague = isSportsLeagueTarget();
     var isSportEv = isSportsEventTarget();
+    var showLegacyLeagueForm = isLeague && !Boolean(data.host_title_resolved);
     var sportsBar = el("sports-league-bar");
     var leagueMetaForm = el("sports-league-meta-form");
     var eventLinkForm = el("sports-event-link-form");
     if (sportsBar && leagueMetaForm && eventLinkForm) {
-      sportsBar.classList.toggle("hidden", !isLeague && !isSportEv);
-      leagueMetaForm.classList.toggle("hidden", !isLeague);
+      sportsBar.classList.toggle("hidden", !showLegacyLeagueForm && !isSportEv);
+      leagueMetaForm.classList.toggle("hidden", !showLegacyLeagueForm);
       eventLinkForm.classList.toggle("hidden", !isSportEv);
-      if (isLeague) {
+      if (showLegacyLeagueForm) {
         if (document.activeElement !== el("sports-league-name")) {
           el("sports-league-name").value = data.title || media.title || "";
         }
@@ -427,18 +494,27 @@
       state.sourcesPrefSet = true;
     }
 
-    var totalStored =
-      Number(stats.entities_count || 0) +
-      Number(stats.glossary_count || 0) +
-      Number(stats.registers_count || 0) +
-      Number(stats.fact_cards_count || 0);
+    // Compute tab count badges from the currently filtered scope so badges always match visible items.
+    renderScopeBar();
+    applyDomainCopyAndDefaults(isSportsAny);
+
+    var filteredEntCount = ((data.entities || []).filter(function (it) { return matchesSelectedScope(it.season); })).length;
+    var filteredGlCount = ((data.glossary || []).filter(function (it) { return matchesSelectedScope(it.season); })).length;
+    var filteredRegCount = isSportsAny
+      ? 0
+      : ((data.registers || []).filter(function (it) { return matchesSelectedScope(it.season); })).length;
+    var filteredFcCount = ((data.fact_cards || []).filter(function (it) { return matchesSelectedScope(it.season || it.season_from); })).length;
+    var totalStored = filteredEntCount + filteredGlCount + filteredRegCount + filteredFcCount;
     var entitiesBadge = el("entities-badge");
     if (entitiesBadge) {
       entitiesBadge.textContent = String(totalStored);
       entitiesBadge.classList.toggle("hidden", totalStored === 0);
     }
 
-    var pending = Number(stats.pending_review_count || 0);
+    var pending = ((data.review_inbox || []).filter(function (it) {
+      var p = it.payload || {};
+      return matchesSelectedScope(p.season || p.season_from);
+    })).length;
     var inboxBadge = el("inbox-badge");
     inboxBadge.textContent = String(pending);
     inboxBadge.classList.toggle("hidden", pending === 0);
@@ -479,7 +555,9 @@
       var allOpt = make("option", "", "All seasons");
       allOpt.value = "0";
       select.appendChild(allOpt);
-      var seasons = Array.isArray(media.seasons) ? media.seasons : [];
+      var seasons = Array.isArray(data.host_seasons) && data.host_seasons.length
+        ? data.host_seasons
+        : (Array.isArray(data.available_seasons) ? data.available_seasons : []);
       for (var s = 0; s < seasons.length; s++) {
         var opt = make("option", "", "Season " + seasons[s]);
         opt.value = String(seasons[s]);
@@ -493,16 +571,36 @@
     var sourcesAvail = Boolean(data.sources_available);
     el("sources-unavailable-note").classList.toggle("hidden", sourcesAvail);
     el("sources-controls").classList.toggle("hidden", !sourcesAvail);
-    renderScopeBar();
   }
 
   function renderEditForm(itemType, item) {
     var box = make("div", "edit-row");
+    var showScope = supportsScopeBar();
+    var isSportsAny = isSportsLeagueTarget() || isSportsEventTarget();
+    function makeSeasonInput(val) {
+      var inp = make("input", "");
+      inp.type = "number";
+      inp.min = "0";
+      inp.max = "2100";
+      inp.style.width = "74px";
+      inp.value = String(Number(val || 0));
+      inp.placeholder = isSportsAny ? "Year (0=All)" : "Season (0=All)";
+      inp.title = isSportsAny ? "Year (0 = All years)" : "Season (0 = All seasons)";
+      return inp;
+    }
     if (itemType === "entity") {
       var nameIn = make("input", "");
       nameIn.type = "text";
       nameIn.value = item.name || "";
       nameIn.maxLength = 60;
+      var typeSel = make("select", "");
+      var types = ["person", "athlete", "team", "venue", "jargon", "place", "org", "faction", "item", "idiom", "other"];
+      for (var t = 0; t < types.length; t++) {
+        var to = make("option", "", types[t]);
+        to.value = types[t];
+        if ((item.entity_type || "person") === types[t]) to.selected = true;
+        typeSel.appendChild(to);
+      }
       var roleIn = make("input", "");
       roleIn.type = "text";
       roleIn.value = item.role || "";
@@ -518,16 +616,22 @@
         }
         gSel.appendChild(o);
       }
+      var entSeasonIn = showScope ? makeSeasonInput(item.season) : null;
       box.appendChild(nameIn);
+      box.appendChild(typeSel);
       box.appendChild(gSel);
       box.appendChild(roleIn);
+      if (entSeasonIn) box.appendChild(entSeasonIn);
       box.appendChild(
         makeButton("Save", "btn-primary", function () {
-          runReview("edit", "entity", item.id, {
+          var payload = {
             name: nameIn.value,
+            entity_type: typeSel.value,
             gender: gSel.value,
             role: roleIn.value,
-          });
+          };
+          if (entSeasonIn) payload.season = parseInt(entSeasonIn.value || "0", 10) || 0;
+          runReview("edit", "entity", item.id, payload);
         })
       );
     } else if (itemType === "glossary") {
@@ -541,6 +645,7 @@
       noteIn.value = item.note || "";
       noteIn.maxLength = 120;
       noteIn.placeholder = "Note";
+      var glSeasonIn = showScope ? makeSeasonInput(item.season) : null;
       var dntLbl = make("label", "checkbox-label");
       var dntBox = make("input", "");
       dntBox.type = "checkbox";
@@ -549,14 +654,17 @@
       dntLbl.appendChild(make("span", "", "DNT"));
       box.appendChild(tgtIn);
       box.appendChild(noteIn);
+      if (glSeasonIn) box.appendChild(glSeasonIn);
       box.appendChild(dntLbl);
       box.appendChild(
         makeButton("Save", "btn-primary", function () {
-          runReview("edit", "glossary", item.id, {
+          var payload = {
             target_term: tgtIn.value,
             note: noteIn.value,
             dnt: dntBox.checked,
-          });
+          };
+          if (glSeasonIn) payload.season = parseInt(glSeasonIn.value || "0", 10) || 0;
+          runReview("edit", "glossary", item.id, payload);
         })
       );
     } else if (itemType === "register") {
@@ -574,29 +682,47 @@
       rNote.type = "text";
       rNote.value = item.note || "";
       rNote.placeholder = "Note";
+      var regSeasonIn = showScope ? makeSeasonInput(item.season) : null;
       box.appendChild(regSel);
       box.appendChild(rNote);
+      if (regSeasonIn) box.appendChild(regSeasonIn);
       box.appendChild(
         makeButton("Save", "btn-primary", function () {
-          runReview("edit", "register", item.id, {
+          var payload = {
             register: regSel.value,
             note: rNote.value,
-          });
+          };
+          if (regSeasonIn) payload.season = parseInt(regSeasonIn.value || "0", 10) || 0;
+          runReview("edit", "register", item.id, payload);
         })
       );
     } else if (itemType === "fact_card") {
+      var catSel = make("select", "");
+      var cats = ["lore", "roster", "sports_rule", "faction", "location", "rule", "arc", "style"];
+      for (var c = 0; c < cats.length; c++) {
+        var co = make("option", "", cats[c]);
+        co.value = cats[c];
+        if ((item.category || "lore") === cats[c]) co.selected = true;
+        catSel.appendChild(co);
+      }
+      var fcSeasonIn = showScope ? makeSeasonInput(item.season || item.season_from) : null;
       var sumIn = make("input", "");
       sumIn.type = "text";
       sumIn.value = item.summary || "";
       sumIn.maxLength = 180;
       sumIn.style.flex = "1";
+      box.appendChild(catSel);
+      if (fcSeasonIn) box.appendChild(fcSeasonIn);
       box.appendChild(sumIn);
       box.appendChild(
         makeButton("Save", "btn-primary", function () {
-          runReview("edit", "fact_card", item.id, {
+          var payload = {
+            category: catSel.value,
             summary: sumIn.value,
             subject_entities: item.subject_entities || [],
-          });
+          };
+          if (fcSeasonIn) payload.season_from = parseInt(fcSeasonIn.value || "0", 10) || 0;
+          runReview("edit", "fact_card", item.id, payload);
         })
       );
     }
@@ -760,18 +886,21 @@
         main.appendChild(make("div", "row-secondary", sub.join(", ")));
 
         var badges = make("div", "badge-row");
+        if (item.inherited) badges.appendChild(makeBadge("League", "inherited"));
         var regScope = formatScopePill(item.season);
         if (regScope) badges.appendChild(makeBadge(regScope, "scope"));
         badges.appendChild(makeBadge(item.trust_tier, item.trust_tier));
         main.appendChild(badges);
 
         var actions = make("div", "row-actions");
-        if (item.trust_tier !== "pinned") {
-          actions.appendChild(makeButton("Pin", "btn-secondary", function () { runReview("pin", "register", item.id); }));
+        if (!item.inherited) {
+          if (item.trust_tier !== "pinned") {
+            actions.appendChild(makeButton("Pin", "btn-secondary", function () { runReview("pin", "register", item.id); }));
+          }
+          actions.appendChild(makeButton("Edit", "btn-secondary", function () { state.editing = { type: "register", id: item.id }; renderAll(); }));
+          actions.appendChild(makeButton("Ban", "btn-secondary", function () { runReview("ban", "register", item.id); }));
+          actions.appendChild(makeButton("Delete", "btn-secondary", function () { runReview("delete", "register", item.id); }));
         }
-        actions.appendChild(makeButton("Edit", "btn-secondary", function () { state.editing = { type: "register", id: item.id }; renderAll(); }));
-        actions.appendChild(makeButton("Ban", "btn-secondary", function () { runReview("ban", "register", item.id); }));
-        actions.appendChild(makeButton("Delete", "btn-secondary", function () { runReview("delete", "register", item.id); }));
 
         row.appendChild(main);
         row.appendChild(actions);
@@ -801,6 +930,7 @@
         var main = make("div", "row-main");
         main.appendChild(make("div", "row-primary", item.summary));
         var badges = make("div", "badge-row");
+        if (item.inherited) badges.appendChild(makeBadge("League", "inherited"));
         var fcScope = formatScopePill(item.season || item.season_from);
         if (fcScope) badges.appendChild(makeBadge(fcScope, "scope"));
         badges.appendChild(makeBadge(item.trust_tier, item.trust_tier));
@@ -811,12 +941,14 @@
         main.appendChild(badges);
 
         var actions = make("div", "row-actions");
-        if (item.trust_tier !== "pinned") {
-          actions.appendChild(makeButton("Pin", "btn-secondary", function () { runReview("pin", "fact_card", item.id); }));
+        if (!item.inherited) {
+          if (item.trust_tier !== "pinned") {
+            actions.appendChild(makeButton("Pin", "btn-secondary", function () { runReview("pin", "fact_card", item.id); }));
+          }
+          actions.appendChild(makeButton("Edit", "btn-secondary", function () { state.editing = { type: "fact_card", id: item.id }; renderAll(); }));
+          actions.appendChild(makeButton("Ban", "btn-secondary", function () { runReview("ban", "fact_card", item.id); }));
+          actions.appendChild(makeButton("Delete", "btn-secondary", function () { runReview("delete", "fact_card", item.id); }));
         }
-        actions.appendChild(makeButton("Edit", "btn-secondary", function () { state.editing = { type: "fact_card", id: item.id }; renderAll(); }));
-        actions.appendChild(makeButton("Ban", "btn-secondary", function () { runReview("ban", "fact_card", item.id); }));
-        actions.appendChild(makeButton("Delete", "btn-secondary", function () { runReview("delete", "fact_card", item.id); }));
 
         row.appendChild(main);
         row.appendChild(actions);
@@ -885,17 +1017,29 @@
     var aiAvail = Boolean(data.ai_available && conns.length > 0);
 
     var isLeague = isSportsLeagueTarget();
+    var isContainer = isContainerTarget();
     var leagueNote = el("tr-league-note");
     if (leagueNote) {
-      leagueNote.classList.toggle("hidden", !isLeague);
+      leagueNote.classList.toggle("hidden", !isContainer);
+      var noteTitle = el("tr-container-note-title");
+      var noteText = el("tr-container-note-text");
+      if (noteTitle && noteText) {
+        if (isLeague) {
+          noteTitle.textContent = "League memory scope";
+          noteText.textContent = "Subtitle translation runs on individual sports event rows. You can preview this league's Context Pack below using optional sample cues.";
+        } else {
+          noteTitle.textContent = "Series memory scope";
+          noteText.textContent = "Subtitle translation runs on individual episode rows. You can preview this series's Context Pack below using optional sample cues.";
+        }
+      }
     }
-    el("tr-no-ai-banner").classList.toggle("hidden", aiAvail || isLeague);
-    el("tr-ai-status").textContent = isLeague
-      ? "Preview only (league)"
+    el("tr-no-ai-banner").classList.toggle("hidden", aiAvail || isContainer);
+    el("tr-ai-status").textContent = isContainer
+      ? (isLeague ? "Preview only (league)" : "Preview only (series)")
       : aiAvail
         ? conns.length + (conns.length === 1 ? " AI connection" : " AI connections")
         : "No AI connection";
-    el("btn-tr-run").disabled = !aiAvail || isLeague;
+    el("btn-tr-run").disabled = !aiAvail || isContainer;
 
     var subSel = el("tr-source-sub");
     var prevSub = subSel.value;
@@ -1101,6 +1245,12 @@
     if (code === "sports_missing_league_title") {
       return "Set a League name above before enriching.";
     }
+    if (code === "sports_event_missing_league_title") {
+      return "Link this event to a parent league with a title before enriching.";
+    }
+    if (code === "thesportsdb_current_roster_only") {
+      return "TheSportsDB only provides current rosters; historical year teams were stored as unversioned.";
+    }
     if (code === "tmdb_api_key_missing") {
       return "TMDB is disabled or missing an API key in External Context Sources settings.";
     }
@@ -1200,11 +1350,20 @@
   }
 
   async function pollEnrichJob(jobId, runId) {
+    var gen = state.pollGeneration;
     setEnrichProgress(true, "Enriching (Job #" + jobId + "): queued...", 15);
     var attempts = 0;
     while (attempts < 90) {
+      if (state.pollGeneration !== gen) {
+        setEnrichProgress(false);
+        return;
+      }
       attempts += 1;
       await new Promise(function (resolve) { setTimeout(resolve, 700); });
+      if (state.pollGeneration !== gen) {
+        setEnrichProgress(false);
+        return;
+      }
       var st = await callRpc("job_status", { job_id: jobId, run_id: runId });
       var prog = st && st.progress;
       var pct = 25;
@@ -1359,12 +1518,13 @@
     el("btn-add-entity").addEventListener("click", function () {
       var name = el("ent-name").value.trim();
       if (!name) return;
+      var entSeason = el("ent-season") ? (parseInt(el("ent-season").value || "0", 10) || 0) : 0;
       runReview("add", "entity", null, {
         name: name,
         entity_type: el("ent-type").value,
         gender: el("ent-gender").value,
         role: el("ent-role").value.trim(),
-        season: state.selectedScope || 0,
+        season: entSeason,
       });
       el("ent-name").value = "";
       el("ent-role").value = "";
@@ -1374,13 +1534,14 @@
       var src = el("gl-source").value.trim();
       var tgtLang = el("gl-tgt-lang").value.trim();
       if (!src || !tgtLang) return;
+      var glSeason = el("gl-season") ? (parseInt(el("gl-season").value || "0", 10) || 0) : 0;
       runReview("add", "glossary", null, {
         source_term: src,
         target_term: el("gl-target").value.trim(),
         source_lang: el("gl-src-lang").value.trim(),
         target_lang: tgtLang,
         dnt: el("gl-dnt").checked,
-        season: state.selectedScope || 0,
+        season: glSeason,
       });
       el("gl-source").value = "";
       el("gl-target").value = "";
@@ -1392,12 +1553,13 @@
       var toE = el("reg-to").value.trim();
       var lang = el("reg-lang").value.trim();
       if (!fromE || !toE || !lang) return;
+      var regSeason = el("reg-season") ? (parseInt(el("reg-season").value || "0", 10) || 0) : 0;
       runReview("add", "register", null, {
         from_entity: fromE,
         to_entity: toE,
         target_lang: lang,
         register: el("reg-value").value,
-        season: state.selectedScope || 0,
+        season: regSeason,
       });
       el("reg-from").value = "";
       el("reg-to").value = "";
@@ -1409,7 +1571,7 @@
       var explicitSeason = parseInt(el("fact-season").value || "0", 10) || 0;
       runReview("add", "fact_card", null, {
         category: el("fact-cat").value,
-        season_from: explicitSeason || state.selectedScope || 0,
+        season_from: explicitSeason,
         summary: sum,
       });
       el("fact-summary").value = "";
@@ -1426,13 +1588,18 @@
         };
         if (season > 0) payload.season = season;
         var res = await callRpc("bootstrap", payload);
-        var added = (res && res.added) || {};
-        showFeedback(
-          "Season Pre-Scan complete: " +
-            (added.entities || 0) + " promoted entities, " +
-            (added.candidates || 0) + " candidates.",
-          "success"
-        );
+        var scanned = Number((res && res.prescan_episodes) || 0);
+        if (scanned === 0) {
+          showFeedback("Season Pre-Scan found 0 episodes with indexed source subtitles.", "warning");
+        } else {
+          var added = (res && res.added) || {};
+          showFeedback(
+            "Season Pre-Scan scanned " + plural(scanned, "episode", "episodes") + ": " +
+              plural(added.entities || 0, "promoted entity", "promoted entities") + ", " +
+              plural(added.candidates || 0, "candidate", "candidates") + ".",
+            "success"
+          );
+        }
         await refreshEntries();
       } catch (err) {
         showFeedback("Season Pre-Scan failed: " + (err.message || String(err)), "error");
@@ -1623,10 +1790,21 @@
       if (typeof bridge.onUpdate === "function") {
         bridge.onUpdate(function (update) {
           if (update && update.target) {
-            state.mediaType = update.target.media_type || state.mediaType;
-            state.mediaId = update.target.id || state.mediaId;
+            state.mediaType = update.target.media_type || "";
+            state.mediaEntity = update.target.entity || "";
+            state.mediaId = update.target.id || 0;
             state.arrInstanceId =
-              update.target.arr_instance_id !== undefined ? update.target.arr_instance_id : state.arrInstanceId;
+              update.target.arr_instance_id !== undefined ? update.target.arr_instance_id : null;
+            state.selectedScope = 0;
+            state.scopeAutoInitialized = false;
+            state.sourcesPrefSet = false;
+            state.domainDefaultsSet = false;
+            state.langDefaultsSet = false;
+            state.customScopes = [];
+            state.editing = null;
+            state.pollGeneration += 1;
+            setEnrichProgress(false);
+            hideFeedback();
           }
           refreshEntries();
         });

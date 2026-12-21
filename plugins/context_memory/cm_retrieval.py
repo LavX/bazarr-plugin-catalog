@@ -447,6 +447,36 @@ def build_context_pack(
         seen_gl_keys: set[tuple[str, str]] = set()
         seen_reg_keys: set[tuple[str, str, str]] = set()
 
+        # Record locally banned items on the primary title_key BEFORE merging parent League entries
+        # so banning an inherited entity/glossary/register on an Event actually suppresses it.
+        for b_ent in conn.execute(
+            "SELECT canonical_name, season FROM entities WHERE title_key = ? AND trust_tier = 'banned';",
+            (title_key,),
+        ).fetchall():
+            if _season_matches(int(b_ent["season"] or 0), season, is_sports=is_sports):
+                seen_ent_names.add(str(b_ent["canonical_name"]).lower())
+        for b_gl in conn.execute(
+            """
+            SELECT source_term, target_lang, season FROM glossary_rules
+            WHERE title_key = ? AND target_lang = ? AND trust_tier = 'banned'
+              AND (source_lang = '' OR source_lang = ?);
+            """,
+            (title_key, t_lang, s_lang),
+        ).fetchall():
+            if _season_matches(int(b_gl["season"] or 0), season, is_sports=is_sports):
+                seen_gl_keys.add((str(b_gl["source_term"]).lower(), str(b_gl["target_lang"])))
+        for b_reg in conn.execute(
+            """
+            SELECT from_entity, to_entity, target_lang, season FROM register_rules
+            WHERE title_key = ? AND target_lang = ? AND trust_tier = 'banned';
+            """,
+            (title_key, t_lang),
+        ).fetchall():
+            if _season_matches(int(b_reg["season"] or 0), season, is_sports=is_sports):
+                seen_reg_keys.add(
+                    (str(b_reg["from_entity"]).lower(), str(b_reg["to_entity"]).lower(), str(b_reg["target_lang"]))
+                )
+
         for tk_idx, tk in enumerate(key_order):
             cur_e = conn.execute(
                 """
@@ -711,15 +741,42 @@ def query_batch_notes(
     already_in_system = {clean_text(n, max_chars=MAX_FACT_SUMMARY_CHARS).lower() for n in (static_notes or [])}
 
     with store.read_conn() as conn:
-        e_rows = conn.execute(
-            """
-            SELECT canonical_name FROM entities
-            WHERE title_key = ? AND stale = 0
-              AND trust_tier IN ('pinned', 'metadata', 'human_sub', 'external_structured', 'promoted');
-            """,
-            (title_key,),
-        ).fetchall()
-    entity_names = [r["canonical_name"] for r in e_rows]
+        t_row = conn.execute("SELECT media_type, parent_title_key FROM titles WHERE title_key = ?;", (title_key,)).fetchone()
+        parent_key = (
+            str(t_row["parent_title_key"] or "").strip()
+            if t_row and "parent_title_key" in t_row.keys()
+            else ""
+        )
+        is_sports = title_key.startswith("sports:") or (
+            t_row is not None and str(t_row["media_type"] or "").strip().lower() in ("sports", "sports_event")
+        )
+        key_order = [title_key] + ([parent_key] if parent_key and parent_key != title_key else [])
+        banned_names = {
+            str(r["canonical_name"]).lower()
+            for r in conn.execute(
+                "SELECT canonical_name, season FROM entities WHERE title_key = ? AND trust_tier = 'banned';",
+                (title_key,),
+            ).fetchall()
+            if _season_matches(int(r["season"] or 0), season, is_sports=is_sports)
+        }
+        entity_names: list[str] = []
+        seen_en: set[str] = set()
+        for tk in key_order:
+            for r in conn.execute(
+                """
+                SELECT canonical_name, season FROM entities
+                WHERE title_key = ? AND stale = 0
+                  AND trust_tier IN ('pinned', 'metadata', 'human_sub', 'external_structured', 'promoted');
+                """,
+                (tk,),
+            ).fetchall():
+                if not _season_matches(int(r["season"] or 0), season, is_sports=is_sports):
+                    continue
+                low_n = str(r["canonical_name"]).lower()
+                if low_n in banned_names or low_n in seen_en:
+                    continue
+                seen_en.add(low_n)
+                entity_names.append(str(r["canonical_name"]))
 
     batch_notes: dict[str, list[str]] = {}
     for batch_key, batch_cues in batches.items():
@@ -736,9 +793,27 @@ def query_batch_notes(
             matched,
             season=season,
             episode=episode,
+            is_sports=is_sports,
             top_k=MAX_BATCH_NOTES + 2,
             embed_fn=embed_fn,
         )
+        if parent_key and parent_key != title_key and len(cards) < MAX_BATCH_NOTES + 2:
+            p_cards, _ = retrieve_fact_cards(
+                store,
+                parent_key,
+                text[:2000],
+                matched,
+                season=season,
+                episode=episode,
+                is_sports=is_sports,
+                top_k=MAX_BATCH_NOTES + 2,
+                embed_fn=embed_fn,
+            )
+            seen_sums = {str(c["summary"]).lower() for c in cards}
+            for pc in p_cards:
+                if str(pc["summary"]).lower() not in seen_sums:
+                    cards.append(pc)
+                    seen_sums.add(str(pc["summary"]).lower())
         picked: list[str] = []
         used = 0
         for card in cards:

@@ -88,7 +88,7 @@
       <section id="panel-entities" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-entities">
         <div class="section-block">
           <div class="section-head">
-            <h2 class="section-title">Characters and Entities</h2>
+            <h2 id="entities-section-title" class="section-title">Characters and Entities</h2>
             <span id="count-entities" class="muted-count">0 items</span>
           </div>
           <div class="inline-form" aria-label="Add entity">
@@ -125,6 +125,10 @@
               <label for="ent-role">Role</label>
               <input id="ent-role" type="text" maxlength="120" placeholder="Lead, Captain, Mentor">
             </div>
+            <div class="field-group narrow scope-field-wrap hidden">
+              <label class="scope-field-label" for="ent-season">Season</label>
+              <input id="ent-season" type="number" min="0" max="2100" value="0">
+            </div>
             <button id="btn-add-entity" type="button" class="btn btn-primary">Add</button>
           </div>
           <div id="entities-list" class="item-list"></div>
@@ -152,6 +156,10 @@
               <label for="gl-tgt-lang">Target lang</label>
               <input id="gl-tgt-lang" type="text" maxlength="12" value="en" placeholder="en">
             </div>
+            <div class="field-group narrow scope-field-wrap hidden">
+              <label class="scope-field-label" for="gl-season">Season</label>
+              <input id="gl-season" type="number" min="0" max="2100" value="0">
+            </div>
             <div class="field-group check-group">
               <label class="checkbox-label">
                 <input id="gl-dnt" type="checkbox">
@@ -163,7 +171,7 @@
           <div id="glossary-list" class="item-list"></div>
         </div>
 
-        <div class="section-block">
+        <div id="registers-section" class="section-block">
           <div class="section-head">
             <h2 class="section-title">Address Register Rules</h2>
             <span id="count-registers" class="muted-count">0 items</span>
@@ -189,6 +197,10 @@
                 <option value="honorific">Honorific</option>
               </select>
             </div>
+            <div class="field-group narrow scope-field-wrap hidden">
+              <label class="scope-field-label" for="reg-season">Season</label>
+              <input id="reg-season" type="number" min="0" max="2100" value="0">
+            </div>
             <button id="btn-add-register" type="button" class="btn btn-primary">Add</button>
           </div>
           <div id="registers-list" class="item-list"></div>
@@ -196,7 +208,7 @@
 
         <div class="section-block">
           <div class="section-head">
-            <h2 class="section-title">Lore Fact Cards</h2>
+            <h2 id="facts-section-title" class="section-title">Lore Fact Cards</h2>
             <span id="count-facts" class="muted-count">0 items</span>
           </div>
           <div class="inline-form" aria-label="Add fact card">
@@ -214,7 +226,7 @@
               </select>
             </div>
             <div class="field-group narrow">
-              <label for="fact-season">Season</label>
+              <label id="fact-season-label" for="fact-season">Season</label>
               <input id="fact-season" type="number" min="0" max="2100" value="0">
             </div>
             <div class="field-group grow">
@@ -248,8 +260,8 @@
           </div>
           <div id="tr-league-note" class="alert hidden" role="status">
             <div class="alert-body">
-              <div class="alert-title">League memory scope</div>
-              <div class="alert-text">Subtitle translation runs on individual sports event rows. You can preview this league's Context Pack below using optional sample cues.</div>
+              <div id="tr-container-note-title" class="alert-title">League memory scope</div>
+              <div id="tr-container-note-text" class="alert-text">Subtitle translation runs on individual event rows. You can preview this league's Context Pack below using optional sample cues.</div>
             </div>
           </div>
           <div id="tr-no-ai-banner" class="alert alert-warning hidden" role="status">

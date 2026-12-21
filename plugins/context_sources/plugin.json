@@ -1,5 +1,5 @@
 {
-  "bundle_sha256": "335d24c3f9f386d398a408d02378daf78fc2c2c3a9fb9b1bae1cc38d8e9f1bad",
+  "bundle_sha256": "46cea44a6cea94bacab52a90247b68eb1c245996854b874ad6161f4b76052c13",
   "dependencies": {
     "requirements": []
   },
@@ -17,8 +17,8 @@
   "entry_class": "ContextSourcesPluginImpl",
   "entry_module": "context_sources",
   "files": {
-    "context_sources.py": "6abdb7753c219c3f22578172075fc8a048aca1ccffddbdd4f0e3a2d33484309d",
-    "cs_adapters.py": "8020fa6b6757824787133c679debd4ea42e473b3e67628fb2f4aafb45710e4f3",
+    "context_sources.py": "759d7a9659762ef927d2519c7d38ca97d361d7c95b7f6db12a252daaa60d19de",
+    "cs_adapters.py": "8f50fa4e50e4e3e82ae7c816b807e9b262c7081f47ba48f5bd3fd90d64a2a1e5",
     "cs_http.py": "0846bf37fe0f831ce25653613edccb36334e85d68a086acd13e29a5bac65d597"
   },
   "id": "context_sources",

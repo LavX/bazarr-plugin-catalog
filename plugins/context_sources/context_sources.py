@@ -306,7 +306,12 @@ class ContextSourcesPluginImpl(ExtensionPlugin):
         client = self._client(timeout=float(cfg["request_timeout_seconds"]))
 
         raw_mtype = str(media_identity.get("media_type") or media_identity.get("type") or "").strip().lower()
-        is_sports = raw_mtype in ("sports", "sports_event") or str(media_identity.get("title_key") or "").startswith("sports:")
+        raw_skind = str(media_identity.get("source_kind") or "").strip().lower()
+        is_sports = (
+            raw_mtype in ("sports", "sports_event")
+            or raw_skind in ("league", "sports_event")
+            or str(media_identity.get("title_key") or "").startswith("sports:")
+        )
 
         requested_sources = opts.get("sources")
         if requested_sources is None:

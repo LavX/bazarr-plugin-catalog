@@ -191,6 +191,7 @@ def render_translation_system_prompt(
     target_lang: str = "",
     title: str = "",
     media_type: str = "",
+    source_kind: str = "",
 ) -> str:
     """Build a strict, injection-hardened translation system prompt embedding context_pack."""
     lines: list[str] = [
@@ -213,9 +214,13 @@ def render_translation_system_prompt(
     registers = list(context_pack.get("relationships") or context_pack.get("registers") or [])
     notes = list(context_pack.get("notes") or [])
 
-    is_sports = str(media_type or "").strip().lower() in ("sports", "sports_event") or any(
-        str(e.get("type") or e.get("entity_type") or "").strip().lower() in ("team", "athlete", "venue", "jargon")
-        for e in characters
+    is_sports = (
+        str(media_type or "").strip().lower() in ("sports", "sports_event")
+        or str(source_kind or "").strip().lower() in ("league", "sports_event")
+        or any(
+            str(e.get("type") or e.get("entity_type") or "").strip().lower() in ("team", "athlete", "venue", "jargon")
+            for e in characters
+        )
     )
     if is_sports:
         lines.extend([

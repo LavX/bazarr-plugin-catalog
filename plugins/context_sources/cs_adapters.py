@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import html
 import re
 import urllib.parse
@@ -136,6 +137,12 @@ def _extract_claim_values(entity: dict[str, Any], prop: str) -> list[str]:
     return out
 
 
+def _is_tv_media(media: dict[str, Any]) -> bool:
+    mtype = str(media.get("media_kind") or media.get("media_type") or media.get("type") or "").strip().lower()
+    skind = str(media.get("source_kind") or "").strip().lower()
+    return mtype in ("series", "episode", "tv") or skind in ("show", "episode")
+
+
 def fetch_wikidata(
     client: HardenedHttpClient,
     media: dict[str, Any],
@@ -145,7 +152,7 @@ def fetch_wikidata(
     max_linked_entities: int = 30,
 ) -> dict[str, Any]:
     """Resolve Wikidata QID via CirrusSearch haswbstatement and fetch labels/aliases/sitelinks on www.wikidata.org:443."""
-    media_type = str(media.get("media_type") or media.get("type") or "movie").lower()
+    is_tv = _is_tv_media(media)
     imdb_id = str(media.get("imdb_id") or media.get("imdbId") or "").strip()
     tmdb_id = str(media.get("tmdb_id") or media.get("tmdbId") or "").strip()
     tvdb_id = str(media.get("tvdb_id") or media.get("tvdbId") or "").strip()
@@ -154,8 +161,8 @@ def fetch_wikidata(
     if imdb_id:
         probes.append((WD_PROP_IMDB, imdb_id))
     if tmdb_id and tmdb_id != "0":
-        probes.append((WD_PROP_TMDB_TV if media_type in ("series", "episode", "tv") else WD_PROP_TMDB_MOVIE, tmdb_id))
-    if tvdb_id and tvdb_id != "0" and media_type in ("series", "episode", "tv"):
+        probes.append((WD_PROP_TMDB_TV if is_tv else WD_PROP_TMDB_MOVIE, tmdb_id))
+    if tvdb_id and tvdb_id != "0" and is_tv:
         probes.append((WD_PROP_TVDB_TV, tvdb_id))
 
     qid = ""
@@ -191,7 +198,7 @@ def fetch_wikidata(
                 s_hits = (s_resp.json() or {}).get("search") or []
                 wanted_hints = (
                     ("television", "anime", "series", "manga", "tv", "show")
-                    if media_type in ("series", "episode", "tv")
+                    if is_tv
                     else ("film", "movie", "television", "anime", "series")
                 )
                 picked_qid = ""
@@ -664,8 +671,7 @@ def fetch_tmdb_raw(
     if not key:
         return {"source": "tmdb", "found": False, "warnings": ["tmdb_api_key_missing"]}
 
-    raw_kind = str(media_identity.get("media_kind") or media_identity.get("media_type") or "").strip().lower()
-    is_tv = raw_kind in ("series", "episode", "tv")
+    is_tv = _is_tv_media(media_identity)
     tmdb_id = media_identity.get("tmdb_id")
     imdb_id = str(media_identity.get("imdb_id") or "").strip()
     warnings: list[str] = []
@@ -939,13 +945,14 @@ def fetch_wikidata_sports(
         })
 
     # Season-scoped lookup: when an explicit year is requested (e.g. 2024 or 2025), query that exact year;
-    # otherwise fall back to recent seasons (2025, 2024) only when the root has < 3 team/athlete claims.
+    # otherwise fall back to recent seasons (current UTC year, previous year) only when root has < 3 team/athlete claims.
+    current_year = datetime.now(timezone.utc).year
     explicit_year = int(season) if (isinstance(season, int) and not isinstance(season, bool) and 1900 <= season <= 2100) else 0
     years_to_probe: list[int] = []
     if explicit_year:
         years_to_probe = [explicit_year]
     elif len([c for c in child_specs if c[1] in ("team", "athlete")]) < 3 and root_src:
-        years_to_probe = [2025, 2024]
+        years_to_probe = [current_year, current_year - 1]
 
     if years_to_probe and (root_src or query_title):
         season_base = root_src or query_title
@@ -975,13 +982,15 @@ def fetch_wikidata_sports(
                 continue
             se_claims = (((se_resp.json() or {}).get("entities") or {}).get(season_qid) or {}).get("claims") or {}
             added_season = 0
-            for prop, etype, cap in (("P1923", "team", 12), ("P710", "athlete", 16), ("P527", "venue", 8), ("P664", "org", 2)):
+            # Only map genuine teams (P1923), athletes/participants (P710), venues (P276, P115), and organizer (P664).
+            # Never map P527 ("has part", e.g. race events / playoff rounds) to venue.
+            for prop, etype, cap in (("P1923", "team", 12), ("P710", "athlete", 16), ("P276", "venue", 8), ("P115", "venue", 8), ("P664", "org", 2)):
                 for stmt in (se_claims.get(prop) or [])[:cap]:
                     dv = ((stmt.get("mainsnak") or {}).get("datavalue") or {}).get("value") or {}
                     cid = str(dv.get("id") or "").strip()
                     if cid and cid.startswith("Q"):
-                        # Keep organizer timeless (0); scope season-specific teams/athletes/events to yr.
-                        tag_year = 0 if etype == "org" else yr
+                        # Keep organizer and venues timeless (0); scope season-specific teams/athletes to yr.
+                        tag_year = 0 if etype in ("org", "venue") else yr
                         child_specs.append((cid, etype, tag_year))
                         added_season += 1
             if added_season >= 3:
@@ -1011,7 +1020,7 @@ def fetch_wikidata_sports(
         c_qs = urllib.parse.urlencode({
             "action": "wbgetentities",
             "ids": "|".join(unique_qids),
-            "props": "labels|aliases",
+            "props": "labels|aliases|claims",
             "languages": langs,
             "format": "json",
         })
@@ -1024,6 +1033,11 @@ def fetch_wikidata_sports(
                 cname = _clean_sports_term((lbls.get("en") or lbls.get(src_l) or {}).get("value"))
                 if not cname:
                     continue
+                gender = ""
+                for g_qid in _extract_claim_values(cent, WD_PROP_SEX_GENDER):
+                    if g_qid in _WD_GENDER_MAP:
+                        gender = _WD_GENDER_MAP[g_qid]
+                        break
                 aliases: list[dict[str, str]] = []
                 seen_sf = {cname.lower()}
                 for lcode in sorted({src_l, tgt_l, "en"}):
@@ -1040,7 +1054,7 @@ def fetch_wikidata_sports(
                 entities.append({
                     "canonical_name": cname,
                     "entity_type": type_by_qid.get(cid, "team"),
-                    "gender": "",
+                    "gender": gender,
                     "season": ent_season,
                     "aliases": aliases[:8],
                 })
@@ -1069,6 +1083,16 @@ def fetch_wikidata_sports(
     }
 
 
+_TEAM_HQ_RE = re.compile(
+    r"\b(?:technical\s+cent(?:re|er)|technology\s+cent(?:re|er)|headquarters|factory|campus|hq|base)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_team_hq_venue(name: str) -> bool:
+    return bool(_TEAM_HQ_RE.search(name or ""))
+
+
 def fetch_thesportsdb(
     client: HardenedHttpClient,
     media_identity: dict[str, Any],
@@ -1080,7 +1104,16 @@ def fetch_thesportsdb(
     query = str(media_identity.get("title") or "").strip()
     if not query:
         return {"source": "thesportsdb", "found": False, "entities": [], "warnings": ["thesportsdb_missing_title"]}
-    roster_season = int(season) if (isinstance(season, int) and not isinstance(season, bool) and 1900 <= season <= 2100) else 0
+    current_year = datetime.now(timezone.utc).year
+    req_year = int(season) if (isinstance(season, int) and not isinstance(season, bool) and 1900 <= season <= 2100) else 0
+    tsdb_warnings: list[str] = []
+    # TheSportsDB search_all_teams/lookup_all_players only return current rosters; never falsely stamp a past year.
+    if req_year and req_year == current_year:
+        roster_season = current_year
+    else:
+        roster_season = 0
+        if req_year and req_year != current_year:
+            tsdb_warnings.append("thesportsdb_current_roster_only")
 
     key = (api_key or "").strip() or "123"
     encoded_key = urllib.parse.quote(key, safe="")
@@ -1148,7 +1181,7 @@ def fetch_thesportsdb(
         })
 
         stadium = _clean_sports_term(t.get("strStadium"))
-        if stadium and stadium.lower() not in seen_venues:
+        if stadium and not _is_team_hq_venue(stadium) and stadium.lower() not in seen_venues:
             seen_venues.add(stadium.lower())
             entities.append({
                 "name": stadium,
@@ -1231,7 +1264,7 @@ def fetch_thesportsdb(
                     if not isinstance(ev, dict):
                         continue
                     venue = _clean_sports_term(ev.get("strVenue"))
-                    if venue and venue.lower() not in seen_venues:
+                    if venue and not _is_team_hq_venue(venue) and venue.lower() not in seen_venues:
                         seen_venues.add(venue.lower())
                         ev_name = _clean_sports_term(ev.get("strEvent") or "")
                         entities.append({
@@ -1240,6 +1273,7 @@ def fetch_thesportsdb(
                             "gender": "",
                             "role": ev_name[:60],
                             "short_desc": "",
+                            "season": 0,
                             "trust_tier": "external_structured",
                             "aliases": [],
                             "source_kind": "thesportsdb",
@@ -1254,5 +1288,5 @@ def fetch_thesportsdb(
         "entities": entities,
         "fact_cards": fact_cards,
         "external_url": "https://www.thesportsdb.com",
-        "warnings": [],
+        "warnings": tsdb_warnings,
     }

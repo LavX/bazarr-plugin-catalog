@@ -30,7 +30,7 @@ from cm_security import (
 )
 
 DB_FILENAME = "context_memory.sqlite"
-SCHEMA_VERSION = "2"
+SCHEMA_VERSION = "3"
 PACK_SCHEMA = "bazarr.context_memory.pack.v1"
 
 MAX_ENTITIES_PER_TITLE = 500
@@ -515,15 +515,173 @@ class ContextMemoryStore:
                     if "season" not in t_cols:
                         conn.execute(f"ALTER TABLE {scoped_table} ADD COLUMN season INTEGER NOT NULL DEFAULT 0;")
                 conn.execute(
-                    "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?);",
+                    "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?);",
                     (SCHEMA_VERSION,),
                 )
                 conn.execute("COMMIT;")
             except Exception:
                 conn.execute("ROLLBACK;")
                 raise
+
+            # Rebuild legacy UNIQUE constraints on entities/glossary_rules/register_rules that lack `season`.
+            self._rebuild_season_unique_tables(conn)
         finally:
             conn.close()
+
+    def _rebuild_season_unique_tables(self, conn: sqlite3.Connection) -> None:
+        """Rebuild entities, glossary_rules, and register_rules if legacy UNIQUE DDL omits season."""
+        specs: list[tuple[str, str, str, str]] = [
+            (
+                "entities",
+                """
+                CREATE TABLE entities_v3 (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title_key TEXT NOT NULL REFERENCES titles(title_key) ON DELETE CASCADE,
+                    canonical_name TEXT NOT NULL,
+                    entity_type TEXT NOT NULL DEFAULT 'person',
+                    gender TEXT NOT NULL DEFAULT '',
+                    role TEXT NOT NULL DEFAULT '',
+                    short_desc TEXT NOT NULL DEFAULT '',
+                    prominence REAL NOT NULL DEFAULT 0.0,
+                    trust_tier TEXT NOT NULL DEFAULT 'candidate',
+                    season INTEGER NOT NULL DEFAULT 0,
+                    distinct_episodes_json TEXT NOT NULL DEFAULT '[]',
+                    origin TEXT NOT NULL DEFAULT 'metadata',
+                    source_kind TEXT NOT NULL DEFAULT '',
+                    model_id TEXT NOT NULL DEFAULT '',
+                    source_sub_sha256 TEXT NOT NULL DEFAULT '',
+                    license_info TEXT NOT NULL DEFAULT '',
+                    stale INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(title_key, canonical_name COLLATE NOCASE, season)
+                );
+                """,
+                """
+                INSERT INTO entities_v3(
+                    id, title_key, canonical_name, entity_type, gender, role, short_desc,
+                    prominence, trust_tier, season, distinct_episodes_json, origin, source_kind,
+                    model_id, source_sub_sha256, license_info, stale, created_at, updated_at
+                )
+                SELECT
+                    id, title_key, canonical_name, entity_type, gender, role, short_desc,
+                    prominence, trust_tier, COALESCE(season, 0), distinct_episodes_json, origin, source_kind,
+                    model_id, source_sub_sha256, license_info, stale, created_at, updated_at
+                FROM entities;
+                """,
+                "CREATE INDEX IF NOT EXISTS idx_entities_title ON entities(title_key, trust_tier);",
+            ),
+            (
+                "glossary_rules",
+                """
+                CREATE TABLE glossary_rules_v3 (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title_key TEXT NOT NULL REFERENCES titles(title_key) ON DELETE CASCADE,
+                    entity_id INTEGER REFERENCES entities(id) ON DELETE SET NULL,
+                    source_lang TEXT NOT NULL DEFAULT '',
+                    target_lang TEXT NOT NULL,
+                    source_term TEXT NOT NULL,
+                    target_term TEXT NOT NULL DEFAULT '',
+                    dnt INTEGER NOT NULL DEFAULT 0,
+                    note TEXT NOT NULL DEFAULT '',
+                    trust_tier TEXT NOT NULL DEFAULT 'candidate',
+                    season INTEGER NOT NULL DEFAULT 0,
+                    origin TEXT NOT NULL DEFAULT 'user',
+                    source_kind TEXT NOT NULL DEFAULT '',
+                    model_id TEXT NOT NULL DEFAULT '',
+                    source_sub_sha256 TEXT NOT NULL DEFAULT '',
+                    license_info TEXT NOT NULL DEFAULT '',
+                    stale INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(title_key, source_lang, target_lang, source_term COLLATE NOCASE, season)
+                );
+                """,
+                """
+                INSERT INTO glossary_rules_v3(
+                    id, title_key, entity_id, source_lang, target_lang, source_term, target_term,
+                    dnt, note, trust_tier, season, origin, source_kind, model_id, source_sub_sha256,
+                    license_info, stale, created_at, updated_at
+                )
+                SELECT
+                    id, title_key, entity_id, source_lang, target_lang, source_term, target_term,
+                    dnt, note, trust_tier, COALESCE(season, 0), origin, source_kind, model_id, source_sub_sha256,
+                    license_info, stale, created_at, updated_at
+                FROM glossary_rules;
+                """,
+                "CREATE INDEX IF NOT EXISTS idx_glossary_title_lang ON glossary_rules(title_key, target_lang, trust_tier);",
+            ),
+            (
+                "register_rules",
+                """
+                CREATE TABLE register_rules_v3 (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title_key TEXT NOT NULL REFERENCES titles(title_key) ON DELETE CASCADE,
+                    from_entity TEXT NOT NULL,
+                    to_entity TEXT NOT NULL,
+                    target_lang TEXT NOT NULL,
+                    register TEXT NOT NULL,
+                    note TEXT NOT NULL DEFAULT '',
+                    trust_tier TEXT NOT NULL DEFAULT 'candidate',
+                    season INTEGER NOT NULL DEFAULT 0,
+                    origin TEXT NOT NULL DEFAULT 'user',
+                    source_kind TEXT NOT NULL DEFAULT '',
+                    model_id TEXT NOT NULL DEFAULT '',
+                    source_sub_sha256 TEXT NOT NULL DEFAULT '',
+                    stale INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(title_key, from_entity COLLATE NOCASE, to_entity COLLATE NOCASE, target_lang, season)
+                );
+                """,
+                """
+                INSERT INTO register_rules_v3(
+                    id, title_key, from_entity, to_entity, target_lang, register, note,
+                    trust_tier, season, origin, source_kind, model_id, source_sub_sha256,
+                    stale, created_at, updated_at
+                )
+                SELECT
+                    id, title_key, from_entity, to_entity, target_lang, register, note,
+                    trust_tier, COALESCE(season, 0), origin, source_kind, model_id, source_sub_sha256,
+                    stale, created_at, updated_at
+                FROM register_rules;
+                """,
+                "CREATE INDEX IF NOT EXISTS idx_register_title_lang ON register_rules(title_key, target_lang, trust_tier);",
+            ),
+        ]
+        to_rebuild: list[tuple[str, str, str, str]] = []
+        for tbl, create_sql, copy_sql, idx_sql in specs:
+            row = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name=?;",
+                (tbl,),
+            ).fetchone()
+            ddl = str(row["sql"] or "") if row else ""
+            if ddl and ", season)" not in ddl.lower().replace(" ", ""):
+                # Normalize whitespace to detect `, season)` cleanly.
+                compact_ddl = "".join(ddl.lower().split())
+                if ",season)" not in compact_ddl:
+                    to_rebuild.append((tbl, create_sql, copy_sql, idx_sql))
+        if not to_rebuild:
+            return
+
+        # PRAGMA foreign_keys must be toggled outside a transaction in SQLite.
+        conn.execute("PRAGMA foreign_keys = OFF;")
+        conn.execute("BEGIN IMMEDIATE;")
+        try:
+            for tbl, create_sql, copy_sql, idx_sql in to_rebuild:
+                conn.execute(f"DROP TABLE IF EXISTS {tbl}_v3;")
+                conn.execute(create_sql)
+                conn.execute(copy_sql)
+                conn.execute(f"DROP TABLE {tbl};")
+                conn.execute(f"ALTER TABLE {tbl}_v3 RENAME TO {tbl};")
+                conn.execute(idx_sql)
+            conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?);", (SCHEMA_VERSION,))
+            conn.execute("COMMIT;")
+        except Exception:
+            conn.execute("ROLLBACK;")
+            raise
+        finally:
+            conn.execute("PRAGMA foreign_keys = ON;")
 
     @contextmanager
     def read_conn(self) -> Iterator[sqlite3.Connection]:
@@ -724,6 +882,7 @@ class ContextMemoryStore:
         media_type = str(media.get("media_type") or media.get("type") or "movie").strip().lower()
         if media_type in ("episode", "show", "tv"):
             media_type = "series"
+        is_episode_leaf = bool(media.get("_is_episode_leaf"))
         title_str = clean_text(media.get("title") or "", max_chars=200)
         original_title = clean_text(media.get("original_title") or "", max_chars=200)
         year = media.get("year")
@@ -808,10 +967,12 @@ class ContextMemoryStore:
                     if auto_parent_key and not str(existing_t["parent_title_key"] or "").strip()
                     else ""
                 )
+                # Episode targets must never overwrite an existing non-empty parent Series title.
+                update_title_str = "" if is_episode_leaf else title_str
                 conn.execute(
                     """
                     UPDATE titles SET
-                        title = CASE WHEN ? != '' THEN ? ELSE title END,
+                        title = CASE WHEN ? != '' THEN ? WHEN title = '' AND ? != '' THEN ? ELSE title END,
                         original_title = CASE WHEN ? != '' THEN ? ELSE original_title END,
                         year = COALESCE(?, year),
                         original_lang = CASE WHEN ? != '' THEN ? ELSE original_lang END,
@@ -825,7 +986,8 @@ class ContextMemoryStore:
                     WHERE title_key = ?;
                     """,
                     (
-                        title_str, title_str, original_title, original_title, year_int,
+                        update_title_str, update_title_str, title_str, title_str,
+                        original_title, original_title, year_int,
                         orig_lang, orig_lang, overview, overview,
                         tmdb_id, tmdb_id, tvdb_id, tvdb_id, imdb_id, imdb_id,
                         effective_parent, effective_parent, sport_str, sport_str,
@@ -2093,22 +2255,31 @@ class ContextMemoryStore:
                 return {"ok": cur.rowcount > 0, "id": int(item_id), "trust_tier": new_tier}
 
             if action == "edit":
+                has_season = "season" in fields or "season_from" in fields
+                edit_season = parse_season_int(
+                    fields.get("season") if "season" in fields else fields.get("season_from")
+                ) if has_season else None
                 if table == "entities":
                     name = clean_text(fields.get("name") or fields.get("canonical_name") or "", max_chars=MAX_NAME_CHARS)
                     g = normalize_gender(fields.get("gender") or "")
                     role = clean_text(fields.get("role") or "", max_chars=MAX_ROLE_CHARS)
                     desc = clean_text(fields.get("short_desc") or "", max_chars=MAX_NOTE_CHARS)
+                    raw_etype = str(fields.get("entity_type") or "").strip().lower()
+                    etype = raw_etype if raw_etype in VALID_ENTITY_TYPES else ""
                     if name and not validate_no_injection(name, strict_name=True)[0]:
                         return {"ok": False, "error": "invalid_name"}
                     conn.execute(
                         """
                         UPDATE entities SET
                             canonical_name = CASE WHEN ? != '' THEN ? ELSE canonical_name END,
+                            entity_type = CASE WHEN ? != '' THEN ? ELSE entity_type END,
                             gender = CASE WHEN ? != '' THEN ? ELSE gender END,
-                            role = ?, short_desc = ?, trust_tier = 'pinned', stale = 0, updated_at = ?
+                            role = ?, short_desc = ?,
+                            season = COALESCE(?, season),
+                            trust_tier = 'pinned', stale = 0, updated_at = ?
                         WHERE id = ? AND title_key = ?;
                         """,
-                        (name, name, g, g, role, desc, now, int(item_id), title_key),
+                        (name, name, etype, etype, g, g, role, desc, edit_season, now, int(item_id), title_key),
                     )
                 elif table == "glossary_rules":
                     tgt = clean_text(fields.get("target_term") or "", max_chars=MAX_NAME_CHARS)
@@ -2119,10 +2290,12 @@ class ContextMemoryStore:
                     conn.execute(
                         """
                         UPDATE glossary_rules SET
-                            target_term = ?, dnt = ?, note = ?, trust_tier = 'pinned', stale = 0, updated_at = ?
+                            target_term = ?, dnt = ?, note = ?,
+                            season = COALESCE(?, season),
+                            trust_tier = 'pinned', stale = 0, updated_at = ?
                         WHERE id = ? AND title_key = ?;
                         """,
-                        (tgt, dnt, note, now, int(item_id), title_key),
+                        (tgt, dnt, note, edit_season, now, int(item_id), title_key),
                     )
                 elif table == "register_rules":
                     reg = clean_text(fields.get("register") or "", max_chars=40)
@@ -2132,24 +2305,30 @@ class ContextMemoryStore:
                     conn.execute(
                         """
                         UPDATE register_rules SET
-                            register = ?, note = ?, trust_tier = 'pinned', stale = 0, updated_at = ?
+                            register = ?, note = ?,
+                            season = COALESCE(?, season),
+                            trust_tier = 'pinned', stale = 0, updated_at = ?
                         WHERE id = ? AND title_key = ?;
                         """,
-                        (reg, note, now, int(item_id), title_key),
+                        (reg, note, edit_season, now, int(item_id), title_key),
                     )
                 elif table == "fact_cards":
                     summary = clean_text(fields.get("summary") or "", max_chars=MAX_FACT_SUMMARY_CHARS)
                     if not summary or not validate_no_injection(summary)[0]:
                         return {"ok": False, "error": "invalid_summary"}
+                    raw_cat = str(fields.get("category") or "").strip().lower()
+                    cat = raw_cat if raw_cat in VALID_FACT_CATEGORIES else ""
                     subjects = [clean_text(s, max_chars=MAX_NAME_CHARS) for s in (fields.get("subject_entities") or []) if clean_text(s)]
                     conn.execute(
                         """
                         UPDATE fact_cards SET
                             summary = ?, summary_fingerprint = ?, subject_entities_json = ?,
+                            category = CASE WHEN ? != '' THEN ? ELSE category END,
+                            season_from = COALESCE(?, season_from),
                             trust_tier = 'pinned', stale = 0, updated_at = ?
                         WHERE id = ? AND title_key = ?;
                         """,
-                        (summary, fingerprint_text(summary), json.dumps(subjects), now, int(item_id), title_key),
+                        (summary, fingerprint_text(summary), json.dumps(subjects), cat, cat, edit_season, now, int(item_id), title_key),
                     )
                     self._upsert_fts(conn, title_key, int(item_id), summary, subjects)
                 return {"ok": True, "id": int(item_id), "trust_tier": "pinned"}
@@ -2169,6 +2348,7 @@ class ContextMemoryStore:
                 "gender": e["gender"] or "",
                 "role": e["role"] or "",
                 "short_desc": e["short_desc"] or "",
+                "season": int(e.get("season") or 0),
                 "aliases": e["aliases"],
                 "trust_tier": e["trust_tier"],
                 "origin": e["provenance"]["origin"],
@@ -2187,6 +2367,7 @@ class ContextMemoryStore:
                 "target_term": g["target_term"],
                 "dnt": g["dnt"],
                 "note": g["note"] or "",
+                "season": int(g.get("season") or 0),
                 "trust_tier": g["trust_tier"],
                 "origin": g["provenance"]["origin"],
                 "source_kind": g["provenance"]["source_kind"],
@@ -2204,6 +2385,7 @@ class ContextMemoryStore:
                 "target_lang": r["target_lang"],
                 "register": r["register"],
                 "note": r["note"] or "",
+                "season": int(r.get("season") or 0),
                 "trust_tier": r["trust_tier"],
                 "origin": r["provenance"]["origin"],
                 "source_kind": r["provenance"]["source_kind"],
@@ -2275,6 +2457,7 @@ class ContextMemoryStore:
         for e in pack.get("entities") or []:
             if not isinstance(e, dict):
                 continue
+            ent_season = parse_season_int(e.get("season") if e.get("season") is not None else e.get("season_from"))
             eid = self.upsert_entity(
                 title_key,
                 str(e.get("name") or e.get("canonical_name") or ""),
@@ -2286,6 +2469,7 @@ class ContextMemoryStore:
                 origin="external_pack",
                 source_kind="pack_import",
                 aliases=e.get("aliases"),
+                scope_season=ent_season,
             )
             if eid is not None:
                 counts["entities"] += 1
@@ -2295,6 +2479,7 @@ class ContextMemoryStore:
         for g in pack.get("glossary") or []:
             if not isinstance(g, dict):
                 continue
+            gl_season = parse_season_int(g.get("season") if g.get("season") is not None else g.get("season_from"))
             gid = self.upsert_glossary_rule(
                 title_key,
                 str(g.get("source_term") or ""),
@@ -2307,6 +2492,7 @@ class ContextMemoryStore:
                 origin="external_pack",
                 source_kind="pack_import",
                 license_info=str(g.get("license_info") or ""),
+                scope_season=gl_season,
             )
             if gid is not None:
                 counts["glossary"] += 1
@@ -2317,6 +2503,7 @@ class ContextMemoryStore:
         for r in rel_items:
             if not isinstance(r, dict):
                 continue
+            reg_season = parse_season_int(r.get("season") if r.get("season") is not None else r.get("season_from"))
             rid = self.upsert_register_rule(
                 title_key,
                 str(r.get("from_entity") or r.get("from") or ""),
@@ -2327,6 +2514,7 @@ class ContextMemoryStore:
                 trust_tier="candidate",
                 origin="external_pack",
                 source_kind="pack_import",
+                scope_season=reg_season,
             )
             if rid is not None:
                 counts["registers"] += 1
@@ -2475,10 +2663,12 @@ class ContextMemoryStore:
         return {"ok": True, "title_key": title_key, "title": new_title, "sport": new_sport}
 
     def link_league(self, event_title_key: str, league_title_key: str | None) -> dict[str, Any]:
-        """Link or unlink a sports event memory to a parent sports:league:* memory."""
+        """Link or unlink a sports event memory to a parent sports:league:* or sports:source_league:* memory."""
         now = _now_iso()
         target_league = clean_text(league_title_key or "", max_chars=128)
-        if target_league and not target_league.startswith("sports:league:"):
+        if target_league and not (
+            target_league.startswith("sports:league:") or target_league.startswith("sports:source_league:")
+        ):
             return {"ok": False, "error": "parent_must_be_sports_league"}
         if target_league == event_title_key:
             return {"ok": False, "error": "cannot_link_self"}
@@ -2497,7 +2687,7 @@ class ContextMemoryStore:
         return {"ok": True, "title_key": event_title_key, "parent_title_key": target_league or None}
 
     def list_leagues(self) -> list[dict[str, Any]]:
-        """List all stored sports:league:* memories with item counts."""
+        """List all stored sports:league:* and sports:source_league:* memories with item counts."""
         with self.read_conn() as conn:
             rows = conn.execute(
                 """
@@ -2505,7 +2695,7 @@ class ContextMemoryStore:
                        (SELECT count(*) FROM entities e WHERE e.title_key = t.title_key AND e.stale = 0 AND e.trust_tier != 'banned') AS entities_count,
                        (SELECT count(*) FROM glossary_rules g WHERE g.title_key = t.title_key AND g.stale = 0 AND g.trust_tier != 'banned') AS glossary_count
                 FROM titles t
-                WHERE t.title_key LIKE 'sports:league:%'
+                WHERE t.title_key LIKE 'sports:league:%' OR t.title_key LIKE 'sports:source_league:%'
                 ORDER BY t.title COLLATE NOCASE ASC, t.title_key ASC;
                 """
             ).fetchall()

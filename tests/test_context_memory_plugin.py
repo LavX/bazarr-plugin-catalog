@@ -1281,6 +1281,128 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
             for tbl in ("entities", "glossary_rules", "register_rules"):
                 cols = {r["name"] for r in c2.execute(f"PRAGMA table_info({tbl});").fetchall()}
                 self.assertIn("season", cols)
+                ddl = str(c2.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?;", (tbl,)).fetchone()["sql"])
+                self.assertIn(",season)", "".join(ddl.lower().split()))
+        # Legacy migrated DB now allows 2024 and 2025 rows for the same entity name to coexist!
+        m_store.ensure_title({"title_key": "sports:league:1:1", "media_type": "sports", "title": "Formula 1"})
+        id_2024 = m_store.upsert_entity("sports:league:1:1", "Lewis Hamilton", entity_type="athlete", role="Mercedes", trust_tier="pinned", scope_season=2024)
+        id_2025 = m_store.upsert_entity("sports:league:1:1", "Lewis Hamilton", entity_type="athlete", role="Ferrari", trust_tier="pinned", scope_season=2025)
+        self.assertIsNotNone(id_2024)
+        self.assertIsNotNone(id_2025)
+        self.assertNotEqual(id_2024, id_2025)
+
+    def test_skeptic_regressions_split_brain_episode_title_ban_pack_and_source_league(self):
+        # 1. Split-brain title_key regression: entries, review, export_pack, import_pack, delete_title all resolve via host.media.v1!
+        def fake_host(payload):
+            t = (payload or {}).get("target") or {}
+            mt = t.get("media_type")
+            ent = t.get("entity")
+            tid = t.get("id")
+            if mt == "source" and ent != "group" and tid == 2:
+                return {"item": {"title": "The Matrix", "source_kind": "movie", "tmdb_id": "603", "audio_languages": ["en"], "profile_languages": ["hu", "en"]}}
+            if mt == "source" and ent == "group" and tid == 1:
+                return {"item": {"title": "Fullmetal Alchemist", "entity": "group", "source_kind": "show", "source_group_id": 1, "seasons": [1, 2]}}
+            if mt == "source" and ent != "group" and tid == 101:
+                return {"item": {"title": "Fullmetal.Alchemist.S01E01", "source_kind": "episode", "source_group_id": 1, "season_number": 1, "episode_number": 1}}
+            if mt == "source" and ent == "group" and tid == 88:
+                return {"item": {"title": "MotoGP", "entity": "group", "source_kind": "league", "source_group_id": 88, "sport": "Motorsport", "seasons": [2025]}}
+            if mt == "source" and ent != "group" and tid == 8801:
+                return {"item": {"title": "Qatar GP", "source_kind": "sports_event", "source_group_id": 88, "league_title": "MotoGP", "sport": "Motorsport", "year": 2025}}
+            raise RuntimeError("not_found")
+
+        ctx = _FakeCtx(self.data_dir, media_handler=fake_host)
+        mov_tgt = {"media_type": "source", "id": 2}
+        e0 = self.plugin.run_action("entries", {}, {}, ctx, target=mov_tgt, params={})
+        self.assertEqual(e0["title_key"], "movie:tmdb:603")
+        self.assertEqual(e0["default_target_lang"], "hu")
+        self.assertTrue(e0["host_title_resolved"])
+
+        # Add via review -> MUST write to movie:tmdb:603, NOT local:source:2!
+        add_res = self.plugin.run_action(
+            "review", {}, {}, ctx, target=mov_tgt,
+            params={"action": "add", "item_type": "entity", "fields": {"name": "Neo", "role": "The One", "season": 0}},
+        )
+        self.assertTrue(add_res["ok"])
+        self.assertEqual(add_res["title_key"], "movie:tmdb:603")
+        e1 = self.plugin.run_action("entries", {}, {}, ctx, target=mov_tgt, params={})
+        self.assertTrue(any(ent["name"] == "Neo" for ent in e1["entities"]))
+
+        # export_pack and delete_title MUST hit movie:tmdb:603!
+        pack = self.plugin.run_action("export_pack", {}, {}, ctx, target=mov_tgt, params={"include_external": False})
+        self.assertEqual(pack["title_key"], "movie:tmdb:603")
+        self.assertEqual(len(pack["entities"]), 1)
+        del_res = self.plugin.run_action("delete_title", {}, {}, ctx, target=mov_tgt, params={})
+        self.assertTrue(del_res["ok"] and del_res["deleted"] and del_res["title_key"] == "movie:tmdb:603")
+
+        # 2. Episode never overwrites parent Series title!
+        show_tgt = {"media_type": "source", "entity": "group", "id": 1}
+        ep_tgt = {"media_type": "source", "id": 101}
+        s_ent = self.plugin.run_action("entries", {}, {}, ctx, target=show_tgt, params={})
+        self.assertEqual(s_ent["title"], "Fullmetal Alchemist")
+        self.assertEqual(s_ent["host_seasons"], [1, 2])
+        ep_ent = self.plugin.run_action("entries", {}, {}, ctx, target=ep_tgt, params={})
+        self.assertEqual(ep_ent["title_key"], "local:source_group:1")
+        self.assertEqual(ep_ent["title"], "Fullmetal Alchemist")  # NOT overwritten by Fullmetal.Alchemist.S01E01!
+
+        # 3. Local Source Sports league listing, linking, ban suppression, and season pack round-trip!
+        slg_tgt = {"media_type": "source", "entity": "group", "id": 88}
+        sev_tgt = {"media_type": "source", "id": 8801}
+        self.plugin.run_action("entries", {}, {}, ctx, target=slg_tgt, params={})
+        self.plugin.run_action("review", {}, {}, ctx, target=slg_tgt, params={
+            "action": "add", "item_type": "entity", "fields": {"name": "Marc Marquez", "entity_type": "athlete", "season": 2025},
+        })
+        self.plugin.run_action("review", {}, {}, ctx, target=slg_tgt, params={
+            "action": "add", "item_type": "glossary", "fields": {
+                "source_term": "holeshot", "target_term": "rajtelsőség", "source_lang": "en", "target_lang": "hu", "season": 2025,
+            },
+        })
+        self.plugin.run_action("review", {}, {}, ctx, target=slg_tgt, params={
+            "action": "add", "item_type": "fact_card", "fields": {
+                "category": "sports_rule", "season_from": 2025, "summary": "MotoGP sprint race awards half points on Saturday.",
+            },
+        })
+        self.plugin.run_action("review", {}, {}, ctx, target=slg_tgt, params={
+            "action": "add", "item_type": "fact_card", "fields": {
+                "category": "sports_rule", "season_from": 2024, "summary": "Legacy 2024 MotoGP concession rule.",
+            },
+        })
+
+        # Event sees sports:source_league:88 in available_leagues and can link/re-link it!
+        sev_data = self.plugin.run_action("entries", {}, {}, ctx, target=sev_tgt, params={})
+        self.assertEqual(sev_data["parent_title_key"], "sports:source_league:88")
+        self.assertTrue(any(lg["title_key"] == "sports:source_league:88" for lg in sev_data["available_leagues"]))
+        relink = self.plugin.run_action("link_league", {}, {}, ctx, target=sev_tgt, params={"league_title_key": "sports:source_league:88"})
+        self.assertTrue(relink["ok"])
+
+        # Banning an inherited League entity on the Event suppresses it in build_context_pack!
+        store = self.plugin._get_store(ctx)
+        store.upsert_entity("sports:source_event:8801", "Marc Marquez", entity_type="athlete", trust_tier="banned", scope_season=2025)
+        dry = self.plugin.run_action("translate", {}, {}, ctx, target=sev_tgt, params={
+            "target_lang": "hu", "source_lang": "en", "dry_run": True,
+            "source_cues": ["Marc Marquez takes the holeshot!"],
+        })
+        char_names = {c["name"] for c in dry["context_pack"]["characters"]}
+        self.assertNotIn("Marc Marquez", char_names)
+        self.assertTrue(any(g["source"] == "holeshot" for g in dry["context_pack"]["glossary"]))
+
+        # query_batch respects parent_title_key and is_sports (includes 2025 card, blocks 2024 card)!
+        qb = self.plugin.query_batch({
+            "target": sev_tgt, "season": 2025,
+            "batches": {0: ["MotoGP sprint race Saturday points and concession rule."]},
+        }, ctx, target=sev_tgt)
+        notes_0 = qb["batch_notes"].get("0") or []
+        self.assertTrue(any("sprint race" in n for n in notes_0))
+        self.assertFalse(any("2024" in n for n in notes_0))
+
+        # export_pack / import_pack preserves season round-trip!
+        lg_pack = self.plugin.run_action("export_pack", {}, {}, ctx, target=slg_tgt, params={"include_external": False})
+        self.assertEqual(lg_pack["entities"][0]["season"], 2025)
+        self.assertEqual(lg_pack["glossary"][0]["season"], 2025)
+        imp = self.plugin.import_pack({"title_key": "sports:source_league:999", "pack": lg_pack}, ctx)
+        self.assertTrue(imp["ok"])
+        imp_entries = store.get_title_entries("sports:source_league:999")
+        self.assertEqual(imp_entries["entities"][0]["season"], 2025)
+        self.assertEqual(imp_entries["glossary"][0]["season"], 2025)
 
 
 if __name__ == "__main__":

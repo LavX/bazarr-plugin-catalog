@@ -378,12 +378,39 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
 
                 if isinstance(item, Mapping):
                     host_item_accepted = True
-                    if item.get("title") and not media.get("title"):
-                        media["title"] = str(item["title"])
+                    raw_item_title = str(item.get("title") or "").strip()
+                    series_title = str(item.get("series_title") or "").strip()
+                    league_title = str(item.get("league_title") or "").strip()
+                    is_ep_leaf = host_mtype == "episode" or (host_mtype == "source" and item_source_kind == "episode")
+                    if series_title:
+                        media["series_title"] = series_title
+                    if league_title:
+                        media["league_title"] = league_title
+                    if is_ep_leaf:
+                        if series_title and not media.get("title"):
+                            media["title"] = series_title
+                        else:
+                            media["_is_episode_leaf"] = True
+                            if raw_item_title and not media.get("title"):
+                                media["title"] = raw_item_title
+                    elif raw_item_title and not media.get("title"):
+                        media["title"] = raw_item_title
+                    if raw_item_title or series_title:
+                        media["_host_title_resolved"] = True
                     if item.get("year") and not media.get("year"):
                         media["year"] = item["year"]
                     if item.get("audio_languages") and not media.get("audio_languages"):
                         media["audio_languages"] = list(item["audio_languages"])
+                    if isinstance(item.get("seasons"), list) and not media.get("seasons"):
+                        clean_seasons = sorted({parse_season_int(s) for s in item["seasons"] if parse_season_int(s) > 0})
+                        if clean_seasons:
+                            media["seasons"] = clean_seasons
+                    if isinstance(item.get("profile_languages"), list) and not media.get("profile_languages"):
+                        media["profile_languages"] = [
+                            normalize_lang(str(x)) for x in item["profile_languages"] if str(x or "").strip()
+                        ]
+                    if isinstance(item.get("missing_subtitles"), list) and not media.get("missing_subtitles"):
+                        media["missing_subtitles"] = list(item["missing_subtitles"])
                     if item.get("entity") and not media.get("entity"):
                         media["entity"] = str(item["entity"]).strip().lower()
                     for id_key in ("tmdb_id", "tvdb_id", "imdb_id"):
@@ -651,11 +678,11 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         if op in ("bootstrap", "bootstrap_context", "prescan"):
             return self.bootstrap(req, ctx, target=target)
         if op == "query":
-            return self.query(req, ctx)
+            return self.query(req, ctx, target=target)
         if op == "preview":
             return self.preview(req, ctx, target=target)
         if op == "query_batch":
-            return self.query_batch(req, ctx)
+            return self.query_batch(req, ctx, target=target)
         if op == "enrich":
             return self.enrich(req, ctx, target=target)
         if op == "enrich_job":
@@ -665,17 +692,17 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         if op in ("ingest", "facts"):
             return self.ingest(req, ctx, target=target)
         if op == "review":
-            return self.review(req, ctx)
+            return self.review(req, ctx, target=target)
         if op == "entries":
             return self.entries(req, ctx, target=target)
         if op == "connections":
             return self.connections(req, ctx, target=target)
         if op == "export_pack":
-            return self.export_pack(req, ctx)
+            return self.export_pack(req, ctx, target=target)
         if op == "import_pack":
-            return self.import_pack(req, ctx)
+            return self.import_pack(req, ctx, target=target)
         if op == "extract_candidates":
-            return self.extract_candidates(req, ctx)
+            return self.extract_candidates(req, ctx, target=target)
         if op == "compact":
             return self.compact(req, ctx)
         if op == "set_title_meta":
@@ -683,7 +710,7 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         if op == "link_league":
             return self.link_league(req, ctx, target=target)
         if op == "delete_title":
-            return self.delete_title(req, ctx)
+            return self.delete_title(req, ctx, target=target)
         if op == "status":
             return self.status(req, ctx)
         if op == "sources_status":
@@ -721,17 +748,17 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         if act in ("ingest", "facts"):
             return self.ingest(req, ctx, target=target)
         if act == "review":
-            return self.review(req, ctx)
+            return self.review(req, ctx, target=target)
         if act == "preview":
             return self.preview(req, ctx, target=target)
         if act in ("translate", "translate_with_context"):
             return self.translate_with_context(req, ctx, target=target, config=config)
         if act == "extract_candidates":
-            return self.extract_candidates(req, ctx)
+            return self.extract_candidates(req, ctx, target=target)
         if act == "export_pack":
-            return self.export_pack(req, ctx)
+            return self.export_pack(req, ctx, target=target)
         if act == "import_pack":
-            return self.import_pack(req, ctx)
+            return self.import_pack(req, ctx, target=target)
         if act in ("compact", "compact_store"):
             return self.compact(req, ctx)
         if act == "set_title_meta":
@@ -739,7 +766,7 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         if act == "link_league":
             return self.link_league(req, ctx, target=target)
         if act == "delete_title":
-            return self.delete_title(req, ctx)
+            return self.delete_title(req, ctx, target=target)
         if act == "status":
             return self.status(req, ctx)
         if act == "sources_status":
@@ -873,8 +900,10 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         embed_fn = self._make_embed_fn(ctx, cfg)
         token_budget = req.get("token_budget") or cfg.get("default_token_budget")
         context_length = req.get("context_length")
-        season = req.get("season") if req.get("season") is not None else media.get("season")
-        episode = req.get("episode") if req.get("episode") is not None else media.get("episode")
+        raw_season = req.get("season") if req.get("season") is not None else media.get("season")
+        raw_episode = req.get("episode") if req.get("episode") is not None else media.get("episode")
+        season = parse_season_int(raw_season) or None
+        episode = int(raw_episode) if raw_episode is not None and str(raw_episode).strip().isdigit() else None
 
         pack_result = build_context_pack(
             store,
@@ -895,6 +924,7 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             target_lang=target_lang,
             title=str(media.get("title") or ""),
             media_type=str(media.get("media_type") or ""),
+            source_kind=str(media.get("source_kind") or ""),
         )
 
         pack_stats = {
@@ -1036,10 +1066,20 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         sources = self._probe_sources_status(ctx)
         return {"ok": True, **sources}
 
-    def query(self, request: dict[str, Any], ctx: PluginContext | None = None) -> dict[str, Any]:
+    def query(
+        self,
+        request: dict[str, Any],
+        ctx: PluginContext | None = None,
+        *,
+        target: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
         req = _unwrap_request(request)
         store = self._get_store(ctx)
-        media = dict(req.get("media") or req.get("media_identity") or {})
+        tgt = target or (req.get("target") if isinstance(req.get("target"), Mapping) else None)
+        if tgt is not None:
+            media, _ = self._resolve_host_media(ctx, tgt, req.get("media") or req.get("media_identity"))
+        else:
+            media = dict(req.get("media") or req.get("media_identity") or {})
         title_key = str(req.get("title_key") or "").strip()
         if not title_key:
             title_key = canonical_title_key(media)
@@ -1130,11 +1170,21 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             embed_fn=self._make_embed_fn(ctx, config),
         )
 
-    def query_batch(self, request: dict[str, Any], ctx: PluginContext | None = None) -> dict[str, Any]:
+    def query_batch(
+        self,
+        request: dict[str, Any],
+        ctx: PluginContext | None = None,
+        *,
+        target: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """v2 Tier B per-batch user-message lore recall (never mutates system prompts)."""
         req = _unwrap_request(request)
         store = self._get_store(ctx)
-        media = dict(req.get("media") or req.get("media_identity") or {})
+        tgt = target or (req.get("target") if isinstance(req.get("target"), Mapping) else None)
+        if tgt is not None:
+            media, _ = self._resolve_host_media(ctx, tgt, req.get("media") or req.get("media_identity"))
+        else:
+            media = dict(req.get("media") or req.get("media_identity") or {})
         title_key = str(req.get("title_key") or "").strip() or canonical_title_key(media)
         config = req.get("config") or {}
         return query_batch_notes(
@@ -1328,7 +1378,7 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                             chosen = s
                             break
                 try:
-                    read_res = host.subtitles.read_sync(tgt, chosen, timeout=15.0)
+                    read_res = host.subtitles.read_sync(_host_target(tgt) or tgt, chosen, timeout=15.0)
                     raw_bytes, fmt = subtitle_bytes_from_host_result(read_res)
                     parsed = parse_subtitle(raw_bytes, fmt)
                     if parsed.cues:
@@ -1341,6 +1391,71 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                         })
                 except Exception:
                     warnings.append("host_subtitle_read_unavailable")
+            else:
+                # Series container (Sonarr series or Local Source show group): enumerate child episodes via host.media.v1 list_items!
+                tgt_mtype = str(tgt.get("media_type") or media.get("media_type") or "").strip().lower()
+                tgt_skind = str(media.get("source_kind") or "").strip().lower()
+                is_series_container = tgt_mtype == "series" or (
+                    tgt_mtype == "source" and str(tgt.get("entity") or media.get("entity") or "").lower() == "group" and tgt_skind in ("show", "")
+                )
+                if is_series_container and hasattr(host.media, "list_items_sync"):
+                    filter_season = parse_season_int(req.get("season"))
+                    list_mtype = "episode" if tgt_mtype == "series" else "source"
+                    list_kwargs: dict[str, Any] = {"media_type": list_mtype, "limit": 200}
+                    if tgt_mtype == "series":
+                        list_kwargs["series_id"] = tgt.get("id")
+                    else:
+                        list_kwargs["source_group_id"] = tgt.get("id")
+                    if tgt.get("arr_instance_id") is not None:
+                        list_kwargs["arr_instance_id"] = tgt.get("arr_instance_id")
+                    try:
+                        listed = host.media.list_items_sync(**list_kwargs, timeout=15.0)
+                        items = (listed.get("items") if isinstance(listed, Mapping) else None) or []
+                        scanned_count = 0
+                        for ep_item in items:
+                            if not isinstance(ep_item, Mapping):
+                                continue
+                            # Guard filter in case older host ignored series_id/source_group_id filter param
+                            if tgt_mtype == "series" and ep_item.get("series_id") is not None and str(ep_item["series_id"]) != str(tgt.get("id")):
+                                continue
+                            if tgt_mtype == "source" and ep_item.get("source_group_id") is not None and str(ep_item["source_group_id"]) != str(tgt.get("id")):
+                                continue
+                            ep_season = parse_season_int(ep_item.get("season_number") or ep_item.get("season"))
+                            if filter_season > 0 and ep_season and ep_season != filter_season:
+                                continue
+                            ep_subs = [s for s in (ep_item.get("subtitles") or []) if isinstance(s, Mapping) and not s.get("embedded")]
+                            if not ep_subs:
+                                continue
+                            chosen_ep_sub = ep_subs[0]
+                            if source_lang:
+                                for s in ep_subs:
+                                    if normalize_lang(s.get("language") or "") == source_lang:
+                                        chosen_ep_sub = s
+                                        break
+                            ep_target: dict[str, Any] = {"media_type": list_mtype, "id": ep_item.get("id")}
+                            if ep_item.get("arr_instance_id") is not None:
+                                ep_target["arr_instance_id"] = ep_item["arr_instance_id"]
+                            elif tgt.get("arr_instance_id") is not None:
+                                ep_target["arr_instance_id"] = tgt["arr_instance_id"]
+                            try:
+                                read_res = host.subtitles.read_sync(ep_target, chosen_ep_sub, timeout=15.0)
+                                raw_bytes, fmt = subtitle_bytes_from_host_result(read_res)
+                                parsed = parse_subtitle(raw_bytes, fmt)
+                                if parsed.cues:
+                                    prescan_episodes.append({
+                                        "season": ep_season,
+                                        "episode": int(ep_item.get("episode_number") or 0),
+                                        "source_sub_sha256": parsed.sha256,
+                                        "source_lang": normalize_lang(str(chosen_ep_sub.get("language") or source_lang)),
+                                        "cues": parsed.cues,
+                                    })
+                                    scanned_count += 1
+                                    if scanned_count >= 24:
+                                        break
+                            except Exception:
+                                continue
+                    except Exception:
+                        warnings.append("host_episode_list_unavailable")
 
         if prescan_episodes:
             for ep in prescan_episodes:
@@ -1654,11 +1769,35 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                 "warnings": [],
             }
 
-        is_sports = str(media.get("media_type") or "").strip().lower() in ("sports", "sports_event") or title_key.startswith("sports:")
-        if is_sports and not str(media.get("title") or "").strip():
+        is_sports = (
+            str(media.get("media_type") or "").strip().lower() in ("sports", "sports_event")
+            or str(media.get("source_kind") or "").strip().lower() in ("league", "sports_event")
+            or title_key.startswith("sports:")
+        )
+        is_sports_event = is_sports and (
+            str(media.get("entity") or "").strip().lower() != "league"
+            and str(media.get("source_kind") or "").strip().lower() != "league"
+            and not title_key.startswith("sports:league:")
+            and not title_key.startswith("sports:source_league:")
+        )
+        # For Sports Event enrichment, query the parent League's title (never the event filename/match title).
+        fetch_media = dict(media)
+        if is_sports_event:
+            lg_title = str(media.get("league_title") or "").strip()
+            if not lg_title:
+                t_meta = store.get_title_meta(title_key)
+                p_key = str((t_meta or {}).get("parent_title_key") or media.get("auto_parent_title_key") or "").strip()
+                if p_key:
+                    p_meta = store.get_title_meta(p_key)
+                    lg_title = str((p_meta or {}).get("title") or "").strip()
+            if lg_title:
+                fetch_media["title"] = lg_title
+
+        if is_sports and not str(fetch_media.get("title") or "").strip():
+            err_code = "sports_event_missing_league_title" if is_sports_event else "sports_missing_league_title"
             return {
                 "ok": False,
-                "error": "sports_missing_league_title",
+                "error": err_code,
                 "title_key": title_key,
                 "sources_used": [],
                 "ingested": {"entities": 0, "glossary": 0, "registers": 0, "fact_cards": 0},
@@ -1666,7 +1805,7 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                 "deduplicated": {"entities": 0, "glossary": 0, "registers": 0, "fact_cards": 0},
                 "per_source": {},
                 "fuzzy_candidates": [],
-                "warnings": ["sports_missing_league_title"],
+                "warnings": [err_code],
             }
 
         host = self._host(ctx)
@@ -1708,7 +1847,7 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                 "run",
                 {
                     "op": "fetch",
-                    "media": media,
+                    "media": fetch_media,
                     "target_lang": target_lang,
                     "options": fetch_options,
                 },
@@ -1809,7 +1948,12 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         if schema and schema != "bazarr.context_facts.v1":
             return {"ok": False, "error": f"unsupported_bundle_schema:{schema}", "ingested": {}, "warnings": []}
 
-        media = dict(req.get("media") or bundle.get("media") or {})
+        tgt = target or (req.get("target") if isinstance(req.get("target"), Mapping) else None)
+        raw_media = dict(req.get("media") or bundle.get("media") or {})
+        if tgt is not None:
+            media, _ = self._resolve_host_media(ctx, tgt, raw_media)
+        else:
+            media = raw_media
         title_key = str(req.get("title_key") or bundle.get("title_key") or "").strip()
         if media:
             title_key, _ = store.ensure_title(media)
@@ -2000,10 +2144,20 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             "warnings": warnings,
         }
 
-    def review(self, request: dict[str, Any], ctx: PluginContext | None = None) -> dict[str, Any]:
+    def review(
+        self,
+        request: dict[str, Any],
+        ctx: PluginContext | None = None,
+        *,
+        target: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
         req = _unwrap_request(request)
         store = self._get_store(ctx)
-        media = dict(req.get("media") or req.get("media_identity") or {})
+        tgt = target or (req.get("target") if isinstance(req.get("target"), Mapping) else None)
+        if tgt is not None:
+            media, _ = self._resolve_host_media(ctx, tgt, req.get("media") or req.get("media_identity"))
+        else:
+            media = dict(req.get("media") or req.get("media_identity") or {})
         action = str(req.get("action") or "").strip().lower()
         if action == "resolve_drift":
             resolution = str(req.get("drift_resolution") or req.get("resolution") or "rebind").strip().lower()
@@ -2022,7 +2176,7 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             embed_fn = self._make_embed_fn(ctx, req.get("config"))
             if embed_fn is not None:
                 index_card_vectors(store, title_key, embed_fn)
-        return {"ok": bool(res.get("ok")), "updated": res}
+        return {"ok": bool(res.get("ok")), "updated": res, "title_key": title_key}
 
     def entries(
         self,
@@ -2047,17 +2201,49 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         active_season = parse_season_int(
             media.get("season") if media.get("season") is not None else media.get("season_number")
         )
+        host_seasons = sorted({parse_season_int(s) for s in (media.get("seasons") or []) if parse_season_int(s) > 0})
+        avail = set(data.get("available_seasons") or [])
+        avail.update(host_seasons)
         if active_season > 0:
-            avail = set(data.get("available_seasons") or [])
             avail.add(active_season)
-            data["available_seasons"] = sorted(avail)
+        data["available_seasons"] = sorted(avail)
+        data["host_seasons"] = host_seasons
         data["active_season"] = active_season or None
+        data["host_title_resolved"] = bool(media.get("_host_title_resolved"))
+
+        # Compute smart default_target_lang from host profile_languages or missing_subtitles (avoiding en -> en).
+        audio_langs = {normalize_lang(str(a)) for a in (media.get("audio_languages") or []) if str(a or "").strip()}
+        src_lang_hint = normalize_lang(str(media.get("original_lang") or media.get("original_language") or ""))
+        if not src_lang_hint and audio_langs:
+            src_lang_hint = sorted(audio_langs)[0]
+        if not src_lang_hint:
+            src_lang_hint = "en"
+        candidate_targets: list[str] = []
+        for raw_m in media.get("missing_subtitles") or []:
+            code = raw_m.get("code2") or raw_m.get("language") or raw_m.get("lang") if isinstance(raw_m, Mapping) else raw_m
+            norm = normalize_lang(str(code or ""))
+            if norm and norm not in candidate_targets:
+                candidate_targets.append(norm)
+        for pl in media.get("profile_languages") or []:
+            norm = normalize_lang(str(pl or ""))
+            if norm and norm not in candidate_targets:
+                candidate_targets.append(norm)
+        default_target = ""
+        for cand in candidate_targets:
+            if cand != src_lang_hint and cand not in audio_langs:
+                default_target = cand
+                break
+        if not default_target and candidate_targets:
+            default_target = candidate_targets[0]
+        data["default_source_lang"] = src_lang_hint
+        data["default_target_lang"] = default_target or "en"
+
         if drift_override and drift_override.get("detected"):
             data["drift"] = drift_override
         sources = self._probe_sources_status(ctx)
         ai_info = self._list_ai_connections(ctx)
         data["available"] = True
-        data["media"] = media
+        data["media"] = {k: v for k, v in media.items() if not str(k).startswith("_")}
         data["subtitles"] = [s for s in subtitles if not s.get("embedded")]
         data["ai_available"] = ai_info["available"]
         data["ai_connections"] = ai_info["connections"]
@@ -2068,17 +2254,37 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         data["storage"] = store.storage_status()
         return data
 
-    def export_pack(self, request: dict[str, Any], ctx: PluginContext | None = None) -> dict[str, Any]:
+    def export_pack(
+        self,
+        request: dict[str, Any],
+        ctx: PluginContext | None = None,
+        *,
+        target: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
         req = _unwrap_request(request)
         store = self._get_store(ctx)
-        media = dict(req.get("media") or req.get("media_identity") or {})
+        tgt = target or (req.get("target") if isinstance(req.get("target"), Mapping) else None)
+        if tgt is not None:
+            media, _ = self._resolve_host_media(ctx, tgt, req.get("media") or req.get("media_identity"))
+        else:
+            media = dict(req.get("media") or req.get("media_identity") or {})
         title_key = str(req.get("title_key") or "").strip() or canonical_title_key(media)
         return store.export_pack(title_key, include_external=bool(req.get("include_external", False)))
 
-    def import_pack(self, request: dict[str, Any], ctx: PluginContext | None = None) -> dict[str, Any]:
+    def import_pack(
+        self,
+        request: dict[str, Any],
+        ctx: PluginContext | None = None,
+        *,
+        target: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
         req = _unwrap_request(request)
         store = self._get_store(ctx)
-        media = dict(req.get("media") or req.get("media_identity") or {})
+        tgt = target or (req.get("target") if isinstance(req.get("target"), Mapping) else None)
+        if tgt is not None:
+            media, _ = self._resolve_host_media(ctx, tgt, req.get("media") or req.get("media_identity"))
+        else:
+            media = dict(req.get("media") or req.get("media_identity") or {})
         pack = req.get("pack") if isinstance(req.get("pack"), dict) else req
         title_key = str(req.get("title_key") or "").strip()
         if media:
@@ -2092,11 +2298,21 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             return {"ok": False, "error": "missing_title_key", "imported": {}, "warnings": []}
         return store.import_pack(title_key, pack)
 
-    def extract_candidates(self, request: dict[str, Any], ctx: PluginContext | None = None) -> dict[str, Any]:
+    def extract_candidates(
+        self,
+        request: dict[str, Any],
+        ctx: PluginContext | None = None,
+        *,
+        target: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """v1.5 out-of-band candidate extraction (quarantined in Review Inbox, never auto-promoted)."""
         req = _unwrap_request(request)
         store = self._get_store(ctx)
-        media = dict(req.get("media") or req.get("media_identity") or {})
+        tgt = target or (req.get("target") if isinstance(req.get("target"), Mapping) else None)
+        if tgt is not None:
+            media, _ = self._resolve_host_media(ctx, tgt, req.get("media") or req.get("media_identity"))
+        else:
+            media = dict(req.get("media") or req.get("media_identity") or {})
         title_key = str(req.get("title_key") or "").strip() or canonical_title_key(media)
         if media:
             title_key, _ = store.ensure_title(media)
@@ -2180,7 +2396,10 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         req = _unwrap_request(request)
         store = self._get_store(ctx)
         tgt = target or (req.get("target") if isinstance(req.get("target"), Mapping) else None)
-        media = _media_from_target(tgt, req.get("media") if isinstance(req.get("media"), Mapping) else None)
+        if tgt is not None:
+            media, _ = self._resolve_host_media(ctx, tgt, req.get("media") if isinstance(req.get("media"), Mapping) else None)
+        else:
+            media = dict(req.get("media") or req.get("media_identity") or {})
         title_key = str(req.get("title_key") or "").strip() or canonical_title_key(media)
         if media:
             title_key, _ = store.ensure_title(media)
@@ -2210,10 +2429,20 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         league_key = str(req.get("league_title_key") or req.get("parent_title_key") or "").strip()
         return store.link_league(title_key, league_key or None)
 
-    def delete_title(self, request: dict[str, Any], ctx: PluginContext | None = None) -> dict[str, Any]:
+    def delete_title(
+        self,
+        request: dict[str, Any],
+        ctx: PluginContext | None = None,
+        *,
+        target: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
         req = _unwrap_request(request)
         store = self._get_store(ctx)
-        media = dict(req.get("media") or req.get("media_identity") or {})
+        tgt = target or (req.get("target") if isinstance(req.get("target"), Mapping) else None)
+        if tgt is not None:
+            media, _ = self._resolve_host_media(ctx, tgt, req.get("media") or req.get("media_identity"))
+        else:
+            media = dict(req.get("media") or req.get("media_identity") or {})
         title_key = str(req.get("title_key") or "").strip() or canonical_title_key(media)
         deleted = store.delete_title(title_key)
         return {"ok": True, "deleted": deleted, "title_key": title_key}

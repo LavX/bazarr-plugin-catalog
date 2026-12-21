@@ -399,7 +399,7 @@ class ContextSourcesSecurityAndAdapterTests(unittest.TestCase):
                             "strTeamShort": "RBR",
                             "strTeamAlternate": "Oracle Red Bull Racing, This alias is way too long and has far more than five words to pass, https://evil.example/inject",
                             "strLeague": "Formula 1",
-                            "strStadium": "Milton Keynes Factory",
+                            "strStadium": "Silverstone Circuit",
                         }
                     ]
                 }).encode("utf-8")
@@ -422,8 +422,8 @@ class ContextSourcesSecurityAndAdapterTests(unittest.TestCase):
         self.assertIn("Scuderia Ferrari", ent_by_name)
         self.assertIn("Red Bull Racing", ent_by_name)
         self.assertEqual(ent_by_name["Red Bull Racing"]["entity_type"], "team")
-        self.assertIn("Milton Keynes Factory", ent_by_name)
-        self.assertEqual(ent_by_name["Milton Keynes Factory"]["entity_type"], "venue")
+        self.assertIn("Silverstone Circuit", ent_by_name)
+        self.assertEqual(ent_by_name["Silverstone Circuit"]["entity_type"], "venue")
         # Alias cap (<= 50 chars / <= 5 words / no URLs) stripped verbose & URL aliases!
         rbr_aliases = [a["surface_form"] for a in ent_by_name["Red Bull Racing"]["aliases"]]
         self.assertIn("RBR", rbr_aliases)
@@ -479,8 +479,12 @@ class ContextSourcesSecurityAndAdapterTests(unittest.TestCase):
                 if "wbgetentities" in path:
                     return 200, {}, json.dumps({
                         "entities": {
-                            "Q179412": {"labels": {"en": {"value": "FIA"}}, "aliases": {}},
-                            "Q9992024": {"labels": {"en": {"value": "Sergio Perez"}}, "aliases": {}},
+                            "Q179412": {"labels": {"en": {"value": "FIA"}}, "aliases": {}, "claims": {}},
+                            "Q9992024": {
+                                "labels": {"en": {"value": "Sergio Perez"}},
+                                "aliases": {},
+                                "claims": {"P21": [{"mainsnak": {"datavalue": {"value": {"id": "Q6581097"}}}}]},
+                            },
                         }
                     }).encode()
             if host == "www.thesportsdb.com":
@@ -490,7 +494,7 @@ class ContextSourcesSecurityAndAdapterTests(unittest.TestCase):
                             "idTeam": "101",
                             "idLeague": "4370",
                             "strTeam": "Red Bull Racing",
-                            "strStadium": "Milton Keynes Factory",
+                            "strStadium": "Silverstone Circuit",
                         }]
                     }).encode()
                 if "lookup_all_players.php" in path:
@@ -513,9 +517,19 @@ class ContextSourcesSecurityAndAdapterTests(unittest.TestCase):
         self.assertEqual(by_name["Formula One"]["season"], 0)
         self.assertEqual(by_name["FIA"]["season"], 0)
         self.assertEqual(by_name["Sergio Perez"]["season"], 2024)
-        self.assertEqual(by_name["Red Bull Racing"]["season"], 2024)
-        self.assertEqual(by_name["Max Verstappen"]["season"], 2024)
-        self.assertEqual(by_name["Milton Keynes Factory"]["season"], 0)
+        self.assertEqual(by_name["Sergio Perez"]["gender"], "male")
+        # TheSportsDB is current-roster-only: historical 2024 request must NOT stamp 2024 and must emit warning!
+        self.assertEqual(by_name["Red Bull Racing"]["season"], 0)
+        self.assertEqual(by_name["Max Verstappen"]["season"], 0)
+        self.assertIn("thesportsdb_current_roster_only", bundle["warnings"])
+        # Team factory/HQ must NOT be imported as a venue!
+        self.assertNotIn("Milton Keynes Factory", by_name)
+
+        # Local Source Series (media_type="source", source_kind="show") routes to TV endpoints in Wikidata & TMDB!
+        from cs_adapters import _is_tv_media
+        self.assertTrue(_is_tv_media({"media_type": "source", "source_kind": "show"}))
+        self.assertTrue(_is_tv_media({"media_type": "source", "source_kind": "episode"}))
+        self.assertFalse(_is_tv_media({"media_type": "source", "source_kind": "movie"}))
 
     def test_sdk_loopback_conformance(self):
         from bazarr_plugin_sdk.testing import LoopbackHost

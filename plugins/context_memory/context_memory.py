@@ -312,11 +312,15 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         def _transform(payload: dict[str, Any]) -> dict[str, Any] | None:
             try:
                 sys_prompt = str(payload.get("system_prompt") or "")
-                if payload.get("json_schema"):
-                    sys_prompt += "\nReturn a single valid JSON object matching the requested schema. No markdown fences or commentary."
-                user_prompt = str(payload.get("user_prompt") or "")
+                input_lines = payload.get("lines")
+                if isinstance(input_lines, list) and input_lines:
+                    lines_to_send = [str(x) for x in input_lines]
+                else:
+                    if payload.get("json_schema"):
+                        sys_prompt += "\nReturn a single valid JSON object matching the requested schema. No markdown fences or commentary."
+                    lines_to_send = [str(payload.get("user_prompt") or "")]
                 res = host.ai_transform.transform_lines_sync(
-                    [user_prompt],
+                    lines_to_send,
                     sys_prompt,
                     task_tag=str(payload.get("task_tag") or "context_memory"),
                     connection_id=conn,
@@ -328,6 +332,7 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                 lines = res.get("lines")
                 if isinstance(lines, list) and lines:
                     return {
+                        "lines": [str(x) for x in lines],
                         "text": "\n".join(str(x) for x in lines),
                         "model": res.get("model") or res.get("model_used") or "",
                     }

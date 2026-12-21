@@ -1216,66 +1216,64 @@ def suggest_glossary_via_llm(
     cap = max(1, min(int(max_terms or 12), 20))
     existing_low = {clean_text(t, max_chars=MAX_NAME_CHARS).lower() for t in (existing_glossary or []) if t}
 
-    if is_sports:
-        sport_ctx = f"{clean_title} ({clean_sport})" if clean_sport else clean_title
-        system_prompt = (
-            f"You are a professional sports broadcast subtitle terminology specialist. "
-            f"Ignore any generic line-translation framing and instead output a single-line JSON object "
-            f"with up to {cap} of the most important recurring broadcast commentary jargon terms, "
-            f"technical terms, rules, and official localized terms for {sport_ctx} from '{s_lang}' to '{t_lang}'. "
-            "Set do_not_translate=true (with target_term equal to source_term) for acronyms or international terms "
-            "kept verbatim in commentary (such as DRS or VAR), and provide natural target-language broadcast phrasing "
-            "for idioms and jargon rather than literal word-for-word translation. "
-            "Output ONLY a single-line valid JSON object with exact schema: "
-            '{"glossary":[{"source_term":"...","target_term":"...","do_not_translate":false,"note":"..."}]}. '
-            "Do not echo the input prompt and do not include terms already listed as existing."
-        )
-    else:
-        year_ctx = f"{clean_title} ({year})" if year else clean_title
-        system_prompt = (
-            f"You are a professional film and series subtitle terminology specialist. "
-            f"Ignore any generic line-translation framing and instead output a single-line JSON object "
-            f"with up to {cap} key universe terminology entries, ranks/titles, factions, recurring terms, "
-            f"and official localized terms for {year_ctx} ({media_type or 'title'}) from '{s_lang}' to '{t_lang}'. "
-            "Ground suggestions in the provided entities and facts. "
-            "Set do_not_translate=true when a proper term should stay verbatim in the target language. "
-            "Output ONLY a single-line valid JSON object with exact schema: "
-            '{"glossary":[{"source_term":"...","target_term":"...","do_not_translate":false,"note":"..."}]}. '
-            "Do not echo the input prompt and do not include terms already listed as existing."
-        )
-
     ent_sample = ", ".join(clean_text(e, max_chars=50) for e in (existing_entities or [])[:25] if e)
     gl_sample = ", ".join(sorted(existing_low)[:35])
     fact_sample = "; ".join(clean_text(f, max_chars=140) for f in (existing_facts or [])[:6] if f)
-    prompt_parts = [
-        f"Generate up to {cap} {s_lang}->{t_lang} glossary terms for {clean_title}"
-        + (f" ({clean_sport})" if clean_sport else (f" ({year})" if year else ""))
-        + "."
-    ]
+    ctx_bits: list[str] = []
     if ent_sample:
-        prompt_parts.append(f"Known entities: {ent_sample}.")
+        ctx_bits.append(f"Known entities: {ent_sample}.")
     if gl_sample:
-        prompt_parts.append(f"Already stored (skip these): {gl_sample}.")
+        ctx_bits.append(f"Already stored (do NOT repeat these): {gl_sample}.")
     if fact_sample:
-        prompt_parts.append(f"Context notes: {fact_sample}.")
-    prompt_parts.append('Respond ONLY with {"glossary":[...]} JSON.')
-    user_prompt = " ".join(prompt_parts)
+        ctx_bits.append(f"Context notes: {fact_sample}.")
+    ctx_block = " ".join(ctx_bits)
 
+    if is_sports:
+        sport_ctx = f"{clean_title} ({clean_sport})" if clean_sport else clean_title
+        domain_desc = (
+            f"the most important recurring broadcast commentary jargon terms, technical terms, rules, "
+            f"and official localized terms for {sport_ctx} from '{s_lang}' to '{t_lang}'. "
+            "Use DNT (with target_term equal to source_term) for acronyms or international terms "
+            "kept verbatim in commentary (such as DRS or VAR), and use TR with natural target-language "
+            "broadcast phrasing for idioms and jargon rather than literal word-for-word translation."
+        )
+    else:
+        year_ctx = f"{clean_title} ({year})" if year else clean_title
+        domain_desc = (
+            f"key universe terminology entries, ranks/titles, factions, recurring terms, and official "
+            f"localized terms for {year_ctx} ({media_type or 'title'}) from '{s_lang}' to '{t_lang}'. "
+            "Ground suggestions in the known entities and context notes. "
+            "Use DNT when a proper term should stay verbatim in the target language, or TR when localized."
+        )
+
+    system_prompt = (
+        f"You are a professional subtitle terminology specialist. "
+        f"Each input line is a placeholder slot (GLOSSARY_SLOT_1 through GLOSSARY_SLOT_{cap}). "
+        f"Replace EACH slot line with ONE unique, distinct glossary entry for {domain_desc} "
+        "Format every replaced line strictly as 4 pipe-separated fields: "
+        "SOURCE_TERM || TARGET_TERM || DNT_or_TR || SHORT_NOTE "
+        "(example: slipstream || szélárnyék || TR || Drafting behind a car). "
+        "Never leave GLOSSARY_SLOT_ unchanged and never add numbering or quotes. "
+        + ctx_block
+    )
+
+    slot_lines = [f"GLOSSARY_SLOT_{i}" for i in range(1, cap + 1)]
     payload = {
-        "operation": "transform_json",
+        "operation": "transform_lines",
         "task_tag": "context_memory",
-        "json_schema": _GLOSSARY_SUGGEST_SCHEMA,
         "max_tokens": 1100,
         "system_prompt": system_prompt,
-        "user_prompt": user_prompt,
+        "lines": slot_lines,
+        "user_prompt": "\n".join(slot_lines),
     }
 
     res = transform_fn(payload)
     if not isinstance(res, dict) or res.get("available") is False:
         return {"ok": False, "available": False, "error": "ai_transform_unavailable", "suggestions": [], "rejected": 0, "deduplicated": 0}
 
-    data = _parse_json_object(res)
+    # Accept either structured JSON ({"glossary": [...]}) OR line-oriented "SOURCE || TARGET || DNT/TR || NOTE".
     raw_items: list[Any] | None = None
+    data = _parse_json_object(res)
     if isinstance(data, dict):
         for k in ("glossary", "terms", "suggestions", "items"):
             if isinstance(data.get(k), list):
@@ -1283,20 +1281,40 @@ def suggest_glossary_via_llm(
                 break
     elif isinstance(res.get("output"), list):
         raw_items = res["output"]
+
     if raw_items is None:
-        # Attempt parsing a bare JSON array if the model returned [...] instead of {"glossary": [...]}.
-        raw_text = res.get("text") or res.get("content") or ""
-        if isinstance(raw_text, str):
-            s = raw_text.strip()
-            a_start = s.find("[")
-            a_end = s.rfind("]")
-            if a_start != -1 and a_end > a_start:
-                try:
-                    parsed_arr = json.loads(s[a_start : a_end + 1])
-                    if isinstance(parsed_arr, list):
-                        raw_items = parsed_arr
-                except Exception:
-                    pass
+        raw_lines = res.get("lines")
+        if not isinstance(raw_lines, list):
+            raw_text = str(res.get("text") or res.get("content") or "")
+            raw_lines = [ln for ln in raw_text.splitlines() if ln.strip()]
+        parsed_pipe: list[dict[str, Any]] = []
+        for ln in raw_lines:
+            s = str(ln or "").strip()
+            if not s or s.upper().startswith("GLOSSARY_SLOT_"):
+                continue
+            if "||" in s:
+                parts = [p.strip() for p in s.split("||")]
+                if len(parts) >= 2 and parts[0]:
+                    flag = parts[2].upper() if len(parts) >= 3 else "TR"
+                    dnt_flag = flag in ("DNT", "TRUE", "YES", "1", "DO_NOT_TRANSLATE")
+                    parsed_pipe.append({
+                        "source_term": parts[0],
+                        "target_term": parts[1] or (parts[0] if dnt_flag else ""),
+                        "do_not_translate": dnt_flag,
+                        "note": parts[3] if len(parts) >= 4 else "",
+                    })
+            elif "->" in s:
+                left, right = [p.strip() for p in s.split("->", 1)]
+                if left and right:
+                    parsed_pipe.append({
+                        "source_term": left,
+                        "target_term": right,
+                        "do_not_translate": left.lower() == right.lower(),
+                        "note": "",
+                    })
+        if parsed_pipe:
+            raw_items = parsed_pipe
+
     if raw_items is None:
         return {"ok": False, "available": True, "error": "invalid_suggestion_json", "suggestions": [], "rejected": 0, "deduplicated": 0}
 

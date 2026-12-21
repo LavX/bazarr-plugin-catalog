@@ -99,7 +99,10 @@ class AiRepairManifestTests(unittest.TestCase):
         self.assertEqual(manifest["kind_api"], "bazarr.post_processor.v1")
         self.assertEqual(manifest["min_host_version"], "2.8.3")
         self.assertNotIn("extends", manifest)
-        self.assertEqual(manifest["requires"], ["host.ai_transform.v1", "host.subtitles.v1"])
+        self.assertEqual(
+            manifest["requires"],
+            ["host.ai_transform.v1", "host.plugins.v1", "host.subtitles.v1"],
+        )
         self.assertEqual(manifest["provides"], ["subtitle.repair.v1"])
         self.assertEqual(manifest["permissions"], [])
         self.assertEqual(manifest["platforms"], ["any"])

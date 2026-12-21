@@ -308,6 +308,15 @@
               <button id="btn-tr-run" type="button" class="btn btn-primary btn-sm">Translate with Context Memory</button>
             </div>
           </div>
+          <div id="tr-job-status" class="job-progress-box hidden" role="status" aria-live="polite">
+            <div class="job-progress-row">
+              <span id="tr-job-text">Translating...</span>
+              <span id="tr-job-pct" class="muted-count">0%</span>
+            </div>
+            <div class="job-progress-track">
+              <div id="tr-job-fill" class="job-progress-fill"></div>
+            </div>
+          </div>
           <div id="tr-preview-box" class="preview-box hidden">
             <div class="section-head">
               <h3 class="preview-title">Context Pack Preview</h3>

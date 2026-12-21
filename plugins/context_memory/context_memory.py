@@ -684,6 +684,8 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
 
         if op in ("translate", "translate_with_context"):
             return self.translate_with_context(req, ctx, target=target, config=config)
+        if op == "translate_job":
+            return self.translate_job(req, ctx, target=target, config=config)
         if op in ("bootstrap", "bootstrap_context", "prescan"):
             return self.bootstrap(req, ctx, target=target)
         if op == "query":
@@ -767,7 +769,7 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         if act == "preview":
             return self.preview(req, ctx, target=target)
         if act in ("translate", "translate_with_context"):
-            return self.translate_with_context(req, ctx, target=target, config=config)
+            return self.enqueue_translate(req, ctx, target=target, config=config)
         if act == "extract_candidates":
             return self.extract_candidates(req, ctx, target=target)
         if act == "export_pack":
@@ -840,6 +842,159 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             "subtitles": external_subs,
             "media": media,
         }
+
+    def enqueue_translate(
+        self,
+        request: dict[str, Any],
+        ctx: PluginContext | None = None,
+        *,
+        target: Mapping[str, Any] | None = None,
+        config: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Enqueue Context Memory translation as a Bazarr+ background job (host.jobs.v1); sync for dry_run/fallback."""
+        req = _unwrap_request(request)
+        if bool(req.get("dry_run", False)) or bool(req.get("sync", False)):
+            return self.translate_with_context(req, ctx, target=target, config=config)
+
+        target_lang = normalize_lang(req.get("target_lang") or req.get("target_language") or "")
+        if not target_lang:
+            raise PluginError(INVALID_CONFIG, "target_lang is required for translation.")
+
+        host = self._host(ctx)
+        can_enqueue = host is not None and hasattr(host, "jobs") and (
+            ctx is None or not hasattr(ctx, "has_capability") or ctx.has_capability("host.jobs.v1")
+        )
+        if not can_enqueue:
+            return self.translate_with_context(req, ctx, target=target, config=config)
+
+        store = self._get_store(ctx)
+        tgt = target or (req.get("target") if isinstance(req.get("target"), Mapping) else None)
+        media, _ = self._resolve_host_media(ctx, tgt, req.get("media") if isinstance(req.get("media"), Mapping) else None)
+        title_key = str(req.get("title_key") or "").strip()
+        if media:
+            title_key, _ = store.ensure_title(media)
+        elif title_key:
+            store.ensure_title({"title_key": title_key, "media_type": "movie", "title": title_key})
+        else:
+            raise PluginError(INVALID_CONFIG, "A media target or title_key is required for translation.")
+
+        source_lang = normalize_lang(req.get("source_lang") or req.get("source_language") or "")
+        if not source_lang and isinstance(req.get("subtitle_ref"), Mapping) and req["subtitle_ref"].get("language"):
+            source_lang = normalize_lang(str(req["subtitle_ref"]["language"]))
+        src_disp = source_lang or "auto"
+        display_title = str((media or {}).get("title") or title_key or "Title").strip()
+        run_id = uuid.uuid4().hex
+        job_req: dict[str, Any] = {
+            "op": "translate_job",
+            "run_id": run_id,
+            "target": dict(tgt) if isinstance(tgt, Mapping) else None,
+            "media": dict(media) if media else None,
+            "title_key": title_key,
+            "source_lang": source_lang,
+            "target_lang": target_lang,
+            "write": bool(req.get("write", True)),
+            "extract_candidates": bool(req.get("extract_candidates", False)),
+            "config": dict(config if config is not None else (req.get("config") or {})),
+        }
+        for opt_key in (
+            "subtitle_ref",
+            "source_cues",
+            "lines",
+            "content",
+            "content_b64",
+            "format",
+            "source_sub_sha256",
+            "connection_id",
+            "model_override",
+            "chunk_size",
+            "token_budget",
+            "context_length",
+            "season",
+            "episode",
+            "hi",
+            "forced",
+            "use_llm",
+        ):
+            if req.get(opt_key) is not None:
+                job_req[opt_key] = req[opt_key]
+
+        job_name = f"Context Memory: Translate {display_title[:48]} ({src_disp}->{target_lang})"
+        try:
+            queued = host.jobs.enqueue_sync(
+                target_op="run",
+                request=job_req,
+                job_name=job_name,
+                timeout=10.0,
+            )
+            job_id = queued.get("job_id") if isinstance(queued, Mapping) else None
+            if job_id is not None:
+                store.save_job_result(
+                    run_id,
+                    job_id=int(job_id),
+                    title_key=title_key,
+                    status="queued",
+                    summary={"ok": True, "queued": True, "title_key": title_key, "display_title": display_title},
+                )
+                return {
+                    "ok": True,
+                    "queued": True,
+                    "job_id": int(job_id),
+                    "run_id": run_id,
+                    "title_key": title_key,
+                    "job_name": job_name,
+                }
+        except Exception:
+            pass
+        return self.translate_with_context(req, ctx, target=target, config=config)
+
+    def translate_job(
+        self,
+        request: dict[str, Any],
+        ctx: PluginContext | None = None,
+        *,
+        target: Mapping[str, Any] | None = None,
+        config: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Background job handler for host.jobs.v1 Context Memory translation with live chunk progress."""
+        req = _unwrap_request(request)
+        store = self._get_store(ctx)
+        run_id = str(req.get("run_id") or "").strip()
+        title_key = str(req.get("title_key") or "").strip()
+        if run_id:
+            store.save_job_result(run_id, title_key=title_key, status="running", summary={"ok": True, "running": True})
+        try:
+            res = self.translate_with_context(req, ctx, target=target, config=config)
+            compact_summary = {
+                "ok": bool(res.get("ok", True)),
+                "title_key": str(res.get("title_key") or title_key),
+                "source_lang": str(res.get("source_lang") or ""),
+                "target_lang": str(res.get("target_lang") or ""),
+                "cue_count": int(res.get("cue_count") or 0),
+                "written": bool(res.get("written", False)),
+                "model": str(res.get("model") or ""),
+                "connection_id": str(res.get("connection_id") or ""),
+                "context_pack_stats": res.get("context_pack_stats") or {},
+                "extraction": res.get("extraction"),
+            }
+            if run_id:
+                store.save_job_result(
+                    run_id,
+                    title_key=compact_summary["title_key"],
+                    status="completed",
+                    summary=compact_summary,
+                )
+            return res
+        except Exception as exc:
+            err_res = {
+                "ok": False,
+                "error": str(exc),
+                "title_key": title_key,
+                "cue_count": 0,
+                "written": False,
+            }
+            if run_id:
+                store.save_job_result(run_id, title_key=title_key, status="failed", summary=err_res)
+            raise
 
     def translate_with_context(
         self,
@@ -969,25 +1124,75 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
 
         connection_id = req.get("connection_id") or cfg.get("default_connection_id") or None
         model_override = req.get("model_override") or cfg.get("default_model_override") or None
-        chunk_size = int(req.get("chunk_size") or cfg.get("translation_chunk_size") or 40)
+        chunk_size = max(10, min(int(req.get("chunk_size") or cfg.get("translation_chunk_size") or 40), 120))
 
-        ai_res = host.ai_transform.transform_lines_sync(
-            source_cues,
-            system_prompt,
-            language=target_lang,
-            task_tag="context_memory_translate",
-            connection_id=connection_id,
-            model_override=model_override,
-            chunk_size=chunk_size,
-            overlap_context=2,
-            media={"title": str(media.get("title") or ""), "media_type": str(media.get("media_type") or "")},
-            timeout=600.0,
-        )
-        translated_cues = [str(line) for line in (ai_res.get("lines") or [])]
-        if len(translated_cues) != len(source_cues):
+        total_cues = len(source_cues)
+        total_batches = max(1, (total_cues + chunk_size - 1) // chunk_size)
+        translated_cues: list[str] = []
+        used_model = str(model_override or "")
+        used_conn = str(connection_id or "")
+        media_ctx = {"title": str(media.get("title") or ""), "media_type": str(media.get("media_type") or "")}
+
+        if total_batches == 1:
+            self._emit_progress(ctx, 0, total_cues, f"Translating {total_cues} cues...")
+            ai_res = host.ai_transform.transform_lines_sync(
+                source_cues,
+                system_prompt,
+                language=target_lang,
+                task_tag="context_memory_translate",
+                connection_id=connection_id,
+                model_override=model_override,
+                chunk_size=chunk_size,
+                overlap_context=2,
+                media=media_ctx,
+                timeout=600.0,
+            )
+            translated_cues = [str(line) for line in (ai_res.get("lines") or [])]
+            used_model = str(ai_res.get("model") or used_model)
+            used_conn = str(ai_res.get("connection_id") or used_conn)
+            self._emit_progress(ctx, len(translated_cues), total_cues, f"Translated {len(translated_cues)}/{total_cues} cues.")
+        else:
+            for batch_idx in range(total_batches):
+                start_i = batch_idx * chunk_size
+                end_i = min(total_cues, start_i + chunk_size)
+                batch_cues = source_cues[start_i:end_i]
+                self._emit_progress(
+                    ctx,
+                    start_i,
+                    total_cues,
+                    f"Translating batch {batch_idx + 1}/{total_batches} ({start_i}/{total_cues} cues)...",
+                )
+                ai_res = host.ai_transform.transform_lines_sync(
+                    batch_cues,
+                    system_prompt,
+                    language=target_lang,
+                    task_tag="context_memory_translate",
+                    connection_id=connection_id,
+                    model_override=model_override,
+                    chunk_size=chunk_size,
+                    overlap_context=2,
+                    media=media_ctx,
+                    timeout=300.0,
+                )
+                batch_out = [str(line) for line in (ai_res.get("lines") or [])]
+                if len(batch_out) != len(batch_cues):
+                    raise PluginError(
+                        INVALID_CONFIG,
+                        f"AI translator returned {len(batch_out)} lines for {len(batch_cues)} cues in batch {batch_idx + 1}/{total_batches}.",
+                    )
+                translated_cues.extend(batch_out)
+                used_model = str(ai_res.get("model") or used_model)
+                used_conn = str(ai_res.get("connection_id") or used_conn)
+                self._emit_progress(
+                    ctx,
+                    len(translated_cues),
+                    total_cues,
+                    f"Translated batch {batch_idx + 1}/{total_batches} ({len(translated_cues)}/{total_cues} cues)...",
+                )
+        if len(translated_cues) != total_cues:
             raise PluginError(
                 INVALID_CONFIG,
-                f"AI translator returned {len(translated_cues)} lines for {len(source_cues)} source cues.",
+                f"AI translator returned {len(translated_cues)} lines for {total_cues} source cues.",
             )
 
         # 4. Reassemble subtitle and write atomically via host.subtitles.v1 when requested.
@@ -1024,7 +1229,7 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                     "season": season or 0,
                     "episode": episode or 0,
                     "source_sub_sha256": source_sha,
-                    "model_id": str(ai_res.get("model") or model_override or ""),
+                    "model_id": used_model,
                     "use_llm": bool(cfg.get("enable_llm_extraction", False) or req.get("use_llm", False)),
                     "connection_id": connection_id,
                     "model_override": model_override,
@@ -1041,8 +1246,8 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             "cue_count": len(translated_cues),
             "written": bool(written_info is not None),
             "write_result": written_info,
-            "model": str(ai_res.get("model") or model_override or ""),
-            "connection_id": str(ai_res.get("connection_id") or connection_id or ""),
+            "model": used_model,
+            "connection_id": used_conn,
             "context_pack_stats": pack_stats,
             "context_pack": context_pack,
             "translated_cues": translated_cues if not should_write else translated_cues[:20],
@@ -1925,6 +2130,8 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         for e in bundle.get("entities") or []:
             if isinstance(e, dict):
                 sk = str(e.get("source_kind") or "external").lower()
+                if sk == "wikimedia_cast" and "wikimedia" in per_source:
+                    sk = "wikimedia"
                 per_source.setdefault(sk, {"entities": 0, "glossary": 0, "fact_cards": 0})["entities"] += 1
         for g in bundle.get("glossary") or []:
             if isinstance(g, dict):

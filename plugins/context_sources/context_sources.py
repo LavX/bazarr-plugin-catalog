@@ -495,6 +495,7 @@ class ContextSourcesPluginImpl(ExtensionPlugin):
                         licenses.add("CC BY-SA 4.0")
                         if wm.get("external_url"):
                             external_url = wm["external_url"]
+                        all_entities.extend(wm.get("entities") or [])
                         all_cards.extend(wm.get("fact_cards") or [])
                         all_raw_sections.extend(wm.get("prose_sections") or [])
                     all_warnings.extend(wm.get("warnings") or [])

@@ -18,6 +18,9 @@ WD_PROP_TMDB_MOVIE = "P4947"
 WD_PROP_TMDB_TV = "P4983"
 WD_PROP_TVDB_TV = "P4835"
 WD_PROP_CHARACTERS = "P674"
+WD_PROP_CAST_MEMBER = "P161"
+WD_PROP_CHARACTER_ROLE = "P453"
+WD_PROP_BASED_ON = "P144"
 WD_PROP_NARRATIVE_LOCATION = "P840"
 WD_PROP_UNIVERSE = "P1080"
 WD_PROP_SEX_GENDER = "P21"
@@ -41,7 +44,9 @@ _NON_DIEGETIC_HEADINGS = frozenset({
 
 _DIEGETIC_HEADINGS = frozenset({
     "lead", "premise", "plot", "synopsis", "story", "storyline", "characters",
-    "cast and characters", "main characters", "recurring characters", "setting",
+    "cast", "cast and characters", "main", "recurring", "main cast", "recurring cast",
+    "supporting", "supporting cast", "voice cast", "starring",
+    "main characters", "recurring characters", "setting",
     "world", "fictional universe", "terminology", "glossary", "factions", "locations",
     "lore", "mythology", "episodes", "summary",
     "history", "rules", "format", "scoring", "points", "racing", "constructors",
@@ -263,9 +268,50 @@ def fetch_wikidata(
             "verified": True,
         })
 
-    # Collect linked characters (P674), locations (P840), and fictional universe (P1080).
+    # Collect linked characters (P674), cast member character roles (P161 -> qualifier P453),
+    # locations (P840), and fictional universe (P1080).
     linked_specs: list[tuple[str, str]] = []
+    char_qids: list[str] = []
+    seen_char_qids: set[str] = set()
     for cid in _extract_claim_values(work, WD_PROP_CHARACTERS):
+        if cid.startswith("Q") and cid not in seen_char_qids:
+            seen_char_qids.add(cid)
+            char_qids.append(cid)
+    for stmt in (work.get("claims") or {}).get(WD_PROP_CAST_MEMBER) or []:
+        if not isinstance(stmt, dict):
+            continue
+        quals = (stmt.get("qualifiers") or {}).get(WD_PROP_CHARACTER_ROLE) or []
+        for q_snak in quals:
+            if not isinstance(q_snak, dict):
+                continue
+            q_val = (q_snak.get("datavalue") or {}).get("value")
+            if isinstance(q_val, dict) and isinstance(q_val.get("id"), str):
+                role_qid = q_val["id"]
+                if role_qid.startswith("Q") and role_qid not in seen_char_qids:
+                    seen_char_qids.add(role_qid)
+                    char_qids.append(role_qid)
+
+    # Secondary lookup: if P674 + P161->P453 yielded < 3 characters, check P144 ("based on") works in 1 batch.
+    if len(char_qids) < 3:
+        based_on_qids = [b for b in _extract_claim_values(work, WD_PROP_BASED_ON) if b.startswith("Q")][:3]
+        if based_on_qids:
+            bo_q = urllib.parse.urlencode({
+                "action": "wbgetentities",
+                "ids": "|".join(based_on_qids),
+                "props": "claims",
+                "format": "json",
+            })
+            bo_resp = client.get_json(f"https://www.wikidata.org/w/api.php?{bo_q}")
+            if bo_resp.status == 200:
+                bo_map = bo_resp.json().get("entities") or {}
+                for b_qid in based_on_qids:
+                    b_node = bo_map.get(b_qid) or {}
+                    for cid in _extract_claim_values(b_node, WD_PROP_CHARACTERS):
+                        if cid.startswith("Q") and cid not in seen_char_qids:
+                            seen_char_qids.add(cid)
+                            char_qids.append(cid)
+
+    for cid in char_qids:
         linked_specs.append((cid, "person"))
     for lid in _extract_claim_values(work, WD_PROP_NARRATIVE_LOCATION):
         linked_specs.append((lid, "place"))
@@ -570,6 +616,148 @@ def filter_diegetic_sections(wikitext: str) -> list[dict[str, str]]:
     return kept
 
 
+_CAST_SECTION_HEADINGS = frozenset({
+    "cast", "cast and characters", "characters", "main", "recurring",
+    "main cast", "recurring cast", "supporting", "supporting cast",
+    "voice cast", "starring", "main characters", "recurring characters",
+})
+_CAST_AS_SPLIT_RE = re.compile(r"\bas\s+", re.IGNORECASE)
+_CAST_PAREN_RE = re.compile(r"\([^()]*\)")
+_CAST_QUOTE_NICK_RE = re.compile(r"""["“”']([^"“”']{2,24})["“”']""")
+_CAST_BAD_START_RE = re.compile(
+    r"^(?:a|an|the|various|several|multiple|unnamed|unknown|uncredited|himself|herself|themselves|young|older)\b",
+    re.IGNORECASE,
+)
+
+
+def parse_wikimedia_cast_entities(
+    wikitext: str,
+    *,
+    page_url: str = "",
+    max_entities: int = 40,
+) -> list[dict[str, Any]]:
+    """Extract structured character entities from Wikipedia Cast/Characters bullets ('* Actor as Character, bio')."""
+    if not wikitext:
+        return []
+    matches = list(_WIKI_HEADING_RE.finditer(wikitext))
+    if not matches:
+        return []
+
+    cast_bodies: list[str] = []
+    in_cast_parent = False
+    parent_level = 0
+    for i, m in enumerate(matches):
+        level = len(m.group(1))
+        heading = m.group(2).strip()
+        low = heading.lower().strip()
+        start = m.end()
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(wikitext)
+        body = wikitext[start:end].strip()
+
+        if low in _NON_DIEGETIC_HEADINGS or "casting" in low:
+            if level <= parent_level or not in_cast_parent:
+                in_cast_parent = False
+            continue
+        if low in _CAST_SECTION_HEADINGS or ("cast" in low and "casting" not in low) or "character" in low:
+            if not in_cast_parent or level <= parent_level:
+                in_cast_parent = True
+                parent_level = level
+            cast_bodies.append(body)
+        elif in_cast_parent and level > parent_level:
+            if low in ("main", "recurring", "supporting", "guest", "guests", "voice", "others"):
+                cast_bodies.append(body)
+        else:
+            if level <= parent_level:
+                in_cast_parent = False
+
+    entities: list[dict[str, Any]] = []
+    seen_names: set[str] = set()
+    for body in cast_bodies:
+        for raw_line in body.splitlines():
+            ln = raw_line.strip()
+            if not ln.startswith("*") or ln.startswith("**"):
+                continue
+            plain = _strip_wiki_markup(ln.lstrip("*").strip())
+            if not plain or len(plain) < 6:
+                continue
+            # Require explicit " as " separating actor(s) from character name.
+            as_match = _CAST_AS_SPLIT_RE.search(plain)
+            if not as_match:
+                continue
+            after_as = plain[as_match.end() :].strip()
+            if not after_as:
+                continue
+
+            # Strip parentheticals like "(season 1; guest season 2)" BEFORE splitting on "; " / ", "
+            # so semicolons inside season notes never leave an unclosed "(" in the character name.
+            after_as_clean = _CAST_PAREN_RE.sub("", after_as)
+            parts = re.split(r"(?:,\s+|:\s+|;\s+|\s+[\-\u2013\u2014]\s+)", after_as_clean, maxsplit=1)
+            raw_char = parts[0].strip()
+            raw_role = parts[1].strip() if len(parts) > 1 else ""
+
+            # Extract optional quoted nickname before stripping quotes (e.g. Takeshi "Tak" Kovacs).
+            aliases: list[dict[str, Any]] = []
+            nick_m = _CAST_QUOTE_NICK_RE.search(raw_char)
+            if nick_m:
+                nick = nick_m.group(1).strip()
+                if nick and len(nick) >= 2:
+                    aliases.append({"lang": "en", "surface_form": nick, "is_canonical": False})
+                raw_char = _CAST_QUOTE_NICK_RE.sub(" ", raw_char)
+
+            char_name = _WS_RE.sub(" ", raw_char).strip(" .,:;-\u2013\u2014/()[]\"'")
+            if not char_name or len(char_name) < 2 or len(char_name) > 50:
+                continue
+            if _CAST_BAD_START_RE.match(char_name):
+                continue
+            words = char_name.split()
+            if len(words) > 5:
+                continue
+            if not any(ch.isalpha() for ch in char_name) or "http" in char_name.lower() or "www." in char_name.lower():
+                continue
+            # Require at least one uppercase initial (real proper noun, not prose sentence fragment).
+            if not any(w[0].isupper() for w in words if w):
+                continue
+
+            low_name = char_name.lower()
+            if low_name in seen_names:
+                continue
+            seen_names.add(low_name)
+
+            role_note = ""
+            if raw_role:
+                role_clean = _CAST_PAREN_RE.sub("", raw_role)
+                role_clean = re.split(r"(?<=[.!?])\s+", role_clean)[0].strip(" .,:;")
+                role_clean = _WS_RE.sub(" ", role_clean).strip()
+                if 3 <= len(role_clean) <= 80:
+                    role_note = role_clean
+                elif len(role_clean) > 80:
+                    role_note = role_clean[:77].rsplit(" ", 1)[0].rstrip(",;:")
+
+            aliases_out = [{"lang": "en", "surface_form": char_name, "is_canonical": True}]
+            for al in aliases:
+                if al["surface_form"].lower() != low_name:
+                    aliases_out.append(al)
+
+            entities.append({
+                "name": char_name,
+                "canonical_name": char_name,
+                "entity_type": "person",
+                "gender": "",
+                "role": role_note,
+                "short_desc": "",
+                "prominence": 8.0,
+                "trust_tier": "external_structured",
+                "origin": "external_structured",
+                "source_kind": "wikimedia_cast",
+                "external_url": page_url,
+                "license_info": "CC BY-SA 4.0",
+                "aliases": aliases_out,
+            })
+            if len(entities) >= max_entities:
+                return entities
+    return entities
+
+
 def fetch_wikimedia_prose(
     client: HardenedHttpClient,
     sitelink_title: str,
@@ -589,6 +777,7 @@ def fetch_wikimedia_prose(
     source_text = str(payload.get("source") or "")
     sections = filter_diegetic_sections(source_text)
     page_url = f"https://{lang}.wikipedia.org/wiki/{encoded_title}"
+    cast_entities = parse_wikimedia_cast_entities(source_text, page_url=page_url)
 
     # Produce bounded deterministic sentence-level candidate Fact Cards from lead/premise/terminology
     # (always quarantined as trust_tier="candidate", origin="external_prose"), plus raw diegetic
@@ -636,6 +825,7 @@ def fetch_wikimedia_prose(
         "external_url": page_url,
         "license_info": "CC BY-SA 4.0",
         "spoiler_warning": True,
+        "entities": cast_entities,
         "prose_sections": sections,
         "fact_cards": candidate_cards,
         "warnings": ["wikimedia_spoiler_notice"] if sections else [],

@@ -19,6 +19,7 @@
     customScopes: [],
     domainDefaultsSet: false,
     langDefaultsSet: false,
+    userPickedSourceSub: false,
     pollGeneration: 0,
   };
 
@@ -1080,8 +1081,14 @@
         opt.value = String(i);
         subSel.appendChild(opt);
       }
-      if (prevSub && Number(prevSub) < subs.length) {
+      if (state.userPickedSourceSub && prevSub !== "" && Number(prevSub) < subs.length) {
         subSel.value = prevSub;
+      } else {
+        var tgtLangBase = normalizeBaseLang(el("tr-target-lang") ? el("tr-target-lang").value : "");
+        var mediaOrigLang = normalizeBaseLang(
+          (data.media && (data.media.original_language || data.media.source_lang)) || ""
+        );
+        subSel.value = String(pickDefaultSourceSubIndex(subs, tgtLangBase, mediaOrigLang));
       }
     }
 
@@ -1159,6 +1166,122 @@
     }
     if (sugBtn) sugBtn.disabled = !aiAvail;
     if (sugHint) sugHint.classList.toggle("hidden", aiAvail);
+  }
+
+  function normalizeBaseLang(code) {
+    var raw = String(code || "").trim().toLowerCase().replace(/_/g, "-");
+    if (!raw) return "";
+    return raw.split("-")[0];
+  }
+
+  function pickDefaultSourceSubIndex(subs, targetLangBase, mediaOrigLang) {
+    if (!Array.isArray(subs) || !subs.length) return 0;
+    var bestIdx = 0;
+    var bestScore = -1000;
+    for (var i = 0; i < subs.length; i++) {
+      var s = subs[i] || {};
+      var lang = normalizeBaseLang(s.language || "");
+      var score = 0;
+      if (targetLangBase && lang && lang !== targetLangBase) {
+        score += 100;
+      } else if (targetLangBase && lang === targetLangBase) {
+        score -= 100;
+      }
+      if (mediaOrigLang && lang === mediaOrigLang) {
+        score += 30;
+      } else if (lang === "en") {
+        score += 20;
+      }
+      if (!s.hi) score += 5;
+      if (!s.forced) score += 5;
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  }
+
+  function setTranslateProgress(visible, text, pct) {
+    var box = el("tr-job-status");
+    var btn = el("btn-tr-run");
+    if (!box) return;
+    box.classList.toggle("hidden", !visible);
+    if (btn) btn.disabled = Boolean(visible);
+    if (visible) {
+      var clamped = Math.max(5, Math.min(100, Math.round(Number(pct) || 0)));
+      el("tr-job-text").textContent = text || "Translating...";
+      el("tr-job-pct").textContent = clamped + "%";
+      el("tr-job-fill").style.width = clamped + "%";
+    }
+  }
+
+  function showTranslateOutcome(res, fallbackTargetLang) {
+    if (!res || res.ok === false) {
+      showFeedback("Translation failed: " + ((res && res.error) || "unknown error"), "error");
+      return;
+    }
+    var msg =
+      "Translated " + (res.cue_count || 0) + " cues into " + (res.target_lang || fallbackTargetLang || "") +
+      (res.model ? " via " + res.model : "") +
+      (res.written ? " (saved to disk)." : " (preview only).");
+    if (res.extraction && res.extraction.added) {
+      var ex = res.extraction.added;
+      var totalEx = (ex.entities || 0) + (ex.glossary || 0) + (ex.registers || 0) + (ex.fact_cards || 0);
+      if (totalEx > 0) {
+        msg += " Quarantined " + totalEx + " new candidate(s) in Review Inbox.";
+      }
+    }
+    el("tr-result-text").textContent = msg;
+    el("tr-result-box").classList.remove("hidden");
+    showFeedback(msg, "success");
+    if (state.bridge && typeof state.bridge.toast === "function") {
+      state.bridge.toast(msg, "success", "Context Memory");
+    }
+  }
+
+  async function pollTranslateJob(jobId, runId, fallbackTargetLang) {
+    var gen = state.pollGeneration;
+    setTranslateProgress(true, "Translating (Job #" + jobId + "): queued...", 5);
+    var attempts = 0;
+    while (attempts < 1200) {
+      if (state.pollGeneration !== gen) {
+        setTranslateProgress(false);
+        return;
+      }
+      attempts += 1;
+      await new Promise(function (resolve) { setTimeout(resolve, 1000); });
+      if (state.pollGeneration !== gen) {
+        setTranslateProgress(false);
+        return;
+      }
+      var st = await callRpc("job_status", { job_id: jobId, run_id: runId });
+      var prog = st && st.progress;
+      var pct = 10;
+      if (typeof prog === "number") {
+        pct = prog <= 1 ? Math.round(prog * 100) : Math.round(prog);
+      } else if (prog && typeof prog.fraction === "number") {
+        pct = Math.round(prog.fraction * 100);
+      } else if (st && st.status === "running") {
+        pct = Math.min(90, 15 + Math.floor(attempts / 3) * 5);
+      }
+      var label = "Translating (Job #" + jobId + "): " + ((st && st.message) || (st && st.status) || "running");
+      setTranslateProgress(true, label, pct);
+      if (st && st.terminal) {
+        setTranslateProgress(false);
+        if (st.result) {
+          showTranslateOutcome(st.result, fallbackTargetLang);
+        } else if (st.error) {
+          showFeedback("Translation job #" + jobId + " failed: " + st.error, "error");
+        } else {
+          showFeedback("Translation job #" + jobId + " finished with no summary.", "warning");
+        }
+        await refreshEntries();
+        return;
+      }
+    }
+    setTranslateProgress(false);
+    showFeedback("Translation job #" + jobId + " is still running in the Jobs drawer.", "warning");
   }
 
   async function loadModelsForConnection(connectionId) {
@@ -1816,6 +1939,16 @@
       loadModelsForConnection(el("tr-connection").value);
     });
 
+    el("tr-source-sub").addEventListener("change", function () {
+      state.userPickedSourceSub = true;
+    });
+
+    el("tr-target-lang").addEventListener("input", function () {
+      if (!state.userPickedSourceSub) {
+        renderTranslatePanel();
+      }
+    });
+
     el("btn-tr-preview").addEventListener("click", async function () {
       try {
         var payload = buildTranslatePayload(true);
@@ -1841,33 +1974,21 @@
     });
 
     el("btn-tr-run").addEventListener("click", async function () {
-      var btn = el("btn-tr-run");
-      btn.disabled = true;
+      var payload = buildTranslatePayload(false);
+      el("tr-result-box").classList.add("hidden");
+      setTranslateProgress(true, "Starting translation...", 5);
       try {
-        var payload = buildTranslatePayload(false);
         var res = await callRpc("translate", payload);
-        var msg =
-          "Translated " + (res.cue_count || 0) + " cues into " + (res.target_lang || payload.target_lang) +
-          (res.model ? " via " + res.model : "") +
-          (res.written ? " (saved to disk)." : " (preview only).");
-        if (res.extraction && res.extraction.added) {
-          var ex = res.extraction.added;
-          var totalEx = (ex.entities || 0) + (ex.glossary || 0) + (ex.registers || 0) + (ex.fact_cards || 0);
-          if (totalEx > 0) {
-            msg += " Quarantined " + totalEx + " new candidate(s) in Review Inbox.";
-          }
+        if (res && res.queued && res.job_id) {
+          await pollTranslateJob(res.job_id, res.run_id || "", payload.target_lang);
+          return;
         }
-        el("tr-result-text").textContent = msg;
-        el("tr-result-box").classList.remove("hidden");
-        showFeedback(msg, "success");
-        if (state.bridge && typeof state.bridge.toast === "function") {
-          state.bridge.toast(msg, "success", "Context Memory");
-        }
+        setTranslateProgress(false);
+        showTranslateOutcome(res, payload.target_lang);
         await refreshEntries();
       } catch (err) {
+        setTranslateProgress(false);
         showFeedback("Translation failed: " + (err.message || String(err)), "error");
-      } finally {
-        btn.disabled = false;
       }
     });
 
@@ -1998,11 +2119,13 @@
             state.sourcesPrefSet = false;
             state.domainDefaultsSet = false;
             state.langDefaultsSet = false;
+            state.userPickedSourceSub = false;
             state.customScopes = [];
             state.editing = null;
             state.pollGeneration += 1;
             setEnrichProgress(false);
             setSuggestProgress(false);
+            setTranslateProgress(false);
             hideFeedback();
           }
           refreshEntries();

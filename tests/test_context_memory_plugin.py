@@ -1635,6 +1635,85 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
         self.assertIn("- pit stop => bokszkiállás (Tyre change)", prompt)
         self.assertIn("- DRS => DO NOT TRANSLATE (keep 'DRS') (Drag Reduction System)", prompt)
 
+    def test_translate_enqueues_background_job_with_progress_and_keeps_dry_run_sync(self):
+        enqueued: list[dict] = []
+        progress_events: list[tuple[int, int, str]] = []
+
+        class _TranslateJobCtx(_FakeCtx):
+            def progress(self, current: int, total: int, message: str = "") -> None:
+                progress_events.append((int(current), int(total), str(message)))
+
+            def host_call_sync(self, capability: str, payload=None, *, timeout=None, cancellable=True):
+                if capability == "host.jobs.v1":
+                    op = (payload or {}).get("op")
+                    if op == "enqueue":
+                        enqueued.append(payload)
+                        return {"job_id": 77}
+                    if op == "status":
+                        return {"status": "completed", "progress": 1.0, "message": "Done"}
+                return super().host_call_sync(capability, payload, timeout=timeout, cancellable=cancellable)
+
+        def fake_media(_payload):
+            return {
+                "media": {
+                    "media_type": "episode",
+                    "id": 3,
+                    "title": "Altered Carbon",
+                    "tvdb_id": 332331,
+                    "season": 1,
+                    "episode": 3,
+                },
+                "subtitles": [],
+            }
+
+        def fake_transform(payload):
+            lines = list(payload.get("lines") or [])
+            return {"lines": [f"HU:{ln}" for ln in lines], "model": "test-llm-v1", "connection_id": "1"}
+
+        ctx = _TranslateJobCtx(
+            self.data_dir,
+            media_handler=fake_media,
+            transform_handler=fake_transform,
+            connections=[{"id": "1", "label": "OpenRouter"}],
+        )
+        ep_target = {"media_type": "episode", "id": 3}
+
+        # 1. dry_run=True stays strictly synchronous (zero jobs enqueued)
+        dry_res = self.plugin.run_action(
+            "translate", {}, {}, ctx, target=ep_target,
+            params={"target_lang": "hu", "source_lang": "en", "source_cues": ["Hello Kovacs."], "dry_run": True},
+        )
+        self.assertTrue(dry_res["ok"] and dry_res["dry_run"])
+        self.assertEqual(len(enqueued), 0)
+
+        # 2. dry_run=False enqueues a real host.jobs.v1 translate_job
+        cues = [f"Line {i} about Meths and sleeves." for i in range(25)]
+        q_res = self.plugin.run_action(
+            "translate", {}, {}, ctx, target=ep_target,
+            params={
+                "target_lang": "hu",
+                "source_lang": "en",
+                "source_cues": cues,
+                "chunk_size": 10,
+                "write": False,
+                "dry_run": False,
+            },
+        )
+        self.assertTrue(q_res["ok"] and q_res["queued"] and q_res["job_id"] == 77)
+        self.assertEqual(len(enqueued), 1)
+        job_req = enqueued[0]["request"]
+        self.assertEqual(job_req["op"], "translate_job")
+
+        # 3. Executing translate_job runs multi-batch progress and stores job_results readable via job_status
+        job_out = self.plugin.run(job_req, ctx)
+        self.assertTrue(job_out["ok"])
+        self.assertEqual(job_out["cue_count"], 25)
+        self.assertGreaterEqual(len(progress_events), 3)
+        st = self.plugin.run_action("job_status", {}, {}, ctx, params={"job_id": 77, "run_id": q_res["run_id"]})
+        self.assertTrue(st["ok"] and st["terminal"] and st["result"]["ok"])
+        self.assertEqual(st["result"]["cue_count"], 25)
+        self.assertEqual(st["result"]["model"], "test-llm-v1")
+
 
 if __name__ == "__main__":
     unittest.main()

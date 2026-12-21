@@ -652,6 +652,101 @@ class ContextSourcesSecurityAndAdapterTests(unittest.TestCase):
         self.assertEqual(unrelated_bundle["glossary"], [])
         self.assertIn("glossary_page_not_found", unrelated_bundle["warnings"])
 
+    def test_wikidata_p161_p453_character_roles_and_wikimedia_cast_parser(self):
+        from cs_adapters import parse_wikimedia_cast_entities
+        from cs_http import HardenedHttpClient
+
+        # 1. Wikimedia cast parser: Main/Recurring bullets, quoted nicknames, semicolon parentheticals, reject Casting & prose
+        sample_wiki = """
+== Synopsis ==
+Altered Carbon is set in a future where consciousness is stored in cortical stacks.
+
+== Cast ==
+=== Main ===
+* [[Joel Kinnaman]] (season 1) and [[Anthony Mackie]] (season 2) as [[Takeshi Kovacs|Takeshi "Tak" Kovacs]], the last Envoy.
+* [[Martha Higareda]] as Kristin Ortega (season 1; guest season 2), a lieutenant in the Bay City Police Department.
+* [[James Purefoy]] as Laurens Bancroft (season 1), one of the wealthiest men alive.
+* Random bullet without role separator should be skipped.
+* Actor X as a mysterious unnamed background guard who walks past.
+
+=== Recurring ===
+* Chris Conner as Edgar Poe (seasons 1-2), an AI hotel proprietor.
+
+== Casting ==
+* Producer Note as Not A Real Character, should be dropped because section is Casting.
+"""
+        cast_ents = parse_wikimedia_cast_entities(sample_wiki, page_url="https://en.wikipedia.org/wiki/Altered_Carbon")
+        by_name = {e["name"]: e for e in cast_ents}
+        self.assertIn("Takeshi Kovacs", by_name)
+        self.assertIn("Tak", [a["surface_form"] for a in by_name["Takeshi Kovacs"]["aliases"]])
+        self.assertIn("Kristin Ortega", by_name)
+        self.assertNotIn("(", by_name["Kristin Ortega"]["name"])
+        self.assertIn("Laurens Bancroft", by_name)
+        self.assertIn("Edgar Poe", by_name)
+        self.assertNotIn("Not A Real Character", by_name)
+        self.assertEqual(by_name["Takeshi Kovacs"]["source_kind"], "wikimedia_cast")
+
+        # 2. Wikidata P161 -> qualifiers.P453 character extraction with localized label + gender + dedup
+        def transport(method, scheme, host, port, path, headers, body, timeout):
+            del method, scheme, port, headers, body, timeout
+            if host == "www.wikidata.org":
+                if "list=search" in path:
+                    return 200, {}, json.dumps({"query": {"search": [{"title": "Q22906308"}]}}).encode()
+                if "ids=Q22906308" in path:
+                    return 200, {}, json.dumps({
+                        "entities": {
+                            "Q22906308": {
+                                "id": "Q22906308",
+                                "sitelinks": {"enwiki": {"title": "Altered Carbon (TV series)"}},
+                                "claims": {
+                                    "P161": [
+                                        {
+                                            "mainsnak": {"datavalue": {"value": {"id": "Q315070"}}},
+                                            "qualifiers": {
+                                                "P453": [{"datavalue": {"value": {"id": "Q7678128"}}}]
+                                            },
+                                        },
+                                        {
+                                            "mainsnak": {"datavalue": {"value": {"id": "Q296518"}}},
+                                            "qualifiers": {
+                                                "P453": [{"datavalue": {"value": {"id": "Q7678128"}}}]
+                                            },
+                                        },
+                                    ]
+                                },
+                            }
+                        }
+                    }).encode()
+                if "ids=Q7678128" in path:
+                    return 200, {}, json.dumps({
+                        "entities": {
+                            "Q7678128": {
+                                "id": "Q7678128",
+                                "labels": {"en": {"value": "Takeshi Kovacs"}, "hu": {"value": "Takeshi Kovács"}},
+                                "aliases": {"en": [{"value": "Tak"}]},
+                                "claims": {"P21": [{"mainsnak": {"datavalue": {"value": {"id": "Q6581097"}}}}]},
+                            }
+                        }
+                    }).encode()
+            if host == "api.wikimedia.org" and "/page/Altered_Carbon" in path:
+                return 200, {}, json.dumps({"title": "Altered Carbon (TV series)", "source": sample_wiki}).encode()
+            return 404, {}, b"{}"
+
+        plugin = self.mod.ContextSourcesPluginImpl(http_client=HardenedHttpClient(transport=transport))
+        bundle = plugin.fetch_bundle(
+            {"media_type": "series", "title": "Altered Carbon", "imdb_id": "tt2261227"},
+            "hu",
+            {"sources": ["wikidata", "wikimedia"], "include_wikimedia_prose": True, "source_lang": "en"},
+        )
+        wd_ents = [e for e in bundle["entities"] if e.get("source_kind") == "wikidata"]
+        self.assertEqual(len(wd_ents), 1)
+        self.assertEqual(wd_ents[0]["name"], "Takeshi Kovacs")
+        self.assertEqual(wd_ents[0]["gender"], "male")
+        self.assertTrue(any(g["source_term"] == "Takeshi Kovacs" and g["target_term"] == "Takeshi Kovács" for g in bundle["glossary"]))
+        wm_ents = [e for e in bundle["entities"] if e.get("source_kind") == "wikimedia_cast"]
+        self.assertGreaterEqual(len(wm_ents), 4)
+        self.assertIn("Kristin Ortega", {e["name"] for e in wm_ents})
+
     def test_sdk_loopback_conformance(self):
         from bazarr_plugin_sdk.testing import LoopbackHost
 

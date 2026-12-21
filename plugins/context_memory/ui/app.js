@@ -19,7 +19,8 @@
     customScopes: [],
     domainDefaultsSet: false,
     langDefaultsSet: false,
-    userPickedSourceSub: false,
+    userPickedSourceSubKey: "",
+    translateBusy: false,
     pollGeneration: 0,
   };
 
@@ -1061,10 +1062,9 @@
       : aiAvail
         ? conns.length + (conns.length === 1 ? " AI connection" : " AI connections")
         : "No AI connection";
-    el("btn-tr-run").disabled = !aiAvail || isContainer;
+    syncTranslateButtonState();
 
     var subSel = el("tr-source-sub");
-    var prevSub = subSel.value;
     clearNode(subSel);
     if (subs.length === 0) {
       var noneOpt = make("option", "", "No external subtitle indexed");
@@ -1081,15 +1081,7 @@
         opt.value = String(i);
         subSel.appendChild(opt);
       }
-      if (state.userPickedSourceSub && prevSub !== "" && Number(prevSub) < subs.length) {
-        subSel.value = prevSub;
-      } else {
-        var tgtLangBase = normalizeBaseLang(el("tr-target-lang") ? el("tr-target-lang").value : "");
-        var mediaOrigLang = normalizeBaseLang(
-          (data.media && (data.media.original_language || data.media.source_lang)) || ""
-        );
-        subSel.value = String(pickDefaultSourceSubIndex(subs, tgtLangBase, mediaOrigLang));
-      }
+      syncSourceSubSelection();
     }
 
     var connSel = el("tr-connection");
@@ -1168,10 +1160,64 @@
     if (sugHint) sugHint.classList.toggle("hidden", aiAvail);
   }
 
+  var ISO3_TO_2 = {
+    eng: "en", hun: "hu", fra: "fr", fre: "fr", deu: "de", ger: "de",
+    spa: "es", ita: "it", por: "pt", rus: "ru", jpn: "ja", kor: "ko",
+    zho: "zh", chi: "zh", pol: "pl", nld: "nl", dut: "nl", ces: "cs",
+    cze: "cs", slk: "sk", slo: "sk", ron: "ro", rum: "ro", tur: "tr",
+    ara: "ar", ukr: "uk", swe: "sv", nor: "no", dan: "da", fin: "fi",
+    ell: "el", gre: "el", heb: "he", hin: "hi", vie: "vi", tha: "th",
+    ind: "id", hrv: "hr", srp: "sr", bul: "bg", cat: "ca",
+  };
+
   function normalizeBaseLang(code) {
     var raw = String(code || "").trim().toLowerCase().replace(/_/g, "-");
     if (!raw) return "";
-    return raw.split("-")[0];
+    var base = raw.split("-")[0];
+    return ISO3_TO_2[base] || base;
+  }
+
+  function subKey(s) {
+    if (!s) return "";
+    return [
+      s.path || "",
+      s.id !== undefined && s.id !== null ? String(s.id) : "",
+      normalizeBaseLang(s.language || ""),
+      s.hi ? "1" : "0",
+      s.forced ? "1" : "0",
+      s.format || "",
+    ].join("|");
+  }
+
+  function syncTranslateButtonState() {
+    var btn = el("btn-tr-run");
+    if (!btn) return;
+    var data = state.data || {};
+    var conns = Array.isArray(data.ai_connections) ? data.ai_connections : [];
+    var aiAvail = Boolean(data.ai_available && conns.length > 0);
+    btn.disabled = Boolean(state.translateBusy) || !aiAvail || isContainerTarget();
+  }
+
+  function syncSourceSubSelection() {
+    var subSel = el("tr-source-sub");
+    if (!subSel) return;
+    var data = state.data || {};
+    var subs = Array.isArray(data.subtitles) ? data.subtitles : [];
+    if (!subs.length) return;
+    if (state.userPickedSourceSubKey) {
+      for (var i = 0; i < subs.length; i++) {
+        if (subKey(subs[i]) === state.userPickedSourceSubKey) {
+          subSel.value = String(i);
+          return;
+        }
+      }
+      state.userPickedSourceSubKey = "";
+    }
+    var tgtLangBase = normalizeBaseLang(el("tr-target-lang") ? el("tr-target-lang").value : "");
+    var mediaOrigLang = normalizeBaseLang(
+      (data.media && (data.media.original_language || data.media.source_lang)) || ""
+    );
+    subSel.value = String(pickDefaultSourceSubIndex(subs, tgtLangBase, mediaOrigLang));
   }
 
   function pickDefaultSourceSubIndex(subs, targetLangBase, mediaOrigLang) {
@@ -1203,17 +1249,18 @@
   }
 
   function setTranslateProgress(visible, text, pct) {
+    state.translateBusy = Boolean(visible);
     var box = el("tr-job-status");
-    var btn = el("btn-tr-run");
-    if (!box) return;
-    box.classList.toggle("hidden", !visible);
-    if (btn) btn.disabled = Boolean(visible);
-    if (visible) {
-      var clamped = Math.max(5, Math.min(100, Math.round(Number(pct) || 0)));
-      el("tr-job-text").textContent = text || "Translating...";
-      el("tr-job-pct").textContent = clamped + "%";
-      el("tr-job-fill").style.width = clamped + "%";
+    if (box) {
+      box.classList.toggle("hidden", !visible);
+      if (visible) {
+        var clamped = Math.max(5, Math.min(100, Math.round(Number(pct) || 0)));
+        el("tr-job-text").textContent = text || "Translating...";
+        el("tr-job-pct").textContent = clamped + "%";
+        el("tr-job-fill").style.width = clamped + "%";
+      }
     }
+    syncTranslateButtonState();
   }
 
   function showTranslateOutcome(res, fallbackTargetLang) {
@@ -1244,6 +1291,7 @@
     var gen = state.pollGeneration;
     setTranslateProgress(true, "Translating (Job #" + jobId + "): queued...", 5);
     var attempts = 0;
+    var consecutiveErrors = 0;
     while (attempts < 1200) {
       if (state.pollGeneration !== gen) {
         setTranslateProgress(false);
@@ -1255,7 +1303,19 @@
         setTranslateProgress(false);
         return;
       }
-      var st = await callRpc("job_status", { job_id: jobId, run_id: runId });
+      var st = null;
+      try {
+        st = await callRpc("job_status", { job_id: jobId, run_id: runId });
+        consecutiveErrors = 0;
+      } catch (_pollErr) {
+        consecutiveErrors += 1;
+        if (consecutiveErrors >= 5) {
+          setTranslateProgress(false);
+          showFeedback("Lost connection while polling translation job #" + jobId + ". Check the Jobs drawer.", "warning");
+          return;
+        }
+        continue;
+      }
       var prog = st && st.progress;
       var pct = 10;
       if (typeof prog === "number") {
@@ -1269,7 +1329,10 @@
       setTranslateProgress(true, label, pct);
       if (st && st.terminal) {
         setTranslateProgress(false);
-        if (st.result) {
+        var stLow = String(st.status || "").toLowerCase();
+        if (stLow === "cancelled" || stLow === "canceled") {
+          showFeedback("Translation job #" + jobId + " was cancelled.", "warning");
+        } else if (st.result) {
           showTranslateOutcome(st.result, fallbackTargetLang);
         } else if (st.error) {
           showFeedback("Translation job #" + jobId + " failed: " + st.error, "error");
@@ -1940,12 +2003,15 @@
     });
 
     el("tr-source-sub").addEventListener("change", function () {
-      state.userPickedSourceSub = true;
+      var data = state.data || {};
+      var subs = Array.isArray(data.subtitles) ? data.subtitles : [];
+      var idx = Number(el("tr-source-sub").value);
+      state.userPickedSourceSubKey = subs[idx] ? subKey(subs[idx]) : "";
     });
 
     el("tr-target-lang").addEventListener("input", function () {
-      if (!state.userPickedSourceSub) {
-        renderTranslatePanel();
+      if (!state.userPickedSourceSubKey) {
+        syncSourceSubSelection();
       }
     });
 
@@ -2119,7 +2185,7 @@
             state.sourcesPrefSet = false;
             state.domainDefaultsSet = false;
             state.langDefaultsSet = false;
-            state.userPickedSourceSub = false;
+            state.userPickedSourceSubKey = "";
             state.customScopes = [];
             state.editing = null;
             state.pollGeneration += 1;

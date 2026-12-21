@@ -311,11 +311,16 @@ def fetch_wikidata(
                             seen_char_qids.add(cid)
                             char_qids.append(cid)
 
-    for cid in char_qids:
+    loc_qids = [lid for lid in _extract_claim_values(work, WD_PROP_NARRATIVE_LOCATION) if lid.startswith("Q")]
+    univ_qids = [uid for uid in _extract_claim_values(work, WD_PROP_UNIVERSE) if uid.startswith("Q")]
+    reserved_non_char = min(len(loc_qids) + len(univ_qids), 8)
+    char_cap = max(1, max_linked_entities - reserved_non_char)
+
+    for cid in char_qids[:char_cap]:
         linked_specs.append((cid, "person"))
-    for lid in _extract_claim_values(work, WD_PROP_NARRATIVE_LOCATION):
+    for lid in loc_qids:
         linked_specs.append((lid, "place"))
-    for uid in _extract_claim_values(work, WD_PROP_UNIVERSE):
+    for uid in univ_qids:
         linked_specs.append((uid, "other"))
 
     dedup_specs: list[tuple[str, str]] = []
@@ -623,11 +628,42 @@ _CAST_SECTION_HEADINGS = frozenset({
 })
 _CAST_AS_SPLIT_RE = re.compile(r"\bas\s+", re.IGNORECASE)
 _CAST_PAREN_RE = re.compile(r"\([^()]*\)")
-_CAST_QUOTE_NICK_RE = re.compile(r"""["“”']([^"“”']{2,24})["“”']""")
+# Double quotes only (never single apostrophe ') so Irish/alien names like O'Neill or Teal'c are never mangled.
+_CAST_QUOTE_NICK_RE = re.compile(r"""["\u201c\u201d]([^"\u201c\u201d]{2,24})["\u201c\u201d]""")
 _CAST_BAD_START_RE = re.compile(
     r"^(?:a|an|the|various|several|multiple|unnamed|unknown|uncredited|himself|herself|themselves|young|older)\b",
     re.IGNORECASE,
 )
+_CAST_PROSE_PREFIX_RE = re.compile(
+    r"^(?:also|known|serves?|served|serving|appears?|appeared|acts?|acted|works?|worked|functions?|"
+    r"operates?|used|originally|later|previously|formerly|sometimes|often|usually|referred|billed|credited)\b",
+    re.IGNORECASE,
+)
+
+
+def _strip_nested_parens(text: str) -> str:
+    cur = text
+    for _ in range(6):
+        nxt = _CAST_PAREN_RE.sub(" ", cur)
+        if nxt == cur:
+            break
+        cur = nxt
+    return _WS_RE.sub(" ", cur).strip()
+
+
+def _valid_cast_person_name(name: str) -> bool:
+    if not name or len(name) < 2 or len(name) > 50:
+        return False
+    if _CAST_BAD_START_RE.match(name):
+        return False
+    words = name.split()
+    if len(words) > 5:
+        return False
+    if not any(ch.isalpha() for ch in name) or "http" in name.lower() or "www." in name.lower():
+        return False
+    if not any(w[0].isupper() for w in words if w):
+        return False
+    return True
 
 
 def parse_wikimedia_cast_entities(
@@ -680,52 +716,26 @@ def parse_wikimedia_cast_entities(
             plain = _strip_wiki_markup(ln.lstrip("*").strip())
             if not plain or len(plain) < 6:
                 continue
-            # Require explicit " as " separating actor(s) from character name.
-            as_match = _CAST_AS_SPLIT_RE.search(plain)
+            # Strip nested parentheticals BEFORE searching for " as " so "(credited as Johnny D) as Takeshi Kovacs"
+            # and "(season 1 (main); season 2 (guest))" never corrupt actor/character splitting.
+            plain_no_parens = _strip_nested_parens(plain)
+            as_match = _CAST_AS_SPLIT_RE.search(plain_no_parens)
             if not as_match:
                 continue
-            after_as = plain[as_match.end() :].strip()
-            if not after_as:
+            actor_prefix = plain_no_parens[: as_match.start()].strip(" .,:;-\u2013\u2014()[]\"'")
+            if not actor_prefix or not actor_prefix[0].isupper() or _CAST_PROSE_PREFIX_RE.match(actor_prefix):
+                continue
+            after_as_clean = plain_no_parens[as_match.end() :].strip()
+            if not after_as_clean:
                 continue
 
-            # Strip parentheticals like "(season 1; guest season 2)" BEFORE splitting on "; " / ", "
-            # so semicolons inside season notes never leave an unclosed "(" in the character name.
-            after_as_clean = _CAST_PAREN_RE.sub("", after_as)
             parts = re.split(r"(?:,\s+|:\s+|;\s+|\s+[\-\u2013\u2014]\s+)", after_as_clean, maxsplit=1)
-            raw_char = parts[0].strip()
+            raw_char_block = parts[0].strip()
             raw_role = parts[1].strip() if len(parts) > 1 else ""
-
-            # Extract optional quoted nickname before stripping quotes (e.g. Takeshi "Tak" Kovacs).
-            aliases: list[dict[str, Any]] = []
-            nick_m = _CAST_QUOTE_NICK_RE.search(raw_char)
-            if nick_m:
-                nick = nick_m.group(1).strip()
-                if nick and len(nick) >= 2:
-                    aliases.append({"lang": "en", "surface_form": nick, "is_canonical": False})
-                raw_char = _CAST_QUOTE_NICK_RE.sub(" ", raw_char)
-
-            char_name = _WS_RE.sub(" ", raw_char).strip(" .,:;-\u2013\u2014/()[]\"'")
-            if not char_name or len(char_name) < 2 or len(char_name) > 50:
-                continue
-            if _CAST_BAD_START_RE.match(char_name):
-                continue
-            words = char_name.split()
-            if len(words) > 5:
-                continue
-            if not any(ch.isalpha() for ch in char_name) or "http" in char_name.lower() or "www." in char_name.lower():
-                continue
-            # Require at least one uppercase initial (real proper noun, not prose sentence fragment).
-            if not any(w[0].isupper() for w in words if w):
-                continue
-
-            low_name = char_name.lower()
-            if low_name in seen_names:
-                continue
-            seen_names.add(low_name)
 
             role_note = ""
             if raw_role:
-                role_clean = _CAST_PAREN_RE.sub("", raw_role)
+                role_clean = _strip_nested_parens(raw_role)
                 role_clean = re.split(r"(?<=[.!?])\s+", role_clean)[0].strip(" .,:;")
                 role_clean = _WS_RE.sub(" ", role_clean).strip()
                 if 3 <= len(role_clean) <= 80:
@@ -733,28 +743,60 @@ def parse_wikimedia_cast_entities(
                 elif len(role_clean) > 80:
                     role_note = role_clean[:77].rsplit(" ", 1)[0].rstrip(",;:")
 
-            aliases_out = [{"lang": "en", "surface_form": char_name, "is_canonical": True}]
-            for al in aliases:
-                if al["surface_form"].lower() != low_name:
-                    aliases_out.append(al)
+            # Split multi-character "A and B" entries into separate candidate character entities.
+            and_segments = [seg.strip() for seg in re.split(r"\s+and\s+", raw_char_block) if seg.strip()]
+            for seg in and_segments:
+                # Split "Primary / Alias" dual-name entries (secondary kept as alias when valid proper noun).
+                slash_parts = [sp.strip() for sp in seg.split("/") if sp.strip()]
+                if not slash_parts:
+                    continue
+                raw_primary = slash_parts[0]
+                extra_aliases: list[dict[str, Any]] = []
+                nick_m = _CAST_QUOTE_NICK_RE.search(raw_primary)
+                if nick_m:
+                    nick = nick_m.group(1).strip()
+                    if nick and len(nick) >= 2:
+                        extra_aliases.append({"lang": "en", "surface_form": nick, "is_canonical": False})
+                    raw_primary = _CAST_QUOTE_NICK_RE.sub(" ", raw_primary)
 
-            entities.append({
-                "name": char_name,
-                "canonical_name": char_name,
-                "entity_type": "person",
-                "gender": "",
-                "role": role_note,
-                "short_desc": "",
-                "prominence": 8.0,
-                "trust_tier": "external_structured",
-                "origin": "external_structured",
-                "source_kind": "wikimedia_cast",
-                "external_url": page_url,
-                "license_info": "CC BY-SA 4.0",
-                "aliases": aliases_out,
-            })
-            if len(entities) >= max_entities:
-                return entities
+                char_name = _WS_RE.sub(" ", raw_primary).strip(" .,:;-\u2013\u2014/()[]\"'")
+                if not _valid_cast_person_name(char_name):
+                    continue
+                low_name = char_name.lower()
+                if low_name in seen_names:
+                    continue
+                seen_names.add(low_name)
+
+                for alt_raw in slash_parts[1:]:
+                    alt_clean = _WS_RE.sub(" ", _CAST_QUOTE_NICK_RE.sub(" ", alt_raw)).strip(" .,:;-\u2013\u2014/()[]\"'")
+                    if _valid_cast_person_name(alt_clean) and alt_clean.lower() != low_name:
+                        extra_aliases.append({"lang": "en", "surface_form": alt_clean, "is_canonical": False})
+
+                aliases_out = [{"lang": "en", "surface_form": char_name, "is_canonical": True}]
+                seen_al = {low_name}
+                for al in extra_aliases:
+                    al_low = al["surface_form"].lower()
+                    if al_low not in seen_al:
+                        seen_al.add(al_low)
+                        aliases_out.append(al)
+
+                entities.append({
+                    "name": char_name,
+                    "canonical_name": char_name,
+                    "entity_type": "person",
+                    "gender": "",
+                    "role": role_note,
+                    "short_desc": "",
+                    "prominence": 8.0,
+                    "trust_tier": "candidate",
+                    "origin": "external_prose",
+                    "source_kind": "wikimedia_cast",
+                    "external_url": page_url,
+                    "license_info": "CC BY-SA 4.0",
+                    "aliases": aliases_out,
+                })
+                if len(entities) >= max_entities:
+                    return entities
     return entities
 
 

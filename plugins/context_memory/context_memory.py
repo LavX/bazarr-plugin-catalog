@@ -860,6 +860,10 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         if not target_lang:
             raise PluginError(INVALID_CONFIG, "target_lang is required for translation.")
 
+        ai_info = self._list_ai_connections(ctx)
+        if not ai_info.get("available"):
+            raise PluginError(INVALID_CONFIG, "No AI Subtitle Translator connection is available.")
+
         host = self._host(ctx)
         can_enqueue = host is not None and hasattr(host, "jobs") and (
             ctx is None or not hasattr(ctx, "has_capability") or ctx.has_capability("host.jobs.v1")
@@ -869,7 +873,10 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
 
         store = self._get_store(ctx)
         tgt = target or (req.get("target") if isinstance(req.get("target"), Mapping) else None)
-        media, _ = self._resolve_host_media(ctx, tgt, req.get("media") if isinstance(req.get("media"), Mapping) else None)
+        raw_media = req.get("media") if isinstance(req.get("media"), Mapping) else (
+            req.get("media_identity") if isinstance(req.get("media_identity"), Mapping) else None
+        )
+        media, _ = self._resolve_host_media(ctx, tgt, raw_media)
         title_key = str(req.get("title_key") or "").strip()
         if media:
             title_key, _ = store.ensure_title(media)
@@ -971,6 +978,7 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                 "target_lang": str(res.get("target_lang") or ""),
                 "cue_count": int(res.get("cue_count") or 0),
                 "written": bool(res.get("written", False)),
+                "write_result": res.get("write_result"),
                 "model": str(res.get("model") or ""),
                 "connection_id": str(res.get("connection_id") or ""),
                 "context_pack_stats": res.get("context_pack_stats") or {},
@@ -985,9 +993,22 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                 )
             return res
         except Exception as exc:
+            is_cancelled = "cancel" in type(exc).__name__.lower()
+            if is_cancelled:
+                cancel_res = {
+                    "ok": False,
+                    "cancelled": True,
+                    "error": str(exc) or "cancelled",
+                    "title_key": title_key,
+                    "cue_count": 0,
+                    "written": False,
+                }
+                if run_id:
+                    store.save_job_result(run_id, title_key=title_key, status="cancelled", summary=cancel_res)
+                raise
             err_res = {
                 "ok": False,
-                "error": str(exc),
+                "error": str(exc) or type(exc).__name__,
                 "title_key": title_key,
                 "cue_count": 0,
                 "written": False,
@@ -1127,73 +1148,29 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         chunk_size = max(10, min(int(req.get("chunk_size") or cfg.get("translation_chunk_size") or 40), 120))
 
         total_cues = len(source_cues)
-        total_batches = max(1, (total_cues + chunk_size - 1) // chunk_size)
-        translated_cues: list[str] = []
-        used_model = str(model_override or "")
-        used_conn = str(connection_id or "")
         media_ctx = {"title": str(media.get("title") or ""), "media_type": str(media.get("media_type") or "")}
-
-        if total_batches == 1:
-            self._emit_progress(ctx, 0, total_cues, f"Translating {total_cues} cues...")
-            ai_res = host.ai_transform.transform_lines_sync(
-                source_cues,
-                system_prompt,
-                language=target_lang,
-                task_tag="context_memory_translate",
-                connection_id=connection_id,
-                model_override=model_override,
-                chunk_size=chunk_size,
-                overlap_context=2,
-                media=media_ctx,
-                timeout=600.0,
-            )
-            translated_cues = [str(line) for line in (ai_res.get("lines") or [])]
-            used_model = str(ai_res.get("model") or used_model)
-            used_conn = str(ai_res.get("connection_id") or used_conn)
-            self._emit_progress(ctx, len(translated_cues), total_cues, f"Translated {len(translated_cues)}/{total_cues} cues.")
-        else:
-            for batch_idx in range(total_batches):
-                start_i = batch_idx * chunk_size
-                end_i = min(total_cues, start_i + chunk_size)
-                batch_cues = source_cues[start_i:end_i]
-                self._emit_progress(
-                    ctx,
-                    start_i,
-                    total_cues,
-                    f"Translating batch {batch_idx + 1}/{total_batches} ({start_i}/{total_cues} cues)...",
-                )
-                ai_res = host.ai_transform.transform_lines_sync(
-                    batch_cues,
-                    system_prompt,
-                    language=target_lang,
-                    task_tag="context_memory_translate",
-                    connection_id=connection_id,
-                    model_override=model_override,
-                    chunk_size=chunk_size,
-                    overlap_context=2,
-                    media=media_ctx,
-                    timeout=300.0,
-                )
-                batch_out = [str(line) for line in (ai_res.get("lines") or [])]
-                if len(batch_out) != len(batch_cues):
-                    raise PluginError(
-                        INVALID_CONFIG,
-                        f"AI translator returned {len(batch_out)} lines for {len(batch_cues)} cues in batch {batch_idx + 1}/{total_batches}.",
-                    )
-                translated_cues.extend(batch_out)
-                used_model = str(ai_res.get("model") or used_model)
-                used_conn = str(ai_res.get("connection_id") or used_conn)
-                self._emit_progress(
-                    ctx,
-                    len(translated_cues),
-                    total_cues,
-                    f"Translated batch {batch_idx + 1}/{total_batches} ({len(translated_cues)}/{total_cues} cues)...",
-                )
+        self._emit_progress(ctx, 0, total_cues, f"Translating {total_cues} cues into {target_lang}...")
+        ai_res = host.ai_transform.transform_lines_sync(
+            source_cues,
+            system_prompt,
+            language=target_lang,
+            task_tag="context_memory_translate",
+            connection_id=connection_id,
+            model_override=model_override,
+            chunk_size=chunk_size,
+            overlap_context=2,
+            media=media_ctx,
+            timeout=1800.0,
+        )
+        translated_cues = [str(line) for line in (ai_res.get("lines") or [])]
+        used_model = str(ai_res.get("model") or model_override or "")
+        used_conn = str(ai_res.get("connection_id") or connection_id or "")
         if len(translated_cues) != total_cues:
             raise PluginError(
                 INVALID_CONFIG,
                 f"AI translator returned {len(translated_cues)} lines for {total_cues} source cues.",
             )
+        self._emit_progress(ctx, total_cues, total_cues, f"Translated {total_cues}/{total_cues} cues.")
 
         # 4. Reassemble subtitle and write atomically via host.subtitles.v1 when requested.
         written_info: dict[str, Any] | None = None
@@ -1960,11 +1937,17 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             or "unknown"
         ).strip().lower()
         terminal = state in ("completed", "done", "succeeded", "failed", "error", "cancelled", "canceled")
-        # If our SQLite summary already recorded completion/failure before host polled, treat as terminal.
-        if stored and stored.get("status") in ("completed", "failed"):
+        # If our SQLite summary already recorded terminal status before host polled, treat as terminal.
+        if stored and stored.get("status") in ("completed", "failed", "cancelled"):
             terminal = True
             if state in ("unknown", "queued", "running", "pending"):
                 state = str(stored["status"])
+
+        stored_result = (
+            stored.get("summary")
+            if (stored and stored.get("status") in ("completed", "failed"))
+            else None
+        )
 
         return {
             "ok": True,
@@ -1975,7 +1958,7 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             "progress": host_status.get("progress"),
             "message": host_status.get("message") or "",
             "error": host_status.get("error") or "",
-            "result": (stored.get("summary") if stored else None),
+            "result": stored_result,
         }
 
     def enrich(

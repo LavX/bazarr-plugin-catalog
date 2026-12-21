@@ -663,9 +663,15 @@ Altered Carbon is set in a future where consciousness is stored in cortical stac
 
 == Cast ==
 === Main ===
-* [[Joel Kinnaman]] (season 1) and [[Anthony Mackie]] (season 2) as [[Takeshi Kovacs|Takeshi "Tak" Kovacs]], the last Envoy.
+* [[Joel Kinnaman]] (season 1 (main); season 2 (guest)) and [[Anthony Mackie]] (season 2) as [[Takeshi Kovacs|Takeshi "Tak" Kovacs]], the last Envoy.
 * [[Martha Higareda]] as Kristin Ortega (season 1; guest season 2), a lieutenant in the Bay City Police Department.
 * [[James Purefoy]] as Laurens Bancroft (season 1), one of the wealthiest men alive.
+* [[Dichen Lachman]] as Reileen Kawahara / Gina, Kovacs's sister.
+* [[Chris Judge]] as Teal'c and Bra'tac, Jaffa warriors.
+* [[Jane Doe]] (credited as Johnny D) as [[O'Neill]] / [[O'Connor]], a commander.
+* [[Actor Five]] (also known as "The Rock") as Luke Hobbs, a federal agent.
+* Serves as Chief Inspector, overseeing the case.
+* Also known as New York City, the main setting.
 * Random bullet without role separator should be skipped.
 * Actor X as a mysterious unnamed background guard who walks past.
 
@@ -683,10 +689,40 @@ Altered Carbon is set in a future where consciousness is stored in cortical stac
         self.assertNotIn("(", by_name["Kristin Ortega"]["name"])
         self.assertIn("Laurens Bancroft", by_name)
         self.assertIn("Edgar Poe", by_name)
+        # Dual slash split -> primary + alias
+        self.assertIn("Reileen Kawahara", by_name)
+        self.assertIn("Gina", [a["surface_form"] for a in by_name["Reileen Kawahara"]["aliases"]])
+        # Apostrophes never mangled + "and" split into separate entities
+        self.assertIn("Teal'c", by_name)
+        self.assertIn("Bra'tac", by_name)
+        self.assertIn("O'Neill", by_name)
+        self.assertIn("O'Connor", [a["surface_form"] for a in by_name["O'Neill"]["aliases"]])
+        # Parenthetical "(credited as ...)" / "(also known as ...)" stripped before " as "
+        self.assertIn("Luke Hobbs", by_name)
+        self.assertNotIn("Johnny D", by_name)
+        # Prose bullets rejected
+        self.assertNotIn("Chief Inspector", by_name)
+        self.assertNotIn("New York City", by_name)
         self.assertNotIn("Not A Real Character", by_name)
+        # Strictly quarantined as candidate / external_prose
         self.assertEqual(by_name["Takeshi Kovacs"]["source_kind"], "wikimedia_cast")
+        self.assertEqual(by_name["Takeshi Kovacs"]["trust_tier"], "candidate")
+        self.assertEqual(by_name["Takeshi Kovacs"]["origin"], "external_prose")
 
-        # 2. Wikidata P161 -> qualifiers.P453 character extraction with localized label + gender + dedup
+        # 2. Wikidata P161 -> qualifiers.P453 character extraction with localized label + gender + dedup + P840/P1080 reservation
+        many_cast_claims = [
+            {
+                "mainsnak": {"datavalue": {"value": {"id": f"Q900{i}"}}},
+                "qualifiers": {"P453": [{"datavalue": {"value": {"id": f"Q76781{i:02d}"}}}]},
+            }
+            for i in range(35)
+        ]
+        # Duplicate Q7678100 to verify dedup
+        many_cast_claims.append({
+            "mainsnak": {"datavalue": {"value": {"id": "Q999999"}}},
+            "qualifiers": {"P453": [{"datavalue": {"value": {"id": "Q7678100"}}}]},
+        })
+
         def transport(method, scheme, host, port, path, headers, body, timeout):
             del method, scheme, port, headers, body, timeout
             if host == "www.wikidata.org":
@@ -699,35 +735,35 @@ Altered Carbon is set in a future where consciousness is stored in cortical stac
                                 "id": "Q22906308",
                                 "sitelinks": {"enwiki": {"title": "Altered Carbon (TV series)"}},
                                 "claims": {
-                                    "P161": [
-                                        {
-                                            "mainsnak": {"datavalue": {"value": {"id": "Q315070"}}},
-                                            "qualifiers": {
-                                                "P453": [{"datavalue": {"value": {"id": "Q7678128"}}}]
-                                            },
-                                        },
-                                        {
-                                            "mainsnak": {"datavalue": {"value": {"id": "Q296518"}}},
-                                            "qualifiers": {
-                                                "P453": [{"datavalue": {"value": {"id": "Q7678128"}}}]
-                                            },
-                                        },
-                                    ]
+                                    "P161": many_cast_claims,
+                                    "P840": [{"mainsnak": {"datavalue": {"value": {"id": "Q840001"}}}}],
+                                    "P1080": [{"mainsnak": {"datavalue": {"value": {"id": "Q1080001"}}}}],
                                 },
                             }
                         }
                     }).encode()
-                if "ids=Q7678128" in path:
-                    return 200, {}, json.dumps({
-                        "entities": {
-                            "Q7678128": {
-                                "id": "Q7678128",
-                                "labels": {"en": {"value": "Takeshi Kovacs"}, "hu": {"value": "Takeshi Kovács"}},
-                                "aliases": {"en": [{"value": "Tak"}]},
-                                "claims": {"P21": [{"mainsnak": {"datavalue": {"value": {"id": "Q6581097"}}}}]},
-                            }
-                        }
-                    }).encode()
+                if "action=wbgetentities" in path:
+                    ents = {
+                        "Q7678100": {
+                            "id": "Q7678100",
+                            "labels": {"en": {"value": "Takeshi Kovacs"}, "hu": {"value": "Takeshi Kovács"}},
+                            "aliases": {"en": [{"value": "Tak"}]},
+                            "claims": {"P21": [{"mainsnak": {"datavalue": {"value": {"id": "Q6581097"}}}}]},
+                        },
+                        "Q840001": {
+                            "id": "Q840001",
+                            "labels": {"en": {"value": "Bay City"}},
+                            "aliases": {},
+                            "claims": {},
+                        },
+                        "Q1080001": {
+                            "id": "Q1080001",
+                            "labels": {"en": {"value": "Altered Carbon universe"}},
+                            "aliases": {},
+                            "claims": {},
+                        },
+                    }
+                    return 200, {}, json.dumps({"entities": ents}).encode()
             if host == "api.wikimedia.org" and "/page/Altered_Carbon" in path:
                 return 200, {}, json.dumps({"title": "Altered Carbon (TV series)", "source": sample_wiki}).encode()
             return 404, {}, b"{}"
@@ -738,14 +774,17 @@ Altered Carbon is set in a future where consciousness is stored in cortical stac
             "hu",
             {"sources": ["wikidata", "wikimedia"], "include_wikimedia_prose": True, "source_lang": "en"},
         )
-        wd_ents = [e for e in bundle["entities"] if e.get("source_kind") == "wikidata"]
-        self.assertEqual(len(wd_ents), 1)
-        self.assertEqual(wd_ents[0]["name"], "Takeshi Kovacs")
-        self.assertEqual(wd_ents[0]["gender"], "male")
+        wd_ents = {e["name"]: e for e in bundle["entities"] if e.get("source_kind") == "wikidata"}
+        self.assertIn("Takeshi Kovacs", wd_ents)
+        self.assertEqual(wd_ents["Takeshi Kovacs"]["gender"], "male")
+        # P840 location and P1080 universe MUST survive even with 35+ P161->P453 cast roles!
+        self.assertIn("Bay City", wd_ents)
+        self.assertEqual(wd_ents["Bay City"]["entity_type"], "place")
+        self.assertIn("Altered Carbon universe", wd_ents)
         self.assertTrue(any(g["source_term"] == "Takeshi Kovacs" and g["target_term"] == "Takeshi Kovács" for g in bundle["glossary"]))
         wm_ents = [e for e in bundle["entities"] if e.get("source_kind") == "wikimedia_cast"]
-        self.assertGreaterEqual(len(wm_ents), 4)
-        self.assertIn("Kristin Ortega", {e["name"] for e in wm_ents})
+        self.assertGreaterEqual(len(wm_ents), 7)
+        self.assertTrue(all(e["trust_tier"] == "candidate" for e in wm_ents))
 
     def test_sdk_loopback_conformance(self):
         from bazarr_plugin_sdk.testing import LoopbackHost

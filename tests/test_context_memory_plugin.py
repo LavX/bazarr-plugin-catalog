@@ -1704,15 +1704,38 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
         job_req = enqueued[0]["request"]
         self.assertEqual(job_req["op"], "translate_job")
 
-        # 3. Executing translate_job runs multi-batch progress and stores job_results readable via job_status
+        # 3. Executing translate_job makes ONE transform_lines_sync call (preserving overlap_context=2),
+        #    emits start/finish progress, and stores job_results readable via job_status
         job_out = self.plugin.run(job_req, ctx)
         self.assertTrue(job_out["ok"])
         self.assertEqual(job_out["cue_count"], 25)
-        self.assertGreaterEqual(len(progress_events), 3)
+        self.assertGreaterEqual(len(progress_events), 2)
         st = self.plugin.run_action("job_status", {}, {}, ctx, params={"job_id": 77, "run_id": q_res["run_id"]})
         self.assertTrue(st["ok"] and st["terminal"] and st["result"]["ok"])
         self.assertEqual(st["result"]["cue_count"], 25)
         self.assertEqual(st["result"]["model"], "test-llm-v1")
+
+        # 4. Cancelled job must NEVER leak stale {ok: True, queued: True} into job_status.result!
+        class _CancelledHostCtx(_TranslateJobCtx):
+            def host_call_sync(self, capability: str, payload=None, *, timeout=None, cancellable=True):
+                if capability == "host.jobs.v1" and (payload or {}).get("op") == "status":
+                    return {"status": "cancelled"}
+                return super().host_call_sync(capability, payload, timeout=timeout, cancellable=cancellable)
+
+        c_ctx = _CancelledHostCtx(
+            self.data_dir,
+            media_handler=fake_media,
+            transform_handler=fake_transform,
+            connections=[{"id": "1", "label": "OpenRouter"}],
+        )
+        q2 = self.plugin.run_action(
+            "translate", {}, {}, c_ctx, target=ep_target,
+            params={"target_lang": "hu", "source_lang": "en", "source_cues": ["Hello."], "write": False},
+        )
+        st_cancel = self.plugin.run_action("job_status", {}, {}, c_ctx, params={"job_id": 77, "run_id": q2["run_id"]})
+        self.assertTrue(st_cancel["terminal"])
+        self.assertEqual(st_cancel["status"], "cancelled")
+        self.assertIsNone(st_cancel["result"])
 
 
 if __name__ == "__main__":

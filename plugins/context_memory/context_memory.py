@@ -327,7 +327,10 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                     return {"available": False}
                 lines = res.get("lines")
                 if isinstance(lines, list) and lines:
-                    return {"text": "\n".join(str(x) for x in lines), "model": res.get("model") or ""}
+                    return {
+                        "text": "\n".join(str(x) for x in lines),
+                        "model": res.get("model") or res.get("model_used") or "",
+                    }
                 return res
             except Exception:
                 return {"available": False}

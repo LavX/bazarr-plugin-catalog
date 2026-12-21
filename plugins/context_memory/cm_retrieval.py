@@ -1220,32 +1220,46 @@ def suggest_glossary_via_llm(
         sport_ctx = f"{clean_title} ({clean_sport})" if clean_sport else clean_title
         system_prompt = (
             f"You are a professional sports broadcast subtitle terminology specialist. "
-            f"Suggest up to {cap} of the most important recurring broadcast commentary jargon terms, "
+            f"Ignore any generic line-translation framing and instead output a single-line JSON object "
+            f"with up to {cap} of the most important recurring broadcast commentary jargon terms, "
             f"technical terms, rules, and official localized terms for {sport_ctx} from '{s_lang}' to '{t_lang}'. "
             "Set do_not_translate=true (with target_term equal to source_term) for acronyms or international terms "
             "kept verbatim in commentary (such as DRS or VAR), and provide natural target-language broadcast phrasing "
             "for idioms and jargon rather than literal word-for-word translation. "
-            "Return strictly valid JSON matching the schema. Do not include terms already in existing_glossary."
+            "Output ONLY a single-line valid JSON object with exact schema: "
+            '{"glossary":[{"source_term":"...","target_term":"...","do_not_translate":false,"note":"..."}]}. '
+            "Do not echo the input prompt and do not include terms already listed as existing."
         )
     else:
         year_ctx = f"{clean_title} ({year})" if year else clean_title
         system_prompt = (
             f"You are a professional film and series subtitle terminology specialist. "
-            f"Suggest up to {cap} key universe terminology entries, ranks/titles, factions, recurring terms, "
+            f"Ignore any generic line-translation framing and instead output a single-line JSON object "
+            f"with up to {cap} key universe terminology entries, ranks/titles, factions, recurring terms, "
             f"and official localized terms for {year_ctx} ({media_type or 'title'}) from '{s_lang}' to '{t_lang}'. "
-            "Ground suggestions in the provided existing_entities and existing_facts. "
+            "Ground suggestions in the provided entities and facts. "
             "Set do_not_translate=true when a proper term should stay verbatim in the target language. "
-            "Return strictly valid JSON matching the schema. Do not include terms already in existing_glossary."
+            "Output ONLY a single-line valid JSON object with exact schema: "
+            '{"glossary":[{"source_term":"...","target_term":"...","do_not_translate":false,"note":"..."}]}. '
+            "Do not echo the input prompt and do not include terms already listed as existing."
         )
 
-    user_context: dict[str, Any] = {
-        "title": clean_title,
-        "source_lang": s_lang,
-        "target_lang": t_lang,
-        "existing_entities": [clean_text(e, max_chars=60) for e in (existing_entities or [])[:30] if e],
-        "existing_glossary": sorted(existing_low)[:40],
-        "existing_facts": [clean_text(f, max_chars=180) for f in (existing_facts or [])[:10] if f],
-    }
+    ent_sample = ", ".join(clean_text(e, max_chars=50) for e in (existing_entities or [])[:25] if e)
+    gl_sample = ", ".join(sorted(existing_low)[:35])
+    fact_sample = "; ".join(clean_text(f, max_chars=140) for f in (existing_facts or [])[:6] if f)
+    prompt_parts = [
+        f"Generate up to {cap} {s_lang}->{t_lang} glossary terms for {clean_title}"
+        + (f" ({clean_sport})" if clean_sport else (f" ({year})" if year else ""))
+        + "."
+    ]
+    if ent_sample:
+        prompt_parts.append(f"Known entities: {ent_sample}.")
+    if gl_sample:
+        prompt_parts.append(f"Already stored (skip these): {gl_sample}.")
+    if fact_sample:
+        prompt_parts.append(f"Context notes: {fact_sample}.")
+    prompt_parts.append('Respond ONLY with {"glossary":[...]} JSON.')
+    user_prompt = " ".join(prompt_parts)
 
     payload = {
         "operation": "transform_json",
@@ -1253,7 +1267,7 @@ def suggest_glossary_via_llm(
         "json_schema": _GLOSSARY_SUGGEST_SCHEMA,
         "max_tokens": 1100,
         "system_prompt": system_prompt,
-        "user_prompt": json.dumps(user_context, ensure_ascii=False),
+        "user_prompt": user_prompt,
     }
 
     res = transform_fn(payload)
@@ -1261,12 +1275,15 @@ def suggest_glossary_via_llm(
         return {"ok": False, "available": False, "error": "ai_transform_unavailable", "suggestions": [], "rejected": 0, "deduplicated": 0}
 
     data = _parse_json_object(res)
-    raw_items: list[Any] = []
-    if isinstance(data, dict) and isinstance(data.get("glossary"), list):
-        raw_items = data["glossary"]
+    raw_items: list[Any] | None = None
+    if isinstance(data, dict):
+        for k in ("glossary", "terms", "suggestions", "items"):
+            if isinstance(data.get(k), list):
+                raw_items = data[k]
+                break
     elif isinstance(res.get("output"), list):
         raw_items = res["output"]
-    else:
+    if raw_items is None:
         # Attempt parsing a bare JSON array if the model returned [...] instead of {"glossary": [...]}.
         raw_text = res.get("text") or res.get("content") or ""
         if isinstance(raw_text, str):
@@ -1280,7 +1297,7 @@ def suggest_glossary_via_llm(
                         raw_items = parsed_arr
                 except Exception:
                     pass
-    if not raw_items and data is None:
+    if raw_items is None:
         return {"ok": False, "available": True, "error": "invalid_suggestion_json", "suggestions": [], "rejected": 0, "deduplicated": 0}
 
     used_model = str(res.get("model") or "")

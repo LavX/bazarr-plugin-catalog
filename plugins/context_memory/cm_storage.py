@@ -1486,8 +1486,9 @@ class ContextMemoryStore:
             clean_note = ""
 
         tier = trust_tier if trust_tier in VALID_TRUST_TIERS else "candidate"
-        # Hard anti-poisoning gate: AI-translated target terms can NEVER bypass candidate quarantine.
-        if origin == "ai_translated" and tier not in ("candidate", "banned"):
+        # Hard anti-poisoning gate: AI-translated, LLM-suggested, and external glossary candidates
+        # can NEVER bypass candidate quarantine at the storage layer.
+        if origin in ("ai_translated", "llm_suggest", "external_glossary") and tier not in ("candidate", "banned"):
             tier = "candidate"
         # Unverified external_structured target overrides stay quarantined unless pinned/metadata/human_sub.
         if origin == "external_structured" and tgt and not dnt and tier not in ("candidate", "pinned", "banned"):
@@ -1962,10 +1963,11 @@ class ContextMemoryStore:
             }
             glossary.append(item)
             if g["trust_tier"] == "candidate":
+                tgt_disp = g["target_term"] or ("(DNT)" if g["dnt"] else "(untranslated)")
                 review_inbox.append({
                     "item_type": "glossary",
                     "id": gid,
-                    "summary": f"{g['source_term']} -> {g['target_term'] or '(DNT)'}",
+                    "summary": f"{g['source_term']} -> {tgt_disp}",
                     "payload": item,
                     "trust_tier": g["trust_tier"],
                     "provenance": prov,

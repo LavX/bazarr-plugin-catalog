@@ -1,5 +1,5 @@
 {
-  "bundle_sha256": "68e756786b398064f9b1f790b78140f4f607f1ab0b4a3805b74f783336c75699",
+  "bundle_sha256": "7986936b04aa69910d3743a9844a380a45633841081d34719946dad82b22c8a8",
   "dependencies": {
     "requirements": []
   },
@@ -17,8 +17,8 @@
   "entry_class": "ContextSourcesPluginImpl",
   "entry_module": "context_sources",
   "files": {
-    "context_sources.py": "759d7a9659762ef927d2519c7d38ca97d361d7c95b7f6db12a252daaa60d19de",
-    "cs_adapters.py": "30e9ffb7a0dd56f8ddf3a59004c68035459bc1bd2b9ce974de538c21d49ba4a0",
+    "context_sources.py": "e68894e74a3341b515e8a1770d55f9e4757a262d1833ac5953e0a233bdc93781",
+    "cs_adapters.py": "c10a8dac74126af6f51043ff491c7516436a54097112cfbf3b45c1c894d5ae26",
     "cs_http.py": "0846bf37fe0f831ce25653613edccb36334e85d68a086acd13e29a5bac65d597"
   },
   "id": "context_sources",
@@ -81,6 +81,13 @@
         "description": "Enable Wikimedia REST API (Wikipedia CC BY-SA 4.0) diegetic lore fetching via Wikidata sitelinks. Off by default because wiki prose may contain series spoilers.",
         "key": "enable_wikimedia",
         "label": "Enable Wikimedia REST (Spoiler Opt-In)",
+        "type": "toggle"
+      },
+      {
+        "default": true,
+        "description": "Enable Wikipedia Glossary and Wikidata multilingual terminology lookup (safe, non-spoiler, quarantined in Review Inbox).",
+        "key": "enable_glossary",
+        "label": "Enable Wikipedia Glossary (Terminology)",
         "type": "toggle"
       },
       {
@@ -197,6 +204,13 @@
             "description": "Opt-in only: fetches diegetic Wikipedia sections via api.wikimedia.org using Wikidata sitelinks. Wiki prose may include spoilers and is always quarantined in the Review Inbox.",
             "key": "enable_wikimedia",
             "label": "Enable Wikimedia REST (Spoiler Opt-In)",
+            "type": "toggle"
+          },
+          {
+            "default": true,
+            "description": "Looks up Wikipedia domain glossaries via api.wikimedia.org and resolves multilingual CC0 labels via www.wikidata.org. All candidates are quarantined in the Review Inbox.",
+            "key": "enable_glossary",
+            "label": "Enable Wikipedia Glossary (Terminology)",
             "type": "toggle"
           },
           {

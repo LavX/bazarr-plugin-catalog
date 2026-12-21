@@ -1251,8 +1251,7 @@ def suggest_glossary_via_llm(
         f"Each input line is a placeholder slot (GLOSSARY_SLOT_1 through GLOSSARY_SLOT_{cap}). "
         f"Replace EACH slot line with ONE unique, distinct glossary entry for {domain_desc} "
         "Format every replaced line strictly as 4 pipe-separated fields: "
-        "SOURCE_TERM || TARGET_TERM || DNT_or_TR || SHORT_NOTE "
-        "(example: slipstream || szélárnyék || TR || Drafting behind a car). "
+        "<source term> || <target translation> || <DNT or TRANSLATE> || <short note>. "
         "Never leave GLOSSARY_SLOT_ unchanged and never add numbering or quotes. "
         + ctx_block
     )

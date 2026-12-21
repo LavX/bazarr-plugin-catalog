@@ -1583,6 +1583,33 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
         st = self.plugin.run_action("job_status", {}, {}, j_ctx, params={"job_id": 42, "run_id": q_res["run_id"]})
         self.assertTrue(st["ok"] and st["terminal"] and st["result"]["ok"])
 
+    def test_glossary_storage_quarantine_gate_for_llm_and_external_glossary(self):
+        from cm_storage import ContextMemoryStore
+
+        store = ContextMemoryStore(self.data_dir)
+        title_key, _ = store.ensure_title({"media_type": "sports", "entity": "league", "id": 99, "title": "Formula 1"})
+
+        for origin in ("llm_suggest", "external_glossary", "ai_translated"):
+            for attempted_tier in ("pinned", "promoted", "metadata"):
+                term = f"term_{origin}_{attempted_tier}"
+                gid = store.upsert_glossary_rule(
+                    title_key,
+                    term,
+                    "hu",
+                    target_term="fordítás",
+                    source_lang="en",
+                    trust_tier=attempted_tier,
+                    origin=origin,
+                    source_kind=origin,
+                )
+                self.assertIsNotNone(gid)
+
+        rows = {r["source_term"]: r for r in store.get_title_entries(title_key)["glossary"]}
+        for origin in ("llm_suggest", "external_glossary", "ai_translated"):
+            for attempted_tier in ("pinned", "promoted", "metadata"):
+                term = f"term_{origin}_{attempted_tier}"
+                self.assertEqual(rows[term]["trust_tier"], "candidate")
+
 
 if __name__ == "__main__":
     unittest.main()

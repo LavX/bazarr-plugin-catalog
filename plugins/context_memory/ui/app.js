@@ -979,11 +979,17 @@
         var row = make("div", "list-row");
         var main = make("div", "row-main");
         main.appendChild(make("div", "row-primary", item.summary));
-        var badges = make("div", "badge-row");
         var inboxPayload = item.payload || {};
+        if (inboxPayload.note) {
+          main.appendChild(make("div", "row-secondary", inboxPayload.note));
+        }
+        var badges = make("div", "badge-row");
         var inboxScope = formatScopePill(inboxPayload.season || inboxPayload.season_from);
         if (inboxScope) badges.appendChild(makeBadge(inboxScope, "scope"));
         badges.appendChild(makeBadge(item.item_type, ""));
+        if (inboxPayload.dnt || inboxPayload.do_not_translate) {
+          badges.appendChild(makeBadge("DNT", "dnt"));
+        }
         var prov = item.provenance || {};
         if (prov.origin) badges.appendChild(makeBadge(prov.origin, ""));
         if (prov.source_kind) badges.appendChild(makeBadge(prov.source_kind, ""));
@@ -1298,6 +1304,12 @@
     if (code === "anilist_no_match") {
       return "AniList found no matching anime for this title.";
     }
+    if (code === "glossary_page_not_found" || code === "glossary_not_found" || code === "glossary_page_empty") {
+      return "No matching Wikipedia glossary page was found for this title or sport.";
+    }
+    if (code === "glossary_missing_query") {
+      return "Set a title or sport name before looking up Wikipedia glossaries.";
+    }
     return String(code || "");
   }
 
@@ -1433,6 +1445,7 @@
     if (isSportsAny && el("src-thesportsdb") && el("src-thesportsdb").checked) sources.push("thesportsdb");
     if (!isSportsAny && el("src-anilist") && el("src-anilist").checked) sources.push("anilist");
     if (el("src-wikimedia") && el("src-wikimedia").checked) sources.push("wikimedia");
+    if (el("src-glossary") && el("src-glossary").checked) sources.push("glossary");
     if (!sources.length) {
       showFeedback("Select at least one external source.", "warning");
       return;
@@ -1489,6 +1502,9 @@
     }
     if (code === "missing_language") {
       return "Enter both source and target language codes (for example, en and hu).";
+    }
+    if (code === "invalid_suggestion_json") {
+      return "AI returned an unexpected format. Try again or pick another model.";
     }
     return String(code || "Glossary suggestion failed.");
   }

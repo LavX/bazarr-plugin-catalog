@@ -1929,6 +1929,8 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         for g in bundle.get("glossary") or []:
             if isinstance(g, dict):
                 sk = str(g.get("source_kind") or "external").lower()
+                if sk == "wikipedia_glossary" and "glossary" in per_source:
+                    sk = "glossary"
                 per_source.setdefault(sk, {"entities": 0, "glossary": 0, "fact_cards": 0})["glossary"] += 1
         for fc in bundle.get("fact_cards") or []:
             if isinstance(fc, dict):

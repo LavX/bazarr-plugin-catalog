@@ -548,6 +548,110 @@ class ContextSourcesSecurityAndAdapterTests(unittest.TestCase):
         self.assertTrue(_is_tv_media({"media_type": "source", "source_kind": "episode"}))
         self.assertFalse(_is_tv_media({"media_type": "source", "source_kind": "movie"}))
 
+    def test_wikipedia_glossary_parser_and_wikidata_batch_lookup(self):
+        from cs_adapters import parse_wikipedia_glossary
+        from cs_http import HardenedHttpClient
+
+        sample_wikitext = """
+== A ==
+{{term|Apex}}
+{{defn|The innermost point of a [[racing line]] through a corner.}}
+{{term|[[Drag reduction system|DRS]]}}
+{{defn|Movable rear wing flap that reduces aerodynamic drag.}}
+
+== P ==
+; [[Pit stop|Pit stop]]
+: A pause in a race to refuel, change tyres, or repair a car.
+; [[Slipstream (aerodynamics)|Slipstream]]
+: Driving closely behind another vehicle to reduce drag.
+
+== S ==
+* '''[[Safety car]]''' - A car that limits the speed of competing vehicles during caution periods.
+* '''VSC''' - Virtual Safety Car period.
+"""
+        parsed = parse_wikipedia_glossary(sample_wikitext, max_candidates=10)
+        by_term = {p["term"]: p for p in parsed}
+        self.assertIn("Apex", by_term)
+        self.assertIn("DRS", by_term)
+        self.assertIn("Pit stop", by_term)
+        self.assertIn("Slipstream", by_term)
+        self.assertIn("Safety car", by_term)
+        self.assertIn("VSC", by_term)
+        self.assertEqual(by_term["DRS"]["article"], "Drag reduction system")
+        self.assertEqual(by_term["Slipstream"]["article"], "Slipstream (aerodynamics)")
+        self.assertIn("innermost point", by_term["Apex"]["note"])
+
+        seen_requests: list[tuple[str, str]] = []
+
+        def transport(method, scheme, host, port, path, headers, body, timeout):
+            del method, scheme, port, headers, body, timeout
+            seen_requests.append((host, path))
+            if host == "api.wikimedia.org":
+                if "/search/title" in path:
+                    if "Formula" in path or "motorsport" in path.lower():
+                        return 200, {}, json.dumps({
+                            "pages": [
+                                {"key": "Glossary_of_unrelated_cooking", "title": "Glossary of unrelated cooking", "description": "Cooking"},
+                                {"key": "Glossary_of_motorsport_terms", "title": "Glossary of motorsport terms", "description": "Motorsport terminology"},
+                            ]
+                        }).encode()
+                    return 200, {}, json.dumps({"pages": []}).encode()
+                if "/page/Glossary_of_motorsport_terms" in path:
+                    return 200, {}, json.dumps({
+                        "title": "Glossary of motorsport terms",
+                        "source": sample_wikitext,
+                    }).encode()
+            if host == "www.wikidata.org" and "wbgetentities" in path:
+                return 200, {}, json.dumps({
+                    "entities": {
+                        "Q1001": {
+                            "id": "Q1001",
+                            "sitelinks": {"enwiki": {"title": "Pit stop"}},
+                            "labels": {"en": {"value": "pit stop"}, "hu": {"value": "bokszkiállás"}},
+                        },
+                        "Q1002": {
+                            "id": "Q1002",
+                            "sitelinks": {"enwiki": {"title": "Safety car"}},
+                            "labels": {"en": {"value": "safety car"}, "hu": {"value": "biztonsági autó"}},
+                        },
+                    }
+                }).encode()
+            return 404, {}, b"{}"
+
+        plugin = self.mod.ContextSourcesPluginImpl(http_client=HardenedHttpClient(transport=transport))
+        bundle = plugin.fetch_bundle(
+            {"media_type": "sports", "entity": "league", "title": "Formula 1", "sport": "Motorsport"},
+            "hu",
+            {"sources": ["glossary"], "source_lang": "en"},
+        )
+        self.assertIn("glossary", bundle["sources_used"])
+        gl_by_src = {g["source_term"]: g for g in bundle["glossary"]}
+        self.assertIn("Pit stop", gl_by_src)
+        self.assertEqual(gl_by_src["Pit stop"]["target_term"], "bokszkiállás")
+        self.assertFalse(gl_by_src["Pit stop"]["dnt"])
+        self.assertEqual(gl_by_src["Pit stop"]["trust_tier"], "candidate")
+        self.assertEqual(gl_by_src["Pit stop"]["origin"], "external_glossary")
+        self.assertEqual(gl_by_src["Pit stop"]["source_kind"], "wikipedia_glossary")
+
+        self.assertIn("Safety car", gl_by_src)
+        self.assertEqual(gl_by_src["Safety car"]["target_term"], "biztonsági autó")
+
+        # Acronym DNT detection
+        self.assertIn("DRS", gl_by_src)
+        self.assertTrue(gl_by_src["DRS"]["dnt"])
+        self.assertEqual(gl_by_src["DRS"]["target_term"], "DRS")
+        self.assertIn("VSC", gl_by_src)
+        self.assertTrue(gl_by_src["VSC"]["dnt"])
+
+        # Unrelated page rejection
+        unrelated_bundle = plugin.fetch_bundle(
+            {"media_type": "movie", "title": "Zyxwvu Nonexistent Film"},
+            "hu",
+            {"sources": ["glossary"], "source_lang": "en"},
+        )
+        self.assertEqual(unrelated_bundle["glossary"], [])
+        self.assertIn("glossary_page_not_found", unrelated_bundle["warnings"])
+
     def test_sdk_loopback_conformance(self):
         from bazarr_plugin_sdk.testing import LoopbackHost
 

@@ -1313,3 +1313,352 @@ def fetch_thesportsdb(
         "external_url": "https://www.thesportsdb.com",
         "warnings": tsdb_warnings,
     }
+
+
+# ---------------------------------------------------------------------------
+# 7. External Wikipedia / Wikidata Glossary Lookup (api.wikimedia.org + www.wikidata.org)
+# ---------------------------------------------------------------------------
+
+_GLOSSARY_TITLE_HINT_RE = re.compile(r"\b(?:glossary|terminology|terms)\b", re.IGNORECASE)
+_ACRONYM_RE = re.compile(r"^[A-Z0-9]{2,5}$")
+_FIRST_WIKILINK_RE = re.compile(r"\[\[([^|\[\]#]+)(?:#[^|\[\]]*)?(?:\|([^\[\]]+))?\]\]")
+_GLOSSARY_TERM_TPL_RE = re.compile(r"\{\{\s*term\s*\|([^{}]*(?:\{\{[^{}]*\}\}[^{}]*)*)\}\}", re.IGNORECASE)
+_GLOSSARY_DEFN_TPL_RE = re.compile(r"\{\{\s*defn\s*\|([^{}]*(?:\{\{[^{}]*\}\}[^{}]*)*)\}\}", re.IGNORECASE)
+_GLOSSARY_STOPWORDS = frozenset({
+    "glossary", "list", "terms", "terminology", "the", "and", "for", "with", "from", "of", "in",
+})
+
+
+def _extract_wiki_article_link(raw: str) -> str:
+    """Return the first genuine Wikipedia article title linked in wikitext (skipping File/Image/Category)."""
+    for m in _FIRST_WIKILINK_RE.finditer(raw or ""):
+        target = m.group(1).strip()
+        if not target:
+            continue
+        low = target.lower()
+        if any(low.startswith(p) for p in ("file:", "image:", "category:", "special:", "help:", "wikipedia:", "wikt:", "wiktionary:")):
+            continue
+        return target
+    return ""
+
+
+def _extract_template_primary_arg(body: str) -> str:
+    """Extract the primary text argument from {{term|...}} or {{defn|...}} template body."""
+    # Split on top-level pipes (ignoring pipes inside [[...]] or {{...}}).
+    parts: list[str] = []
+    buf: list[str] = []
+    sq = 0
+    cu = 0
+    i = 0
+    n = len(body)
+    while i < n:
+        two = body[i : i + 2]
+        if two == "[[":
+            sq += 1
+            buf.append(two)
+            i += 2
+            continue
+        if two == "]]" and sq > 0:
+            sq -= 1
+            buf.append(two)
+            i += 2
+            continue
+        if two == "{{":
+            cu += 1
+            buf.append(two)
+            i += 2
+            continue
+        if two == "}}" and cu > 0:
+            cu -= 1
+            buf.append(two)
+            i += 2
+            continue
+        if body[i] == "|" and sq == 0 and cu == 0:
+            parts.append("".join(buf).strip())
+            buf = []
+            i += 1
+            continue
+        buf.append(body[i])
+        i += 1
+    if buf:
+        parts.append("".join(buf).strip())
+
+    # Prefer explicit 1= / term= / content= / defn=, else first positional arg.
+    for key_prefix in ("1=", "term=", "content=", "defn="):
+        for p in parts:
+            if p.lower().startswith(key_prefix):
+                val = p[len(key_prefix) :].strip()
+                if val:
+                    return val
+    for p in parts:
+        if p and "=" not in p.split("[[", 1)[0]:
+            return p
+    return ""
+
+
+def _clean_glossary_note(raw: str, max_chars: int = 140) -> str:
+    plain = _strip_wiki_markup(raw)
+    if not plain:
+        return ""
+    first_sent = re.split(r"(?<=[.!?])\s+", plain)[0].strip()
+    out = first_sent or plain
+    if len(out) > max_chars:
+        cut = out[: max_chars - 3].rsplit(" ", 1)[0].rstrip(",;:")
+        out = (cut + "...") if cut else out[: max_chars - 3] + "..."
+    return out
+
+
+def parse_wikipedia_glossary(wikitext: str, *, max_candidates: int = 80) -> list[dict[str, str]]:
+    """Parse Wikipedia glossary wikitext ({{term}}/{{defn}}, '; Term / : Defn', '* '''Term'''') into structured items."""
+    if not wikitext:
+        return []
+    items: list[dict[str, str]] = []
+    seen_terms: set[str] = set()
+
+    def _add(raw_term: str, raw_defn: str) -> None:
+        if len(items) >= max_candidates:
+            return
+        article = _extract_wiki_article_link(raw_term)
+        clean_term = _strip_wiki_markup(raw_term).strip(" :;-\u2013\u2014.,()[]\"'")
+        # Drop leading/trailing noise or parenthetical-only fragments
+        clean_term = _clean_sports_term(clean_term)
+        if not clean_term or len(clean_term) < 2:
+            return
+        low = clean_term.lower()
+        if low in seen_terms:
+            return
+        if not article and raw_defn:
+            # Fall back to first wikilink in the definition only when the term itself is not linked.
+            # Only accept if the linked title loosely matches the term to avoid grabbing unrelated articles.
+            cand_art = _extract_wiki_article_link(raw_defn)
+            if cand_art and (low in cand_art.lower() or cand_art.lower().split("(")[0].strip() in low):
+                article = cand_art
+        note = _clean_glossary_note(raw_defn, max_chars=140)
+        seen_terms.add(low)
+        items.append({"term": clean_term, "article": article, "note": note})
+
+    # 1. {{term|...}} + optional following {{defn|...}}
+    term_matches = list(_GLOSSARY_TERM_TPL_RE.finditer(wikitext))
+    for idx, m in enumerate(term_matches):
+        raw_t = _extract_template_primary_arg(m.group(1))
+        if not raw_t:
+            continue
+        window_end = term_matches[idx + 1].start() if idx + 1 < len(term_matches) else min(len(wikitext), m.end() + 1200)
+        window = wikitext[m.end() : window_end]
+        dm = _GLOSSARY_DEFN_TPL_RE.search(window)
+        raw_d = _extract_template_primary_arg(dm.group(1)) if dm else ""
+        _add(raw_t, raw_d)
+
+    # 2. Definition lists: "; Term" followed by ": Definition", plus "* '''Term''' ..." bullets.
+    lines = wikitext.splitlines()
+    i = 0
+    n_lines = len(lines)
+    while i < n_lines and len(items) < max_candidates:
+        ln = lines[i].strip()
+        if ln.startswith(";") and not ln.startswith(";;"):
+            raw_t = ln[1:].strip()
+            raw_d = ""
+            if ":" in raw_t and not raw_t.startswith("[["):
+                # Handle single-line "; Term : Definition"
+                left, right = raw_t.split(":", 1)
+                if left.strip():
+                    raw_t = left.strip()
+                    raw_d = right.strip()
+            if not raw_d and i + 1 < n_lines and lines[i + 1].strip().startswith(":"):
+                raw_d = lines[i + 1].strip().lstrip(":").strip()
+                i += 1
+            _add(raw_t, raw_d)
+        elif ln.startswith("*"):
+            bm = re.match(r"^\*+\s*(?:'''([^']{2,60})'''|(\[\[[^\[\]]{2,80}\]\]))\s*(?:[:\-\u2013\u2014]\s*(.*))?$", ln)
+            if bm:
+                raw_t = bm.group(1) or bm.group(2) or ""
+                raw_d = bm.group(3) or ""
+                _add(raw_t, raw_d)
+        i += 1
+
+    return items
+
+
+def fetch_external_glossary(
+    client: HardenedHttpClient,
+    media_identity: dict[str, Any],
+    *,
+    source_lang: str = "en",
+    target_lang: str = "en",
+    max_terms: int = 25,
+) -> dict[str, Any]:
+    """Search Wikipedia glossary pages on api.wikimedia.org:443 and enrich translations via www.wikidata.org:443."""
+    src_l = _base_lang(source_lang)
+    tgt_l = _base_lang(target_lang) if target_lang else src_l
+    raw_title = str(media_identity.get("title") or "").strip()
+    raw_sport = str(media_identity.get("sport") or "").strip()
+    raw_mtype = str(media_identity.get("media_type") or media_identity.get("type") or "").strip().lower()
+    raw_skind = str(media_identity.get("source_kind") or "").strip().lower()
+    is_sports = (
+        raw_mtype in ("sports", "sports_event")
+        or raw_skind in ("league", "sports_event")
+        or str(media_identity.get("title_key") or "").startswith("sports:")
+        or bool(raw_sport)
+    )
+
+    if not raw_title and not raw_sport:
+        return {"source": "glossary", "found": False, "glossary": [], "warnings": ["glossary_missing_title"]}
+
+    queries: list[str] = []
+    if is_sports:
+        if raw_sport:
+            queries.append(f"Glossary of {raw_sport} terms")
+            queries.append(f"Glossary of {raw_sport}")
+        if raw_title:
+            queries.append(f"Glossary of {raw_title} terms")
+            queries.append(f"List of {raw_title} terms")
+    else:
+        if raw_title:
+            queries.append(f"Glossary of {raw_title}")
+            queries.append(f"Glossary of {raw_title} terms")
+            queries.append(f"List of {raw_title} terminology")
+    # Deduplicate preserving order
+    dedup_queries = list(dict.fromkeys(q.strip() for q in queries if q.strip()))
+
+    # Keywords that must relate the matched glossary page to our subject (reject random unrelated glossaries).
+    subject_tokens = {
+        tok
+        for tok in re.findall(r"[a-z0-9]+", f"{raw_sport} {raw_title}".lower())
+        if len(tok) >= 3 and tok not in _GLOSSARY_STOPWORDS
+    }
+
+    matched_page_title = ""
+    matched_page_key = ""
+    for q in dedup_queries[:4]:
+        qs = urllib.parse.urlencode({"q": q[:100], "limit": "5"})
+        resp = client.get_json(
+            f"https://api.wikimedia.org/core/v1/wikipedia/{src_l}/search/title?{qs}",
+            allow_same_host_redirect=True,
+        )
+        if resp.status != 200:
+            continue
+        pages = (resp.json() or {}).get("pages") or []
+        for p in pages:
+            if not isinstance(p, dict):
+                continue
+            p_title = str(p.get("title") or "").strip()
+            p_key = str(p.get("key") or p_title.replace(" ", "_")).strip()
+            if not p_title or not _GLOSSARY_TITLE_HINT_RE.search(p_title):
+                continue
+            p_tokens = set(re.findall(r"[a-z0-9]+", p_title.lower()))
+            if subject_tokens and not (subject_tokens & p_tokens):
+                continue
+            matched_page_title = p_title
+            matched_page_key = p_key
+            break
+        if matched_page_title:
+            break
+
+    if not matched_page_title:
+        return {"source": "glossary", "found": False, "glossary": [], "warnings": ["glossary_page_not_found"]}
+
+    encoded_key = urllib.parse.quote(matched_page_key.replace(" ", "_"), safe="")
+    page_resp = client.get_json(
+        f"https://api.wikimedia.org/core/v1/wikipedia/{src_l}/page/{encoded_key}",
+        allow_same_host_redirect=True,
+    )
+    if page_resp.status != 200:
+        return {"source": "glossary", "found": False, "glossary": [], "warnings": [f"glossary_http_{page_resp.status}"]}
+
+    wikitext = str((page_resp.json() or {}).get("source") or "")
+    parsed = parse_wikipedia_glossary(wikitext, max_candidates=600)
+    if not parsed:
+        return {"source": "glossary", "found": False, "glossary": [], "warnings": ["glossary_parse_empty"]}
+
+    # Filter out bare cross-reference stubs ("See ...") that add no terminology value.
+    filtered_parsed = [
+        it
+        for it in parsed
+        if not re.match(r"^(?:see|also\s+called|also\s+known\s+as)\b", (it.get("note") or "").strip(), re.IGNORECASE)
+    ]
+    if filtered_parsed:
+        parsed = filtered_parsed
+
+    # Batched Wikidata label lookup for terms with linked Wikipedia articles when target_lang != source_lang.
+    translations_by_article: dict[str, str] = {}
+    if tgt_l and tgt_l != src_l:
+        article_titles = list(dict.fromkeys(it["article"] for it in parsed if it.get("article")))[:180]
+        for batch_start in range(0, len(article_titles), 45):
+            batch = article_titles[batch_start : batch_start + 45]
+            if not batch:
+                break
+            wd_qs = urllib.parse.urlencode({
+                "action": "wbgetentities",
+                "sites": f"{src_l}wiki",
+                "titles": "|".join(batch),
+                "props": "labels|sitelinks",
+                "languages": f"{src_l}|{tgt_l}",
+                "format": "json",
+            })
+            try:
+                wd_resp = client.get_json(f"https://www.wikidata.org/w/api.php?{wd_qs}")
+                if wd_resp.status == 200:
+                    wd_ents = (wd_resp.json() or {}).get("entities") or {}
+                    for _qid, ent in wd_ents.items():
+                        if not isinstance(ent, dict) or _qid.startswith("-"):
+                            continue
+                        sl = (ent.get("sitelinks") or {}).get(f"{src_l}wiki") or {}
+                        src_art = str(sl.get("title") or "").strip()
+                        tgt_lbl = _clean_sports_term(((ent.get("labels") or {}).get(tgt_l) or {}).get("value"))
+                        if src_art and tgt_lbl:
+                            translations_by_article[src_art.lower()] = tgt_lbl
+            except Exception:
+                continue
+
+    page_url = f"https://{src_l}.wikipedia.org/wiki/{encoded_key}"
+    prioritized: list[tuple[int, dict[str, Any]]] = []
+    for it in parsed:
+        term = it["term"]
+        art = it.get("article") or ""
+        note = it.get("note") or ""
+        tgt_val = translations_by_article.get(art.lower(), "") if art else ""
+        is_acronym = bool(_ACRONYM_RE.fullmatch(term)) and sum(1 for ch in term if ch.isupper()) >= 2
+        dnt = False
+        if tgt_val:
+            dnt = tgt_val.lower() == term.lower()
+            priority = 0  # Highest: official CC0 Wikidata translation in target_lang
+        elif is_acronym:
+            tgt_val = term
+            dnt = True
+            priority = 1  # Second: universal acronym (DRS, VSC, DNF, VAR, FIA)
+        else:
+            if tgt_l == src_l:
+                tgt_val = term
+                dnt = True
+            priority = 2  # Third: defined glossary term awaiting user target term
+
+        prioritized.append((
+            priority,
+            {
+                "source_lang": src_l,
+                "target_lang": tgt_l,
+                "source_term": term,
+                "target_term": tgt_val,
+                "dnt": dnt,
+                "do_not_translate": dnt,
+                "note": note,
+                "trust_tier": "candidate",
+                "origin": "external_glossary",
+                "source_kind": "wikipedia_glossary",
+                "external_url": page_url,
+                "license_info": "CC BY-SA 4.0 / CC0 1.0",
+            },
+        ))
+
+    prioritized.sort(key=lambda pair: pair[0])
+    glossary_out = [entry for _, entry in prioritized[: max(1, min(int(max_terms or 25), 50))]]
+
+    return {
+        "source": "glossary",
+        "found": bool(glossary_out),
+        "page_title": matched_page_title,
+        "external_url": page_url,
+        "license_info": "CC BY-SA 4.0 / CC0 1.0",
+        "glossary": glossary_out,
+        "warnings": [],
+    }

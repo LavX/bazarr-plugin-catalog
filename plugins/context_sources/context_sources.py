@@ -27,6 +27,7 @@ if _BUNDLE_DIR not in sys.path:
 from cs_adapters import (  # noqa: E402
     fetch_anilist,
     fetch_embeddings,
+    fetch_external_glossary,
     fetch_thesportsdb,
     fetch_tmdb_raw,
     fetch_wikidata,
@@ -51,6 +52,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "enable_thesportsdb": True,
     "enable_anilist": True,
     "enable_wikimedia": False,
+    "enable_glossary": True,
     "enable_tmdb": False,
     "request_timeout_seconds": 15,
     "embed_provider": "none",
@@ -98,6 +100,7 @@ class ContextSourcesPluginImpl(ExtensionPlugin):
         merged["enable_thesportsdb"] = bool(merged["enable_thesportsdb"])
         merged["enable_anilist"] = bool(merged["enable_anilist"])
         merged["enable_wikimedia"] = bool(merged["enable_wikimedia"])
+        merged["enable_glossary"] = bool(merged["enable_glossary"])
         merged["enable_tmdb"] = bool(merged["enable_tmdb"])
         try:
             timeout = int(merged.get("request_timeout_seconds") or 15)
@@ -150,6 +153,13 @@ class ContextSourcesPluginImpl(ExtensionPlugin):
                     "license": "CC BY-SA 4.0",
                     "default_enabled": False,
                     "spoiler_notice": True,
+                },
+                {
+                    "id": "glossary",
+                    "name": "Wikipedia Glossary (Terminology)",
+                    "host": "https://api.wikimedia.org:443",
+                    "license": "CC BY-SA 4.0, CC0 1.0",
+                    "default_enabled": True,
                 },
                 {
                     "id": "tmdb",
@@ -281,6 +291,7 @@ class ContextSourcesPluginImpl(ExtensionPlugin):
                 "thesportsdb": cfg["enable_thesportsdb"],
                 "anilist": cfg["enable_anilist"],
                 "wikimedia": cfg["enable_wikimedia"],
+                "glossary": cfg["enable_glossary"],
                 "tmdb": tmdb_configured,
             },
             "tmdb_configured": tmdb_configured,
@@ -491,6 +502,30 @@ class ContextSourcesPluginImpl(ExtensionPlugin):
                     all_warnings.append(f"wikimedia_rate_limited:{exc.retry_after}")
                 except SourceHttpError as exc:
                     all_warnings.append(f"wikimedia_error:{exc}")
+
+        # 3b. Wikipedia Glossary (Terminology) + batched Wikidata CC0 multilingual labels (strictly quarantined).
+        if "glossary" in requested_set and cfg["enable_glossary"]:
+            try:
+                gl_max = int(opts.get("max_glossary_terms") or 25)
+                gl_res = fetch_external_glossary(
+                    client,
+                    media_identity,
+                    source_lang=source_lang,
+                    target_lang=target_lang,
+                    max_terms=gl_max,
+                )
+                if gl_res.get("found"):
+                    sources_used.append("glossary")
+                    licenses.add("CC BY-SA 4.0")
+                    licenses.add("CC0 1.0")
+                    if not external_url and gl_res.get("external_url"):
+                        external_url = gl_res["external_url"]
+                    all_glossary.extend(gl_res.get("glossary") or [])
+                all_warnings.extend(gl_res.get("warnings") or [])
+            except RateLimitedError as exc:
+                all_warnings.append(f"glossary_rate_limited:{exc.retry_after}")
+            except SourceHttpError as exc:
+                all_warnings.append(f"glossary_error:{exc}")
 
         # 4. Optional TMDB structured cast and external IDs (only when configured with user's TMDB key).
         if "tmdb" in requested_set and cfg["enable_tmdb"]:

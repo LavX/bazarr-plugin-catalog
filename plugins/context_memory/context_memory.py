@@ -2496,7 +2496,7 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                 gender=str(e.get("gender") or ""),
                 role=str(e.get("role") or ""),
                 short_desc=str(e.get("short_desc") or ""),
-                prominence=float(e.get("prominence") or 1.0),
+                prominence=float(e["prominence"]) if e.get("prominence") is not None else 1.0,
                 trust_tier=tier,
                 origin=origin,
                 source_kind=str(e.get("source_kind") or source_kind),

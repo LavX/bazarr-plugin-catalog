@@ -1892,6 +1892,78 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
         ja_gl = {g["source"] for g in ja_res["context_pack"]["glossary"]}
         self.assertIn("新世紀", ja_gl)
 
+        # language="auto" and regional BCP-47 tags ("en-US" vs "en") still trigger same-language spelling reference.
+        auto_res = build_context_pack(
+            store,
+            title_key,
+            source_lang="auto",
+            target_lang="auto",
+            cues=["The mets and envol met on Harlan's War."],
+            token_budget=550,
+        )
+        auto_gl = {g["source"] for g in auto_res["context_pack"]["glossary"]}
+        self.assertIn("Meth", auto_gl)
+        self.assertIn("Envoy", auto_gl)
+        self.assertNotIn("bad_candidate", auto_gl)
+        self.assertNotIn("banned_term", auto_gl)
+
+        bcp_res = build_context_pack(
+            store,
+            title_key,
+            source_lang="en-US",
+            target_lang="en",
+            cues=["The mets and envol met on Harlan's War."],
+            token_budget=550,
+        )
+        bcp_gl = {g["source"] for g in bcp_res["context_pack"]["glossary"]}
+        self.assertIn("Meth", bcp_gl)
+        self.assertIn("Envoy", bcp_gl)
+
+        # CJK Tier 2 name-part matching (katakana middle dot + fullwidth space) and Greek Unicode matching.
+        store.upsert_entity(title_key, "タケシ・コヴァッチ", entity_type="person", prominence=35.0, trust_tier="pinned", origin="user")
+        store.upsert_entity(title_key, "立花　瀧", entity_type="person", prominence=34.0, trust_tier="pinned", origin="user")
+        store.upsert_entity(title_key, "Αλέξανδρος Κόβατς", entity_type="person", prominence=33.0, trust_tier="pinned", origin="user")
+        uni_res = build_context_pack(
+            store,
+            title_key,
+            source_lang="ja",
+            target_lang="ja",
+            cues=["コヴァッチはどこだ？", "立花くん、待って。", "Ο Κόβατς έφτασε."],
+            token_budget=800,
+        )
+        uni_names = [c["name"] for c in uni_res["context_pack"]["characters"]]
+        self.assertIn("タケシ・コヴァッチ", uni_names)
+        self.assertIn("立花 瀧", uni_names)
+        self.assertIn("Αλέξανδρος Κόβατς", uni_names)
+
+        # Legacy 8.0 prominence upgrade: Main cast (40.0) beats legacy 8.0 recurring rows via MAX().
+        store.upsert_entity(title_key, "Legacy Recurring", entity_type="person", prominence=8.0, trust_tier="pinned", origin="user")
+        store.upsert_entity(title_key, "Legacy Main", entity_type="person", prominence=8.0, trust_tier="pinned", origin="user")
+        store.upsert_entity(title_key, "Legacy Main", entity_type="person", prominence=40.0, trust_tier="candidate", origin="external_prose")
+        leg_rows = {e["name"]: e for e in store.get_title_entries(title_key)["entities"]}
+        self.assertAlmostEqual(leg_rows["Legacy Main"]["prominence"], 40.0, places=2)
+        self.assertGreater(leg_rows["Legacy Main"]["prominence"], leg_rows["Legacy Recurring"]["prominence"])
+
+        # Performance benchmark: 2000 cues x 100 entities MUST complete in < 100ms.
+        import time
+
+        perf_key, _ = store.ensure_title({"media_type": "series", "title": "Perf Show", "imdb_id": "tt9999991"})
+        for idx in range(100):
+            store.upsert_entity(
+                perf_key,
+                f"Character{idx} Surname{idx}",
+                entity_type="person",
+                prominence=max(1.0, 40.0 - idx * 0.3),
+                trust_tier="pinned",
+                origin="user",
+            )
+        big_cues = [f"Cue {i} discusses alpha{i} beta{i} gamma{i} delta{i} epsilon{i}." for i in range(2000)]
+        t0 = time.perf_counter()
+        perf_res = build_context_pack(store, perf_key, source_lang="en", target_lang="en", cues=big_cues, token_budget=550)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        self.assertTrue(perf_res["ok"])
+        self.assertLess(elapsed_ms, 100.0, f"2000 cues x 100 entities took {elapsed_ms:.1f} ms (expected < 100 ms)")
+
 
 if __name__ == "__main__":
     unittest.main()

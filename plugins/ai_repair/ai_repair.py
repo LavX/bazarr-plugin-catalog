@@ -767,12 +767,15 @@ async def _query_optional_context_memory(
     if not target_media:
         return None, None
 
+    non_empty_cues = [str(c) for c in (cues or []) if str(c).strip()]
+    sample_step = max(1, len(non_empty_cues) // 500)
+    sampled_cues = non_empty_cues[::sample_step][:500]
     query_req: dict[str, Any] = {
         "op": "query",
         "media": target_media,
         "source_lang": language,
         "target_lang": language,
-        "cues": [str(c) for c in (cues or [])[:120] if str(c).strip()],
+        "cues": sampled_cues,
         "token_budget": token_budget,
     }
     if isinstance(target, Mapping) and target:

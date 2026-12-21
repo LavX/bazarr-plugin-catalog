@@ -33,7 +33,8 @@ MAX_BATCH_NOTES_TOKENS = 150
 
 _FTS_TOKEN_RE = re.compile(r"[A-Za-z0-9\u00c0-\u024f\u0400-\u04ff]{3,32}")
 _CJK_CHUNK_RE = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]{2,12}")
-_WORD_TOKEN_RE = re.compile(r"[A-Za-z0-9\u00c0-\u024f\u0400-\u04ff]{2,40}")
+_CJK_PART_SPLIT_RE = re.compile(r"[\s\u3000\u30fb]+")
+_WORD_TOKEN_RE = re.compile(r"[^\W_]{2,40}", re.UNICODE)
 
 _NAME_PART_STOPWORDS = frozenset({
     "mr", "mrs", "ms", "dr", "sir", "lord", "lady", "king", "queen",
@@ -44,21 +45,62 @@ _NAME_PART_STOPWORDS = frozenset({
 })
 
 
-def _extract_haystack_words(folded_haystack: str, *, min_len: int = 4, limit: int = 2500) -> list[str]:
-    """Extract bounded unique folded word tokens from cues for fast O(N) fuzzy ASR matching."""
-    if not folded_haystack:
-        return []
-    out: list[str] = []
-    seen: set[str] = set()
-    for m in _WORD_TOKEN_RE.finditer(folded_haystack):
-        w = m.group(0).lower()
-        if len(w) < min_len or w in seen:
-            continue
-        seen.add(w)
-        out.append(w)
-        if len(out) >= limit:
-            break
-    return out
+def _base_lang_code(code: str) -> str:
+    low = str(code or "").strip().lower()
+    if not low or low == "auto":
+        return ""
+    return low.split("-", 1)[0].strip()
+
+
+class _HaystackIndex:
+    """Pre-indexed haystack tokens for sub-50ms fuzzy/phonetic matching on large subtitles."""
+
+    __slots__ = (
+        "folded_lower",
+        "complete",
+        "words",
+        "words_set",
+        "words_by_len_first",
+        "words_by_len_suffix",
+        "words_by_skel",
+        "skels_by_prefix",
+        "words_by_len4",
+    )
+
+    def __init__(self, folded_haystack: str, *, min_len: int = 4, limit: int = 2500) -> None:
+        self.folded_lower: str = folded_haystack.lower() if folded_haystack else ""
+        self.complete: bool = True
+        self.words: list[str] = []
+        self.words_set: set[str] = set()
+        self.words_by_len_first: dict[tuple[int, str], list[str]] = {}
+        self.words_by_len_suffix: dict[tuple[int, str], list[str]] = {}
+        self.words_by_skel: dict[str, list[str]] = {}
+        self.skels_by_prefix: dict[tuple[str, int], list[str]] = {}
+        self.words_by_len4: list[str] = []
+        if not folded_haystack:
+            return
+        seen_skels: set[str] = set()
+        for m in _WORD_TOKEN_RE.finditer(self.folded_lower):
+            w = m.group(0)
+            lw = len(w)
+            if lw < min_len or w in self.words_set or has_cjk(w):
+                continue
+            self.words_set.add(w)
+            self.words.append(w)
+            self.words_by_len_first.setdefault((lw, w[0]), []).append(w)
+            self.words_by_len_suffix.setdefault((lw, w[-2:]), []).append(w)
+            if 3 <= lw <= 5:
+                self.words_by_len4.append(w)
+            if w.isascii():
+                sk = _phonetic_skeleton(w)
+                if len(sk) >= 3:
+                    self.words_by_skel.setdefault(sk, []).append(w)
+                    if sk not in seen_skels:
+                        seen_skels.add(sk)
+                        self.skels_by_prefix.setdefault((sk[0], len(sk)), []).append(sk)
+            if len(self.words) >= limit:
+                self.complete = False
+                break
 
 
 def _edit_distance_le(a: str, b: str, max_dist: int) -> int:
@@ -88,114 +130,171 @@ def _edit_distance_le(a: str, b: str, max_dist: int) -> int:
     return prev[lb]
 
 
+_PHONETIC_VOWEL_TRANS = str.maketrans("", "", "aeiouyhw")
+_PHONETIC_DEDUP_RE = re.compile(r"(.)\1+")
+
+
 def _phonetic_skeleton(word: str) -> str:
     """Lightweight Latin phonetic skeleton for Whisper ASR consonant/vowel confusions."""
     s = word.lower()
-    for src, dst in (
-        ("qu", "k"),
-        ("ch", "k"),
-        ("ck", "k"),
-        ("ph", "f"),
-        ("sh", "s"),
-        ("th", "t"),
-        ("wh", "w"),
-        ("wr", "r"),
-        ("kn", "n"),
-    ):
-        s = s.replace(src, dst)
-    s = re.sub(r"c(?=[eiy])", "s", s)
-    s = s.replace("c", "k").replace("q", "k").replace("z", "s").replace("x", "ks")
+    if "c" in s or "q" in s or "p" in s or "s" in s or "t" in s or "w" in s or "k" in s or "z" in s or "x" in s:
+        s = (
+            s.replace("qu", "k")
+            .replace("ch", "k")
+            .replace("ck", "k")
+            .replace("ph", "f")
+            .replace("sh", "s")
+            .replace("th", "t")
+            .replace("wh", "w")
+            .replace("wr", "r")
+            .replace("kn", "n")
+        )
+        if "c" in s:
+            s = s.replace("ce", "se").replace("ci", "si").replace("cy", "sy").replace("c", "k")
+        s = s.replace("q", "k").replace("z", "s").replace("x", "ks")
     if len(s) > 4 and s.endswith("e"):
         s = s[:-1]
-    out: list[str] = []
-    for idx, ch in enumerate(s):
-        if idx > 0 and ch in "aeiouyhw":
-            continue
-        if not out or out[-1] != ch:
-            out.append(ch)
-    return "".join(out)
+    if not s:
+        return ""
+    collapsed = s[0] + s[1:].translate(_PHONETIC_VOWEL_TRANS)
+    return _PHONETIC_DEDUP_RE.sub(r"\1", collapsed)
 
 
 def _fuzzy_token_score(
     token_low: str,
-    haystack_words: list[str],
-    word_skeletons: dict[str, str],
+    h_idx: _HaystackIndex,
     *,
     min_len: int = 5,
 ) -> float:
-    """Return > 0.0 when token_low has a close ASR/phonetic match in haystack_words."""
-    if len(token_low) < min_len or not haystack_words:
+    """Return > 0.0 when token_low has a close ASR/phonetic match in pre-indexed haystack."""
+    lt = len(token_low)
+    if lt < min_len or not h_idx.words:
         return 0.0
-    tok_skel = _phonetic_skeleton(token_low) if token_low.isascii() else ""
+    if token_low in h_idx.words_set:
+        return 1.0
+
     best = 0.0
-    for w in haystack_words:
-        if len(w) < min_len - 1:
-            continue
-        if abs(len(w) - len(token_low)) > 2:
-            continue
-        if w == token_low:
-            return 1.0
-        d = _edit_distance_le(token_low, w, 2)
-        if d <= 1:
-            return 0.90
-        if d == 2 and len(token_low) >= 7:
-            ratio = difflib.SequenceMatcher(None, token_low, w).ratio()
-            if w[0] == token_low[0] or ratio >= 0.78:
-                best = max(best, 0.80)
-                continue
-        if tok_skel and len(tok_skel) >= 4:
-            w_skel = word_skeletons.get(w)
-            if w_skel is None:
-                w_skel = _phonetic_skeleton(w) if w.isascii() else ""
-                word_skeletons[w] = w_skel
-            if w_skel and len(w_skel) >= 3:
-                sd = _edit_distance_le(tok_skel, w_skel, 1)
-                if sd == 0:
+    tok_skel = _phonetic_skeleton(token_low) if token_low.isascii() else ""
+
+    # 1. O(1) exact phonetic skeleton lookup (e.g. Kristin <-> Christen, Laurens <-> Lawrence, Quellcrist <-> Calchrist).
+    if tok_skel and len(tok_skel) >= 4:
+        for w in h_idx.words_by_skel.get(tok_skel, ()):
+            if abs(len(w) - lt) <= 2:
+                ratio = difflib.SequenceMatcher(None, token_low, w).ratio()
+                if ratio >= 0.55:
+                    best = max(best, 0.85)
+                    break
+
+    # 2. Bounded edit-distance lookup ONLY on candidates sharing first char or 2-char suffix within length delta <= 2.
+    # Pigeonhole principle: strings of len >= 5 within edit distance <= 1 (or <= 2 for len >= 7)
+    # must share at least one of 3 disjoint 2-char chunks (start, middle, end).
+    first_ch = token_low[0]
+    suffix2 = token_low[-2:]
+    prefix2 = token_low[:2]
+    mid_idx = lt // 2
+    mid2 = token_low[mid_idx - 1 : mid_idx + 1]
+    seen_cands: set[str] = set()
+    for clen in range(max(min_len - 1, lt - 2), lt + 3):
+        buckets = (
+            (h_idx.words_by_len_first.get((clen, first_ch), ()), h_idx.words_by_len_suffix.get((clen, suffix2), ()))
+            if suffix2.isalpha()
+            else (h_idx.words_by_len_first.get((clen, first_ch), ()),)
+        )
+        for bucket in buckets:
+            for w in bucket:
+                if w in seen_cands:
+                    continue
+                if prefix2 not in w and mid2 not in w and suffix2 not in w:
+                    continue
+                seen_cands.add(w)
+                d = _edit_distance_le(token_low, w, 2)
+                if d <= 1:
+                    return 0.90
+                if d == 2 and lt >= 7:
+                    if w[0] == first_ch or difflib.SequenceMatcher(None, token_low, w).ratio() >= 0.78:
+                        best = max(best, 0.80)
+
+    if best >= 0.80:
+        return best
+
+    # 3. Near phonetic skeleton lookup (e.g. Kovacs <-> Kovech, Bancroft <-> Beckroff) scoped by (skel[0], len).
+    if tok_skel and len(tok_skel) >= 4:
+        ls = len(tok_skel)
+        s0 = tok_skel[0]
+        max_sd = 2 if ls >= 6 else 1
+        for slen in range(max(3, ls - max_sd), ls + max_sd + 1):
+            for w_skel in h_idx.skels_by_prefix.get((s0, slen), ()):
+                if w_skel == tok_skel:
+                    continue
+                sd = _edit_distance_le(tok_skel, w_skel, max_sd)
+                if sd > max_sd:
+                    continue
+                for w in h_idx.words_by_skel.get(w_skel, ()):
+                    if abs(len(w) - lt) > 2:
+                        continue
                     ratio = difflib.SequenceMatcher(None, token_low, w).ratio()
-                    if ratio >= 0.55:
-                        best = max(best, 0.85)
-                elif sd == 1 and len(tok_skel) >= 4:
-                    ratio = difflib.SequenceMatcher(None, token_low, w).ratio()
-                    if ratio >= 0.58 and (w[0] == token_low[0] or tok_skel[0] == w_skel[0]):
+                    if sd == 1 and ratio >= 0.58:
                         best = max(best, 0.72)
-                elif len(tok_skel) >= 6 and _edit_distance_le(tok_skel, w_skel, 2) <= 2:
-                    ratio = difflib.SequenceMatcher(None, token_low, w).ratio()
-                    if ratio >= 0.60 and w[0] == token_low[0]:
+                    elif sd == 2 and ls >= 6 and w[0] == first_ch and ratio >= 0.60:
                         best = max(best, 0.68)
     return best
+
+
+def _fast_match_term(term: str, haystack: str, folded_haystack: str, h_idx: _HaystackIndex) -> bool:
+    """Exact lexical match with O(1)/C-speed substring prefilter before regex evaluation."""
+    if not term or not haystack:
+        return False
+    if has_cjk(term):
+        return term in haystack and match_term_in_text(term, haystack, folded_haystack)
+    folded_low = fold_diacritics(term).lower()
+    if h_idx.complete and " " not in folded_low and len(folded_low) >= 4 and folded_low.isalnum():
+        if folded_low in h_idx.words_set:
+            return match_term_in_text(term, haystack, folded_haystack)
+    if folded_low not in h_idx.folded_lower:
+        return False
+    return match_term_in_text(term, haystack, folded_haystack)
 
 
 def _score_entity_surfaces(
     surfaces: list[str],
     haystack: str,
     folded_haystack: str,
-    haystack_words: list[str],
-    word_skeletons: dict[str, str],
+    h_idx: _HaystackIndex,
 ) -> tuple[int, float]:
-    """Tiered entity match: Tier 3 exact surface, Tier 2 distinctive name-part, Tier 1 ASR fuzzy."""
+    """Tiered entity match: Tier 3 exact surface, Tier 2 distinctive name-part (incl. CJK), Tier 1 ASR fuzzy."""
     if not haystack:
         return 0, 0.0
     for s in surfaces:
-        if s and match_term_in_text(s, haystack, folded_haystack):
+        if s and _fast_match_term(s, haystack, folded_haystack, h_idx):
             return 3, 1.0
 
     best_tier = 0
     best_score = 0.0
     for s in surfaces:
-        if not s or has_cjk(s):
+        if not s:
+            continue
+        if has_cjk(s):
+            cjk_parts = [p.strip() for p in _CJK_PART_SPLIT_RE.split(s) if len(p.strip()) >= 2]
+            if len(cjk_parts) >= 2:
+                cjk_hits = sum(1 for p in cjk_parts if _fast_match_term(p, haystack, folded_haystack, h_idx))
+                if cjk_hits > 0:
+                    score = float(cjk_hits)
+                    if best_tier < 2 or (best_tier == 2 and score > best_score):
+                        best_tier = 2
+                        best_score = score
             continue
         folded_s = fold_diacritics(s)
         raw_parts = [m.group(0) for m in _WORD_TOKEN_RE.finditer(folded_s)]
-        parts = [p for p in raw_parts if len(p) >= 3 and p.lower() not in _NAME_PART_STOPWORDS]
+        parts = [p for p in raw_parts if len(p) >= 3 and not has_cjk(p) and p.lower() not in _NAME_PART_STOPWORDS]
         if not parts:
             continue
         exact_hits = 0
         fuzzy_sum = 0.0
         for p in parts:
-            if len(parts) >= 2 and match_term_in_text(p, haystack, folded_haystack):
+            if len(parts) >= 2 and _fast_match_term(p, haystack, folded_haystack, h_idx):
                 exact_hits += 1
             elif len(p) >= 5:
-                fs = _fuzzy_token_score(p.lower(), haystack_words, word_skeletons, min_len=5)
+                fs = _fuzzy_token_score(p.lower(), h_idx, min_len=5)
                 if fs > 0.0:
                     fuzzy_sum += fs
         if exact_hits > 0:
@@ -214,20 +313,23 @@ def _glossary_term_matches(
     src: str,
     haystack: str,
     folded_haystack: str,
-    haystack_words: list[str],
-    word_skeletons: dict[str, str],
+    h_idx: _HaystackIndex,
     *,
     allow_fuzzy: bool = False,
 ) -> bool:
     """Match a glossary source term via exact lexical match or optional ASR fuzzy token match."""
     if not haystack:
         return True
-    if match_term_in_text(src, haystack, folded_haystack):
+    if _fast_match_term(src, haystack, folded_haystack, h_idx):
         return True
     if not allow_fuzzy or has_cjk(src):
         return False
     folded_src = fold_diacritics(src)
-    parts = [m.group(0).lower() for m in _WORD_TOKEN_RE.finditer(folded_src) if m.group(0).lower() not in _NAME_PART_STOPWORDS]
+    parts = [
+        m.group(0).lower()
+        for m in _WORD_TOKEN_RE.finditer(folded_src)
+        if not has_cjk(m.group(0)) and m.group(0).lower() not in _NAME_PART_STOPWORDS
+    ]
     if not parts:
         return False
     if len(parts) == 1:
@@ -235,13 +337,13 @@ def _glossary_term_matches(
         if len(tok) < 4:
             return False
         if len(tok) == 4:
-            for w in haystack_words:
+            for w in h_idx.words_by_len4:
                 if abs(len(w) - 4) <= 1 and _edit_distance_le(tok, w, 1) <= 1:
                     return True
             return False
-        return _fuzzy_token_score(tok, haystack_words, word_skeletons, min_len=5) > 0.0
+        return _fuzzy_token_score(tok, h_idx, min_len=5) > 0.0
     for tok in parts:
-        if len(tok) >= 5 and _fuzzy_token_score(tok, haystack_words, word_skeletons, min_len=5) > 0.0:
+        if len(tok) >= 5 and _fuzzy_token_score(tok, h_idx, min_len=5) > 0.0:
             return True
     return False
 
@@ -662,7 +764,14 @@ def build_context_pack(
         seen_reg_keys: set[tuple[str, str, str]] = set()
         banned_gl_sources: set[str] = set()
         spelling_ref_rows: list[Any] = []
-        same_lang_repair = bool(s_lang and t_lang and s_lang == t_lang)
+        s_is_wild = s_lang in ("", "auto")
+        t_is_wild = t_lang in ("", "auto")
+        s_base = _base_lang_code(s_lang)
+        t_base = _base_lang_code(t_lang)
+        same_lang_repair = (
+            (s_is_wild and t_is_wild and (bool(source_lang) or bool(target_lang)))
+            or (bool(s_base) and bool(t_base) and s_base == t_base)
+        )
 
         # Record locally banned items on the primary title_key BEFORE merging parent League entries
         # so banning an inherited entity/glossary/register on an Event actually suppresses it.
@@ -672,16 +781,23 @@ def build_context_pack(
         ).fetchall():
             if _season_matches(int(b_ent["season"] or 0), season, is_sports=is_sports):
                 seen_ent_names.add(str(b_ent["canonical_name"]).lower())
-        for b_gl in conn.execute(
-            """
-            SELECT source_term, target_lang, season FROM glossary_rules
-            WHERE title_key = ? AND trust_tier = 'banned'
-              AND (source_lang = '' OR source_lang = ?);
-            """,
-            (title_key, s_lang),
-        ).fetchall():
+        if s_is_wild:
+            b_gl_rows = conn.execute(
+                "SELECT source_term, target_lang, season FROM glossary_rules WHERE title_key = ? AND trust_tier = 'banned';",
+                (title_key,),
+            ).fetchall()
+        else:
+            b_gl_rows = conn.execute(
+                """
+                SELECT source_term, target_lang, season FROM glossary_rules
+                WHERE title_key = ? AND trust_tier = 'banned'
+                  AND source_lang IN ('', ?, ?);
+                """,
+                (title_key, s_lang, s_base),
+            ).fetchall()
+        for b_gl in b_gl_rows:
             if _season_matches(int(b_gl["season"] or 0), season, is_sports=is_sports):
-                if str(b_gl["target_lang"]) == t_lang:
+                if str(b_gl["target_lang"]) in (t_lang, t_base):
                     seen_gl_keys.add((str(b_gl["source_term"]).lower(), str(b_gl["target_lang"])))
                 banned_gl_sources.add(str(b_gl["source_term"]).lower())
         for b_reg in conn.execute(
@@ -726,16 +842,27 @@ def build_context_pack(
                 if int(arow["entity_id"]) in kept_eids:
                     a_rows.append(arow)
 
-            cur_g = conn.execute(
-                """
-                SELECT * FROM glossary_rules
-                WHERE title_key = ? AND target_lang = ? AND stale = 0
-                  AND trust_tier IN ('pinned', 'metadata', 'human_sub', 'external_structured', 'promoted')
-                  AND (source_lang = '' OR source_lang = ?)
-                ORDER BY season DESC, source_term ASC;
-                """,
-                (tk, t_lang, s_lang),
-            ).fetchall()
+            if s_is_wild:
+                cur_g = conn.execute(
+                    """
+                    SELECT * FROM glossary_rules
+                    WHERE title_key = ? AND target_lang IN (?, ?) AND stale = 0
+                      AND trust_tier IN ('pinned', 'metadata', 'human_sub', 'external_structured', 'promoted')
+                    ORDER BY season DESC, source_term ASC;
+                    """,
+                    (tk, t_lang, t_base),
+                ).fetchall()
+            else:
+                cur_g = conn.execute(
+                    """
+                    SELECT * FROM glossary_rules
+                    WHERE title_key = ? AND target_lang IN (?, ?) AND stale = 0
+                      AND trust_tier IN ('pinned', 'metadata', 'human_sub', 'external_structured', 'promoted')
+                      AND source_lang IN ('', ?, ?)
+                    ORDER BY season DESC, source_term ASC;
+                    """,
+                    (tk, t_lang, t_base, s_lang, s_base),
+                ).fetchall()
             for grow in cur_g:
                 row_season = int(grow["season"] or 0) if "season" in grow.keys() else 0
                 if not _season_matches(row_season, season, is_sports=is_sports):
@@ -747,16 +874,27 @@ def build_context_pack(
                 g_rows.append(grow)
 
             if same_lang_repair:
-                cur_g_all = conn.execute(
-                    """
-                    SELECT * FROM glossary_rules
-                    WHERE title_key = ? AND stale = 0
-                      AND trust_tier IN ('pinned', 'metadata', 'human_sub', 'external_structured', 'promoted')
-                      AND (source_lang = '' OR source_lang = ?)
-                    ORDER BY season DESC, source_term ASC;
-                    """,
-                    (tk, s_lang),
-                ).fetchall()
+                if s_is_wild:
+                    cur_g_all = conn.execute(
+                        """
+                        SELECT * FROM glossary_rules
+                        WHERE title_key = ? AND stale = 0
+                          AND trust_tier IN ('pinned', 'metadata', 'human_sub', 'external_structured', 'promoted')
+                        ORDER BY season DESC, source_term ASC;
+                        """,
+                        (tk,),
+                    ).fetchall()
+                else:
+                    cur_g_all = conn.execute(
+                        """
+                        SELECT * FROM glossary_rules
+                        WHERE title_key = ? AND stale = 0
+                          AND trust_tier IN ('pinned', 'metadata', 'human_sub', 'external_structured', 'promoted')
+                          AND source_lang IN ('', ?, ?)
+                        ORDER BY season DESC, source_term ASC;
+                        """,
+                        (tk, s_lang, s_base),
+                    ).fetchall()
                 for srow in cur_g_all:
                     row_season = int(srow["season"] or 0) if "season" in srow.keys() else 0
                     if not _season_matches(row_season, season, is_sports=is_sports):
@@ -793,8 +931,7 @@ def build_context_pack(
         })
 
     # 1. Match entities against episode cues (Tier 3 exact, Tier 2 surname/name-part, Tier 1 ASR fuzzy).
-    haystack_words = _extract_haystack_words(folded_haystack, min_len=4, limit=2500) if haystack else []
-    word_skeletons: dict[str, str] = {}
+    h_idx = _HaystackIndex(folded_haystack, min_len=4, limit=2500) if haystack else _HaystackIndex("")
     matched_entities: list[dict[str, Any]] = []
     core_cast: list[dict[str, Any]] = []
     matched_names: set[str] = set()
@@ -823,7 +960,7 @@ def build_context_pack(
             "_match_tier": 0,
             "_part_score": 0.0,
         }
-        m_tier, p_score = _score_entity_surfaces(surfaces, haystack, folded_haystack, haystack_words, word_skeletons)
+        m_tier, p_score = _score_entity_surfaces(surfaces, haystack, folded_haystack, h_idx)
         if m_tier > 0:
             ent_obj["_match_tier"] = m_tier
             ent_obj["_part_score"] = p_score
@@ -863,8 +1000,7 @@ def build_context_pack(
             src,
             haystack,
             folded_haystack,
-            haystack_words,
-            word_skeletons,
+            h_idx,
             allow_fuzzy=same_lang_repair,
         )
         entry_g = {
@@ -904,8 +1040,7 @@ def build_context_pack(
                 src,
                 haystack,
                 folded_haystack,
-                haystack_words,
-                word_skeletons,
+                h_idx,
                 allow_fuzzy=True,
             ):
                 matched_glossary.append(entry_ref)

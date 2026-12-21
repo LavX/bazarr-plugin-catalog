@@ -777,8 +777,8 @@ Altered Carbon is set in a future where consciousness is stored in cortical stac
         wd_ents = {e["name"]: e for e in bundle["entities"] if e.get("source_kind") == "wikidata"}
         self.assertIn("Takeshi Kovacs", wd_ents)
         self.assertEqual(wd_ents["Takeshi Kovacs"]["gender"], "male")
-        self.assertGreaterEqual(wd_ents["Takeshi Kovacs"]["prominence"], 0.60)
-        self.assertLessEqual(wd_ents["Takeshi Kovacs"]["prominence"], 0.95)
+        self.assertGreaterEqual(wd_ents["Takeshi Kovacs"]["prominence"], 15.0)
+        self.assertLessEqual(wd_ents["Takeshi Kovacs"]["prominence"], 35.0)
         # P840 location and P1080 universe MUST survive even with 35+ P161->P453 cast roles!
         self.assertIn("Bay City", wd_ents)
         self.assertEqual(wd_ents["Bay City"]["entity_type"], "place")
@@ -789,9 +789,10 @@ Altered Carbon is set in a future where consciousness is stored in cortical stac
         self.assertTrue(all(e["trust_tier"] == "candidate" for e in wm_ents))
         # Verify Main vs Recurring billing prominence ordering from parse_wikimedia_cast_entities.
         wm_by_name = {e["name"]: e for e in wm_ents}
-        self.assertGreaterEqual(wm_by_name["Takeshi Kovacs"]["prominence"], 0.90)
+        self.assertGreaterEqual(wm_by_name["Takeshi Kovacs"]["prominence"], 20.0)
+        self.assertLessEqual(wm_by_name["Takeshi Kovacs"]["prominence"], 40.0)
         self.assertGreater(wm_by_name["Takeshi Kovacs"]["prominence"], wm_by_name["Edgar Poe"]["prominence"])
-        self.assertLessEqual(wm_by_name["Edgar Poe"]["prominence"], 0.35)
+        self.assertLessEqual(wm_by_name["Edgar Poe"]["prominence"], 6.0)
 
     def test_sdk_loopback_conformance(self):
         from bazarr_plugin_sdk.testing import LoopbackHost

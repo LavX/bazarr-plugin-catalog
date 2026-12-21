@@ -192,6 +192,19 @@ class AiRepairContextMemoryTests(unittest.TestCase):
         self.assertNotIn('kwargs["initial_prompt"] = None', src)
         self.assertIn('if initial_prompt:\n            kwargs["initial_prompt"] = initial_prompt', src)
 
+    def test_ai_repair_samples_late_episode_cues_evenly_up_to_500(self):
+        src = (ROOT / "plugins" / "ai_repair" / "ai_repair.py").read_text(encoding="utf-8")
+        self.assertIn("sample_step = max(1, len(non_empty_cues) // 500)", src)
+        self.assertIn("sampled_cues = non_empty_cues[::sample_step][:500]", src)
+        self.assertIn('"source_lang": language,', src)
+        # Verify sampling logic covers late-episode cue #990 out of 1000 cues.
+        cues = [f"Cue {i}" for i in range(1000)]
+        step = max(1, len(cues) // 500)
+        sampled = cues[::step][:500]
+        self.assertEqual(len(sampled), 500)
+        self.assertIn("Cue 0", sampled)
+        self.assertIn("Cue 990", sampled)
+
 
 if __name__ == "__main__":
     unittest.main()

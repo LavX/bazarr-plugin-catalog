@@ -375,10 +375,10 @@ def fetch_wikidata(
                             alias_items.append({"lang": l_code, "surface_form": a["value"], "is_canonical": False})
 
                 if l_type == "person":
-                    ent_prominence = max(0.60, round(0.95 - char_idx * 0.02, 3))
+                    ent_prominence = max(15.0, round(35.0 - char_idx * 1.0, 2))
                     char_idx += 1
                 else:
-                    ent_prominence = 0.40
+                    ent_prominence = 10.0
 
                 entities_out.append({
                     "canonical_name": src_label,
@@ -802,11 +802,11 @@ def parse_wikimedia_cast_entities(
                 sec_idx = tier_counts[tier_bucket]
                 tier_counts[tier_bucket] = sec_idx + 1
                 if tier_bucket == "main":
-                    cast_prominence = max(0.55, round(1.0 - sec_idx * 0.02, 3))
+                    cast_prominence = max(20.0, round(40.0 - sec_idx * 1.0, 2))
                 elif tier_bucket == "supporting":
-                    cast_prominence = max(0.35, round(0.65 - sec_idx * 0.01, 3))
+                    cast_prominence = max(10.0, round(18.0 - sec_idx * 0.5, 2))
                 else:
-                    cast_prominence = max(0.05, round(0.35 - sec_idx * 0.01, 3))
+                    cast_prominence = max(1.0, round(6.0 - sec_idx * 0.25, 2))
 
                 entities.append({
                     "name": char_name,

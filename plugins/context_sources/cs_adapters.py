@@ -72,19 +72,51 @@ def _base_lang(code: str | None) -> str:
     return low.split("-")[0] or "en"
 
 
+_FILE_BLOCK_START_RE = re.compile(r"\[\[(?:File|Image):", re.IGNORECASE)
+
+
+def _strip_nested_file_blocks(text: str) -> str:
+    """Remove [[File:...]] and [[Image:...]] blocks including arbitrarily nested [[...]] links."""
+    out: list[str] = []
+    pos = 0
+    n = len(text)
+    while pos < n:
+        m = _FILE_BLOCK_START_RE.search(text, pos)
+        if not m:
+            out.append(text[pos:])
+            break
+        out.append(text[pos : m.start()])
+        i = m.end()
+        depth = 1
+        while i < n and depth > 0:
+            if text[i : i + 2] == "[[":
+                depth += 1
+                i += 2
+            elif text[i : i + 2] == "]]":
+                depth -= 1
+                i += 2
+            else:
+                i += 1
+        out.append(" ")
+        pos = i
+    return "".join(out)
+
+
 def _strip_wiki_markup(text: str) -> str:
     cleaned = _WIKI_REF_RE.sub(" ", text or "")
     # Drop nested [[File:...]] / [[Image:...]] blocks cleanly before unwrapping normal wikilinks.
-    cleaned = re.sub(r"\[\[(?:File|Image):[^\n]*?\]\]", " ", cleaned, flags=re.IGNORECASE)
-    for _ in range(3):
+    cleaned = _strip_nested_file_blocks(cleaned)
+    for _ in range(4):
         cleaned = _WIKI_TEMPLATE_RE.sub(" ", cleaned)
-    for _ in range(2):
+    for _ in range(3):
         cleaned = _WIKI_LINK_RE.sub(r"\1", cleaned)
     cleaned = _HTML_TAG_RE.sub(" ", cleaned)
     cleaned = html.unescape(cleaned)
     cleaned = cleaned.replace("'''", "").replace("''", "")
     # Drop any residual image caption prefix like "thumb|..."
     cleaned = re.sub(r"\b(?:thumb|left|right|upright(?:=[^|\s]+)?)\|[^.\n]*?(?=\s+[A-Z]|$)", " ", cleaned)
+    # Remove any stray unmatched wikilink brackets.
+    cleaned = cleaned.replace("[[", "").replace("]]", "")
     return _WS_RE.sub(" ", cleaned).strip()
 
 

@@ -1,5 +1,5 @@
 {
-  "bundle_sha256": "24eeb73029f7e5e10d7e4d7b9d288ce696cc0a5053f2353ef5e8bf4871c589cc",
+  "bundle_sha256": "1b5f87d8603214e8833dd2ecf7b1c7100d8d51cc978e916c794cd506243ec297",
   "dependencies": {
     "requirements": []
   },
@@ -18,7 +18,7 @@
   "entry_module": "context_sources",
   "files": {
     "context_sources.py": "d446482112a2a3fac28c273d3f342fc1077bc5210790b3ddaa636c8e6426c982",
-    "cs_adapters.py": "b835540f83cc2f69857c34cac99d5130c0e38f91206180a61e7193b3c32eb0a7",
+    "cs_adapters.py": "10abb20b09dcad44c8018696aa342ce73ceb4ec3f08987c335a718cf9b917824",
     "cs_http.py": "0846bf37fe0f831ce25653613edccb36334e85d68a086acd13e29a5bac65d597"
   },
   "id": "context_sources",

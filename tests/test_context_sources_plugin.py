@@ -430,6 +430,23 @@ class ContextSourcesSecurityAndAdapterTests(unittest.TestCase):
         self.assertIn("Oracle Red Bull Racing", rbr_aliases)
         self.assertTrue(all("http" not in a and len(a.split()) <= 5 for a in rbr_aliases))
 
+    def test_strip_wiki_markup_nested_file_blocks(self):
+        from cs_adapters import _strip_wiki_markup
+
+        raw = (
+            "[[File:F1_car.jpg|thumb|A [[2024 Formula One World Championship|2024]] race at [[Silverstone Circuit|Silverstone]]]]\n"
+            "[[Image:Podium.png|right|[[Max Verstappen]] celebrating]]\n"
+            "'''Formula One''' ('''F1''') is the highest class of worldwide racing. ]]\n"
+            "Stray [[ brackets ]] should never leak."
+        )
+        cleaned = _strip_wiki_markup(raw)
+        self.assertNotIn("[[", cleaned)
+        self.assertNotIn("]]", cleaned)
+        self.assertNotIn("F1_car.jpg", cleaned)
+        self.assertNotIn("Silverstone", cleaned)
+        self.assertTrue(cleaned.startswith("Formula One (F1) is the highest class of worldwide racing."))
+        self.assertIn("Stray brackets should never leak.", cleaned)
+
     def test_sdk_loopback_conformance(self):
         from bazarr_plugin_sdk.testing import LoopbackHost
 

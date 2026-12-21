@@ -16,7 +16,7 @@ from cm_security import (
     trust_rank,
     validate_no_injection,
 )
-from cm_storage import ContextMemoryStore
+from cm_storage import ContextMemoryStore, parse_season_int
 
 RRF_K = 60
 VECTOR_THRESHOLD_CARDS = 30
@@ -146,17 +146,39 @@ def _build_fts_tri_query(text: str, max_terms: int = 12) -> str:
     return " OR ".join(seen)
 
 
-def _is_spoiler_blocked(card: dict[str, Any], season: int | None, episode: int | None) -> bool:
-    """Block future-season / future-episode Fact Cards from leaking into earlier episodes."""
-    if not season or season <= 0:
+def _season_matches(item_season: int, query_season: int | None, *, is_sports: bool) -> bool:
+    """3-tier scope filter: Sports uses exact year + permanent (0); TV uses cumulative <= S + permanent (0)."""
+    q_season = parse_season_int(query_season)
+    if q_season <= 0:
+        return True
+    i_season = parse_season_int(item_season)
+    if i_season <= 0:
+        return True
+    if is_sports:
+        return i_season == q_season
+    return i_season <= q_season
+
+
+def _is_spoiler_blocked(
+    card: dict[str, Any],
+    season: int | None,
+    episode: int | None,
+    *,
+    is_sports: bool = False,
+) -> bool:
+    """Block future-season/episode Fact Cards for TV, and non-matching year Fact Cards for Sports."""
+    q_season = parse_season_int(season)
+    if q_season <= 0:
         return False
-    c_season = int(card.get("season_from") or 0)
+    c_season = parse_season_int(card.get("season_from"))
     c_ep = int(card.get("episode_from") or 0)
     if c_season <= 0:
         return False
-    if c_season > season:
+    if is_sports:
+        return c_season != q_season
+    if c_season > q_season:
         return True
-    if c_season == season and episode and episode > 0 and c_ep > episode:
+    if c_season == q_season and episode and episode > 0 and c_ep > episode:
         return True
     return False
 
@@ -169,6 +191,7 @@ def retrieve_fact_cards(
     *,
     season: int | None = None,
     episode: int | None = None,
+    is_sports: bool = False,
     top_k: int = 3,
     embed_fn: Callable[[list[str]], dict[str, Any] | None] | None = None,
     force_vectors: bool = False,
@@ -202,7 +225,7 @@ def retrieve_fact_cards(
                 "summary": r["summary"],
                 "trust_tier": r["trust_tier"],
             }
-            if not _is_spoiler_blocked(card, season, episode):
+            if not _is_spoiler_blocked(card, season, episode, is_sports=is_sports):
                 eligible[card["id"]] = card
 
         if not eligible:
@@ -411,6 +434,9 @@ def build_context_pack(
             if t_row and "parent_title_key" in t_row.keys()
             else ""
         )
+        is_sports = title_key.startswith("sports:") or (
+            t_row is not None and str(t_row["media_type"] or "").strip().lower() in ("sports", "sports_event")
+        )
         key_order = [title_key] + ([parent_key] if parent_key and parent_key != title_key else [])
 
         e_rows = []
@@ -427,14 +453,17 @@ def build_context_pack(
                 SELECT * FROM entities
                 WHERE title_key = ? AND stale = 0
                   AND trust_tier IN ('pinned', 'metadata', 'human_sub', 'external_structured', 'promoted')
-                ORDER BY prominence DESC, canonical_name ASC;
+                ORDER BY season DESC, prominence DESC, canonical_name ASC;
                 """,
                 (tk,),
             ).fetchall()
             kept_eids: set[int] = set()
             for row in cur_e:
+                row_season = int(row["season"] or 0) if "season" in row.keys() else 0
+                if not _season_matches(row_season, season, is_sports=is_sports):
+                    continue
                 norm_n = str(row["canonical_name"]).lower()
-                if tk_idx > 0 and norm_n in seen_ent_names:
+                if norm_n in seen_ent_names:
                     continue
                 seen_ent_names.add(norm_n)
                 kept_eids.add(int(row["id"]))
@@ -454,13 +483,16 @@ def build_context_pack(
                 WHERE title_key = ? AND target_lang = ? AND stale = 0
                   AND trust_tier IN ('pinned', 'metadata', 'human_sub', 'external_structured', 'promoted')
                   AND (source_lang = '' OR source_lang = ?)
-                ORDER BY source_term ASC;
+                ORDER BY season DESC, source_term ASC;
                 """,
                 (tk, t_lang, s_lang),
             ).fetchall()
             for grow in cur_g:
+                row_season = int(grow["season"] or 0) if "season" in grow.keys() else 0
+                if not _season_matches(row_season, season, is_sports=is_sports):
+                    continue
                 gkey = (str(grow["source_term"]).lower(), str(grow["target_lang"]))
-                if tk_idx > 0 and gkey in seen_gl_keys:
+                if gkey in seen_gl_keys:
                     continue
                 seen_gl_keys.add(gkey)
                 g_rows.append(grow)
@@ -470,13 +502,16 @@ def build_context_pack(
                 SELECT * FROM register_rules
                 WHERE title_key = ? AND target_lang = ? AND stale = 0
                   AND trust_tier IN ('pinned', 'metadata', 'human_sub', 'external_structured', 'promoted')
-                ORDER BY from_entity ASC, to_entity ASC;
+                ORDER BY season DESC, from_entity ASC, to_entity ASC;
                 """,
                 (tk, t_lang),
             ).fetchall()
             for rrow in cur_r:
+                row_season = int(rrow["season"] or 0) if "season" in rrow.keys() else 0
+                if not _season_matches(row_season, season, is_sports=is_sports):
+                    continue
                 rkey = (str(rrow["from_entity"]).lower(), str(rrow["to_entity"]).lower(), str(rrow["target_lang"]))
-                if tk_idx > 0 and rkey in seen_reg_keys:
+                if rkey in seen_reg_keys:
                     continue
                 seen_reg_keys.add(rkey)
                 r_rows.append(rrow)
@@ -572,6 +607,7 @@ def build_context_pack(
         matched_names,
         season=season,
         episode=episode,
+        is_sports=is_sports,
         top_k=3,
         embed_fn=embed_fn,
     )
@@ -583,6 +619,7 @@ def build_context_pack(
             matched_names,
             season=season,
             episode=episode,
+            is_sports=is_sports,
             top_k=3,
             embed_fn=embed_fn,
         )

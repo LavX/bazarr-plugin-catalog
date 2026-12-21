@@ -334,7 +334,19 @@ class ContextSourcesPluginImpl(ExtensionPlugin):
             or media_identity.get("original_lang")
             or "en"
         )
-        season = opts.get("season") if opts.get("season") is not None else media_identity.get("season")
+        raw_season = opts.get("season") if opts.get("season") is not None else media_identity.get("season")
+        season: int | None = None
+        if isinstance(raw_season, int) and not isinstance(raw_season, bool) and raw_season > 0:
+            season = raw_season
+        elif isinstance(raw_season, str) and raw_season.strip():
+            s_digits = raw_season.strip()
+            if s_digits.isdigit() and int(s_digits) > 0:
+                season = int(s_digits)
+            else:
+                import re
+                m_yr = re.search(r"\b(19\d{2}|20\d{2}|2100)\b", s_digits)
+                if m_yr:
+                    season = int(m_yr.group(1))
 
         all_entities: list[dict[str, Any]] = []
         all_glossary: list[dict[str, Any]] = []
@@ -357,7 +369,7 @@ class ContextSourcesPluginImpl(ExtensionPlugin):
         if need_wikidata:
             try:
                 wd = (
-                    fetch_wikidata_sports(client, media_identity, source_lang=source_lang, target_lang=target_lang)
+                    fetch_wikidata_sports(client, media_identity, source_lang=source_lang, target_lang=target_lang, season=season)
                     if is_sports
                     else fetch_wikidata(client, media_identity, source_lang=source_lang, target_lang=target_lang)
                 )
@@ -380,6 +392,7 @@ class ContextSourcesPluginImpl(ExtensionPlugin):
                                 "gender": _normalize_gender(e.get("gender")),
                                 "role": "",
                                 "short_desc": "",
+                                "season": int(e.get("season") or 0),
                                 "trust_tier": "external_structured",
                                 "aliases": e.get("aliases") or [],
                                 "source_kind": "wikidata",
@@ -396,7 +409,7 @@ class ContextSourcesPluginImpl(ExtensionPlugin):
         if "thesportsdb" in requested_set and cfg["enable_thesportsdb"]:
             tsdb_key = str(sec.get("thesportsdb_api_key") or "").strip()
             try:
-                tsdb = fetch_thesportsdb(client, media_identity, api_key=tsdb_key)
+                tsdb = fetch_thesportsdb(client, media_identity, api_key=tsdb_key, season=season)
                 if tsdb.get("found"):
                     sources_used.append("thesportsdb")
                     licenses.add("TheSportsDB API")

@@ -447,6 +447,76 @@ class ContextSourcesSecurityAndAdapterTests(unittest.TestCase):
         self.assertTrue(cleaned.startswith("Formula One (F1) is the highest class of worldwide racing."))
         self.assertIn("Stray brackets should never leak.", cleaned)
 
+    def test_sports_year_aware_enrichment_tags_season_correctly(self):
+        seen_paths: list[str] = []
+
+        def transport(_method, _scheme, host, _port, path, _headers, _body, _timeout):
+            seen_paths.append(f"{host}{path}")
+            if host == "www.wikidata.org":
+                if "action=wbsearchentities" in path and "2024" in path:
+                    return 200, {}, json.dumps({"search": [{"id": "Q115942024"}]}).encode()
+                if "action=wbsearchentities" in path:
+                    return 200, {}, json.dumps({"search": [{"id": "Q1968"}]}).encode()
+                if "ids=Q1968" in path:
+                    return 200, {}, json.dumps({
+                        "entities": {
+                            "Q1968": {
+                                "labels": {"en": {"value": "Formula One"}},
+                                "aliases": {"en": [{"value": "F1"}]},
+                                "claims": {"P664": [{"mainsnak": {"datavalue": {"value": {"id": "Q179412"}}}}]},
+                                "sitelinks": {"enwiki": {"title": "Formula One"}},
+                            }
+                        }
+                    }).encode()
+                if "ids=Q115942024" in path:
+                    return 200, {}, json.dumps({
+                        "entities": {
+                            "Q115942024": {
+                                "claims": {"P710": [{"mainsnak": {"datavalue": {"value": {"id": "Q9992024"}}}}]},
+                            }
+                        }
+                    }).encode()
+                if "wbgetentities" in path:
+                    return 200, {}, json.dumps({
+                        "entities": {
+                            "Q179412": {"labels": {"en": {"value": "FIA"}}, "aliases": {}},
+                            "Q9992024": {"labels": {"en": {"value": "Sergio Perez"}}, "aliases": {}},
+                        }
+                    }).encode()
+            if host == "www.thesportsdb.com":
+                if "search_all_teams.php" in path:
+                    return 200, {}, json.dumps({
+                        "teams": [{
+                            "idTeam": "101",
+                            "idLeague": "4370",
+                            "strTeam": "Red Bull Racing",
+                            "strStadium": "Milton Keynes Factory",
+                        }]
+                    }).encode()
+                if "lookup_all_players.php" in path:
+                    return 200, {}, json.dumps({
+                        "player": [{"strPlayer": "Max Verstappen", "strPosition": "Driver", "strGender": "Male"}]
+                    }).encode()
+                return 200, {}, b"{}"
+            return 404, {}, b"{}"
+
+        from cs_http import HardenedHttpClient
+
+        plugin = self.mod.ContextSourcesPluginImpl(http_client=HardenedHttpClient(transport=transport))
+        bundle = plugin.fetch_bundle(
+            {"media_type": "sports", "entity": "league", "title": "Formula 1"},
+            "en",
+            {"sources": ["wikidata", "thesportsdb"], "season": 2024},
+        )
+        self.assertTrue(any("2024" in p and "wbsearchentities" in p for p in seen_paths))
+        by_name = {e["name"]: e for e in bundle["entities"]}
+        self.assertEqual(by_name["Formula One"]["season"], 0)
+        self.assertEqual(by_name["FIA"]["season"], 0)
+        self.assertEqual(by_name["Sergio Perez"]["season"], 2024)
+        self.assertEqual(by_name["Red Bull Racing"]["season"], 2024)
+        self.assertEqual(by_name["Max Verstappen"]["season"], 2024)
+        self.assertEqual(by_name["Milton Keynes Factory"]["season"], 0)
+
     def test_sdk_loopback_conformance(self):
         from bazarr_plugin_sdk.testing import LoopbackHost
 

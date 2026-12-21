@@ -14,6 +14,9 @@
     models: [],
     activeTab: "entities",
     editing: null,
+    selectedScope: 0,
+    scopeAutoInitialized: false,
+    customScopes: [],
   };
 
   function el(id) {
@@ -104,19 +107,60 @@
     var m = (state.data && state.data.media) || {};
     var mt = String(state.mediaType || m.media_type || "").toLowerCase();
     var ent = String(state.mediaEntity || m.entity || "").toLowerCase();
-    return mt === "sports" && ent === "league";
+    var sk = String(m.source_kind || "").toLowerCase();
+    return (mt === "sports" && ent === "league") || (mt === "source" && sk === "league");
   }
 
   function isSportsEventTarget() {
     var m = (state.data && state.data.media) || {};
     var mt = String(state.mediaType || m.media_type || "").toLowerCase();
     var ent = String(state.mediaEntity || m.entity || "").toLowerCase();
-    return mt === "sports_event" || (mt === "sports" && ent !== "league");
+    var sk = String(m.source_kind || "").toLowerCase();
+    return mt === "sports_event" || (mt === "sports" && ent !== "league") || (mt === "source" && sk === "sports_event");
+  }
+
+  function isSeriesOrEpisodeTarget() {
+    var m = (state.data && state.data.media) || {};
+    var mt = String(state.mediaType || m.media_type || "").toLowerCase();
+    var sk = String(m.source_kind || "").toLowerCase();
+    return mt === "series" || mt === "episode" || mt === "source_group" || (mt === "source" && (sk === "show" || sk === "episode"));
+  }
+
+  function supportsScopeBar() {
+    return isSportsLeagueTarget() || isSportsEventTarget() || isSeriesOrEpisodeTarget();
+  }
+
+  function formatScopePill(seasonVal) {
+    var n = Number(seasonVal || 0);
+    if (!n || n <= 0) return "";
+    if (isSportsLeagueTarget() || isSportsEventTarget() || n >= 1900) {
+      return String(n);
+    }
+    return "S" + String(n);
+  }
+
+  function matchesSelectedScope(itemSeason) {
+    var sel = Number(state.selectedScope || 0);
+    if (!sel || sel <= 0) return true;
+    var s = Number(itemSeason || 0);
+    if (!s || s <= 0) return true;
+    if (isSportsLeagueTarget() || isSportsEventTarget()) {
+      return s === sel;
+    }
+    return s <= sel;
   }
 
   function friendlyMediaKind(kind) {
+    var m = (state.data && state.data.media) || {};
+    var sk = String(m.source_kind || "").toLowerCase();
     var low = String(kind || "").toLowerCase();
-    if (low === "source") return "Local library";
+    if (low === "source") {
+      if (sk === "league") return "Sports League";
+      if (sk === "sports_event") return "Sports Event";
+      if (sk === "show") return "Series";
+      if (sk === "episode") return "Episode";
+      return "Local library";
+    }
     if (low === "movie") return "Movie";
     if (low === "series") return "Series";
     if (low === "episode") return "Episode";
@@ -193,6 +237,90 @@
     btn.type = "button";
     btn.addEventListener("click", onClick);
     return btn;
+  }
+
+  function renderScopeBar() {
+    var bar = el("scope-bar");
+    var lbl = el("scope-bar-label");
+    var sel = el("scope-select");
+    var hint = el("scope-hint");
+    if (!bar || !sel) return;
+
+    var show = supportsScopeBar();
+    bar.classList.toggle("hidden", !show);
+    if (!show) {
+      state.selectedScope = 0;
+      return;
+    }
+
+    var data = state.data || {};
+    var isSportsAny = isSportsLeagueTarget() || isSportsEventTarget();
+    var activeSeason = Number(data.active_season || 0);
+    if (!state.scopeAutoInitialized && activeSeason > 0) {
+      state.selectedScope = activeSeason;
+      state.scopeAutoInitialized = true;
+    } else if (!state.scopeAutoInitialized) {
+      state.scopeAutoInitialized = true;
+    }
+
+    lbl.textContent = isSportsAny ? "Year" : "Scope";
+    var rawAvail = Array.isArray(data.available_seasons) ? data.available_seasons : [];
+    var seen = {};
+    var opts = [];
+    function pushOpt(v) {
+      var n = Number(v || 0);
+      if (n > 0 && !seen[n]) {
+        seen[n] = true;
+        opts.push(n);
+      }
+    }
+    for (var i = 0; i < rawAvail.length; i++) pushOpt(rawAvail[i]);
+    for (var j = 0; j < state.customScopes.length; j++) pushOpt(state.customScopes[j]);
+    if (state.selectedScope > 0) pushOpt(state.selectedScope);
+    if (isSportsAny) {
+      pushOpt(2025);
+      pushOpt(2024);
+      opts.sort(function (a, b) { return b - a; });
+    } else {
+      opts.sort(function (a, b) { return a - b; });
+    }
+
+    clearNode(sel);
+    var allOpt = make("option", "", isSportsAny ? "All years" : "All seasons");
+    allOpt.value = "0";
+    sel.appendChild(allOpt);
+    for (var k = 0; k < opts.length; k++) {
+      var val = opts[k];
+      var o = make("option", "", isSportsAny ? String(val) : "Season " + String(val));
+      o.value = String(val);
+      sel.appendChild(o);
+    }
+    var customOpt = make("option", "", isSportsAny ? "Custom year..." : "Custom season...");
+    customOpt.value = "__custom__";
+    sel.appendChild(customOpt);
+    sel.value = String(state.selectedScope || 0);
+
+    var customIn = el("scope-custom-input");
+    if (customIn) {
+      customIn.placeholder = isSportsAny ? "e.g. 2026" : "e.g. 3";
+      customIn.min = isSportsAny ? "1900" : "1";
+      customIn.max = isSportsAny ? "2100" : "99";
+    }
+    var factSeasonIn = el("fact-season");
+    if (factSeasonIn && document.activeElement !== factSeasonIn) {
+      factSeasonIn.value = String(state.selectedScope || 0);
+    }
+    if (hint) {
+      if (state.selectedScope > 0) {
+        hint.textContent = isSportsAny
+          ? "Permanent + " + state.selectedScope + " roster (also sent to Enrich)"
+          : "Permanent + S1 to S" + state.selectedScope;
+      } else {
+        hint.textContent = isSportsAny
+          ? "Showing all years"
+          : "Showing all seasons";
+      }
+    }
   }
 
   async function refreshEntries() {
@@ -341,10 +469,7 @@
       driftBanner.classList.add("hidden");
     }
 
-    var isSeries =
-      state.mediaType === "series" ||
-      state.mediaType === "source_group" ||
-      media.media_type === "series";
+    var isSeries = isSeriesOrEpisodeTarget();
     el("prescan-section").classList.toggle("hidden", !isSeries);
 
     if (isSeries) {
@@ -368,6 +493,7 @@
     var sourcesAvail = Boolean(data.sources_available);
     el("sources-unavailable-note").classList.toggle("hidden", sourcesAvail);
     el("sources-controls").classList.toggle("hidden", !sourcesAvail);
+    renderScopeBar();
   }
 
   function renderEditForm(itemType, item) {
@@ -490,7 +616,8 @@
   function renderEntities() {
     var container = el("entities-list");
     clearNode(container);
-    var items = (state.data && state.data.entities) || [];
+    var allItems = (state.data && state.data.entities) || [];
+    var items = allItems.filter(function (it) { return matchesSelectedScope(it.season); });
     el("count-entities").textContent = items.length + " items";
     if (!items.length) {
       container.appendChild(make("div", "list-empty", "No entities stored for this title yet."));
@@ -525,6 +652,8 @@
         }
         var badges = make("div", "badge-row");
         if (item.inherited) badges.appendChild(makeBadge("League", "inherited"));
+        var entScope = formatScopePill(item.season);
+        if (entScope) badges.appendChild(makeBadge(entScope, "scope"));
         badges.appendChild(makeBadge(item.trust_tier, item.trust_tier));
         if (item.provenance && item.provenance.source_kind) {
           badges.appendChild(makeBadge(item.provenance.source_kind, ""));
@@ -555,7 +684,8 @@
   function renderGlossary() {
     var container = el("glossary-list");
     clearNode(container);
-    var items = (state.data && state.data.glossary) || [];
+    var allItems = (state.data && state.data.glossary) || [];
+    var items = allItems.filter(function (it) { return matchesSelectedScope(it.season); });
     el("count-glossary").textContent = items.length + " items";
     if (!items.length) {
       container.appendChild(make("div", "list-empty", "No glossary rules stored yet."));
@@ -579,6 +709,8 @@
 
         var badges = make("div", "badge-row");
         if (item.inherited) badges.appendChild(makeBadge("League", "inherited"));
+        var glScope = formatScopePill(item.season);
+        if (glScope) badges.appendChild(makeBadge(glScope, "scope"));
         badges.appendChild(makeBadge(item.trust_tier, item.trust_tier));
         if (item.dnt) badges.appendChild(makeBadge("DNT", ""));
         if (item.provenance && item.provenance.source_kind) badges.appendChild(makeBadge(item.provenance.source_kind, ""));
@@ -606,7 +738,8 @@
   function renderRegisters() {
     var container = el("registers-list");
     clearNode(container);
-    var items = (state.data && state.data.registers) || [];
+    var allItems = (state.data && state.data.registers) || [];
+    var items = allItems.filter(function (it) { return matchesSelectedScope(it.season); });
     el("count-registers").textContent = items.length + " items";
     if (!items.length) {
       container.appendChild(make("div", "list-empty", "No pairwise address register rules stored yet."));
@@ -627,6 +760,8 @@
         main.appendChild(make("div", "row-secondary", sub.join(", ")));
 
         var badges = make("div", "badge-row");
+        var regScope = formatScopePill(item.season);
+        if (regScope) badges.appendChild(makeBadge(regScope, "scope"));
         badges.appendChild(makeBadge(item.trust_tier, item.trust_tier));
         main.appendChild(badges);
 
@@ -648,7 +783,8 @@
   function renderFactCards() {
     var container = el("facts-list");
     clearNode(container);
-    var items = (state.data && state.data.fact_cards) || [];
+    var allItems = (state.data && state.data.fact_cards) || [];
+    var items = allItems.filter(function (it) { return matchesSelectedScope(it.season || it.season_from); });
     el("count-facts").textContent = items.length + " items";
     if (!items.length) {
       container.appendChild(make("div", "list-empty", "No lore Fact Cards stored yet."));
@@ -665,11 +801,10 @@
         var main = make("div", "row-main");
         main.appendChild(make("div", "row-primary", item.summary));
         var badges = make("div", "badge-row");
+        var fcScope = formatScopePill(item.season || item.season_from);
+        if (fcScope) badges.appendChild(makeBadge(fcScope, "scope"));
         badges.appendChild(makeBadge(item.trust_tier, item.trust_tier));
         badges.appendChild(makeBadge(item.category, ""));
-        if (item.season_from) {
-          badges.appendChild(makeBadge("S" + String(item.season_from).padStart(2, "0") + "+", ""));
-        }
         if (item.provenance && item.provenance.source_kind) {
           badges.appendChild(makeBadge(item.provenance.source_kind, ""));
         }
@@ -693,7 +828,11 @@
   function renderInbox() {
     var container = el("inbox-list");
     clearNode(container);
-    var items = (state.data && state.data.review_inbox) || [];
+    var allItems = (state.data && state.data.review_inbox) || [];
+    var items = allItems.filter(function (it) {
+      var p = it.payload || {};
+      return matchesSelectedScope(p.season || p.season_from);
+    });
     el("count-inbox").textContent = items.length + " pending";
     if (!items.length) {
       container.appendChild(make("div", "list-empty", "No pending candidates in Review Inbox."));
@@ -705,6 +844,9 @@
         var main = make("div", "row-main");
         main.appendChild(make("div", "row-primary", item.summary));
         var badges = make("div", "badge-row");
+        var inboxPayload = item.payload || {};
+        var inboxScope = formatScopePill(inboxPayload.season || inboxPayload.season_from);
+        if (inboxScope) badges.appendChild(makeBadge(inboxScope, "scope"));
         badges.appendChild(makeBadge(item.item_type, ""));
         var prov = item.provenance || {};
         if (prov.origin) badges.appendChild(makeBadge(prov.origin, ""));
@@ -854,6 +996,9 @@
       write: !dryRun,
       extract_candidates: !dryRun && el("tr-extract").checked,
     };
+    if (state.selectedScope > 0) {
+      payload.season = state.selectedScope;
+    }
     var connId = el("tr-connection").value;
     if (connId) {
       payload.connection_id = connId;
@@ -1111,6 +1256,9 @@
     if (rawId) {
       payload.anilist_id = rawId;
     }
+    if (state.selectedScope > 0) {
+      payload.season = state.selectedScope;
+    }
     try {
       setEnrichProgress(true, "Starting enrichment...", 10);
       var res = await callRpc("enrich", payload);
@@ -1175,6 +1323,39 @@
     el("btn-drift-rebind").addEventListener("click", function () { resolveDrift("rebind"); });
     el("btn-drift-reset").addEventListener("click", function () { resolveDrift("reset"); });
 
+    var scopeSel = el("scope-select");
+    var scopeCustomIn = el("scope-custom-input");
+    var scopeApplyBtn = el("btn-scope-apply");
+    if (scopeSel && scopeCustomIn && scopeApplyBtn) {
+      scopeSel.addEventListener("change", function () {
+        if (scopeSel.value === "__custom__") {
+          scopeCustomIn.classList.remove("hidden");
+          scopeApplyBtn.classList.remove("hidden");
+          scopeCustomIn.focus();
+          return;
+        }
+        scopeCustomIn.classList.add("hidden");
+        scopeApplyBtn.classList.add("hidden");
+        state.selectedScope = parseInt(scopeSel.value || "0", 10) || 0;
+        renderAll();
+      });
+      scopeApplyBtn.addEventListener("click", function () {
+        var val = parseInt(scopeCustomIn.value || "0", 10) || 0;
+        if (val > 0) {
+          if (state.customScopes.indexOf(val) === -1) {
+            state.customScopes.push(val);
+          }
+          state.selectedScope = val;
+        } else {
+          state.selectedScope = 0;
+        }
+        scopeCustomIn.value = "";
+        scopeCustomIn.classList.add("hidden");
+        scopeApplyBtn.classList.add("hidden");
+        renderAll();
+      });
+    }
+
     el("btn-add-entity").addEventListener("click", function () {
       var name = el("ent-name").value.trim();
       if (!name) return;
@@ -1183,6 +1364,7 @@
         entity_type: el("ent-type").value,
         gender: el("ent-gender").value,
         role: el("ent-role").value.trim(),
+        season: state.selectedScope || 0,
       });
       el("ent-name").value = "";
       el("ent-role").value = "";
@@ -1198,6 +1380,7 @@
         source_lang: el("gl-src-lang").value.trim(),
         target_lang: tgtLang,
         dnt: el("gl-dnt").checked,
+        season: state.selectedScope || 0,
       });
       el("gl-source").value = "";
       el("gl-target").value = "";
@@ -1214,6 +1397,7 @@
         to_entity: toE,
         target_lang: lang,
         register: el("reg-value").value,
+        season: state.selectedScope || 0,
       });
       el("reg-from").value = "";
       el("reg-to").value = "";
@@ -1222,9 +1406,10 @@
     el("btn-add-fact").addEventListener("click", function () {
       var sum = el("fact-summary").value.trim();
       if (!sum) return;
+      var explicitSeason = parseInt(el("fact-season").value || "0", 10) || 0;
       runReview("add", "fact_card", null, {
         category: el("fact-cat").value,
-        season_from: parseInt(el("fact-season").value || "0", 10) || 0,
+        season_from: explicitSeason || state.selectedScope || 0,
         summary: sum,
       });
       el("fact-summary").value = "";

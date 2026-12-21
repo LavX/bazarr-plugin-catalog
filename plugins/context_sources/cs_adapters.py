@@ -844,6 +844,7 @@ def fetch_wikidata_sports(
     *,
     source_lang: str = "en",
     target_lang: str = "en",
+    season: int | None = None,
 ) -> dict[str, Any]:
     """Fetch multilingual sports league, team, and venue labels strictly from www.wikidata.org:443."""
     query_title = str(media_identity.get("title") or "").strip()
@@ -891,7 +892,8 @@ def fetch_wikidata_sports(
             sitelinks[sl_key[:-4]] = str(sl_val["title"])
 
     # Collect linked teams (P1923), participants/athletes (P710), venues (P276, P115), organizer (P664), sport (P641).
-    child_specs: list[tuple[str, str]] = []
+    # Tuple format: (qid, entity_type, season_year) where 0 = timeless/permanent.
+    child_specs: list[tuple[str, str, int]] = []
     for prop, etype in (
         ("P1923", "team"),
         ("P710", "athlete"),
@@ -904,12 +906,12 @@ def fetch_wikidata_sports(
             dv = ((stmt.get("mainsnak") or {}).get("datavalue") or {}).get("value") or {}
             cid = str(dv.get("id") or "").strip()
             if cid and cid.startswith("Q"):
-                child_specs.append((cid, etype))
+                child_specs.append((cid, etype, 0))
 
     entities: list[dict[str, Any]] = []
     glossary: list[dict[str, Any]] = []
 
-    # Always emit the root sports league/competition entity with official aliases (e.g. F1, Formula 1).
+    # Always emit the root sports league/competition entity with official aliases (e.g. F1, Formula 1) at season=0.
     root_labels = root_ent.get("labels") or {}
     root_aliases_map = root_ent.get("aliases") or {}
     root_src = _clean_sports_term((root_labels.get(src_l) or root_labels.get("en") or {}).get("value"))
@@ -932,15 +934,25 @@ def fetch_wikidata_sports(
             "canonical_name": root_src,
             "entity_type": "org",
             "gender": "",
+            "season": 0,
             "aliases": root_aliases[:8],
         })
 
-    # If the root competition has fewer than 3 team/athlete claims, do one bounded recent-season lookup (e.g. 2025 Formula One).
-    if len([c for c in child_specs if c[1] in ("team", "athlete")]) < 3 and root_src:
-        for yr in ("2025", "2024"):
+    # Season-scoped lookup: when an explicit year is requested (e.g. 2024 or 2025), query that exact year;
+    # otherwise fall back to recent seasons (2025, 2024) only when the root has < 3 team/athlete claims.
+    explicit_year = int(season) if (isinstance(season, int) and not isinstance(season, bool) and 1900 <= season <= 2100) else 0
+    years_to_probe: list[int] = []
+    if explicit_year:
+        years_to_probe = [explicit_year]
+    elif len([c for c in child_specs if c[1] in ("team", "athlete")]) < 3 and root_src:
+        years_to_probe = [2025, 2024]
+
+    if years_to_probe and (root_src or query_title):
+        season_base = root_src or query_title
+        for yr in years_to_probe:
             s_qs = urllib.parse.urlencode({
                 "action": "wbsearchentities",
-                "search": f"{yr} {root_src}"[:100],
+                "search": f"{yr} {season_base}"[:100],
                 "language": src_l,
                 "limit": "2",
                 "format": "json",
@@ -968,7 +980,9 @@ def fetch_wikidata_sports(
                     dv = ((stmt.get("mainsnak") or {}).get("datavalue") or {}).get("value") or {}
                     cid = str(dv.get("id") or "").strip()
                     if cid and cid.startswith("Q"):
-                        child_specs.append((cid, etype))
+                        # Keep organizer timeless (0); scope season-specific teams/athletes/events to yr.
+                        tag_year = 0 if etype == "org" else yr
+                        child_specs.append((cid, etype, tag_year))
                         added_season += 1
             if added_season >= 3:
                 break
@@ -979,14 +993,21 @@ def fetch_wikidata_sports(
             "target_term": root_tgt,
             "source_lang": src_l,
             "target_lang": tgt_l,
+            "season": 0,
             "trust_tier": "external_structured",
             "source_kind": "wikidata",
             "license_info": "CC0 1.0",
         })
 
     if child_specs:
-        unique_qids = list(dict.fromkeys(cid for cid, _ in child_specs))[:30]
-        type_by_qid = dict(child_specs)
+        unique_qids = list(dict.fromkeys(cid for cid, _, _ in child_specs))[:30]
+        type_by_qid: dict[str, str] = {}
+        season_by_qid: dict[str, int] = {}
+        for cid, etype, yr_tag in child_specs:
+            type_by_qid.setdefault(cid, etype)
+            # Keep timeless (0) if root already linked it; otherwise use season year tag.
+            if cid not in season_by_qid:
+                season_by_qid[cid] = yr_tag
         c_qs = urllib.parse.urlencode({
             "action": "wbgetentities",
             "ids": "|".join(unique_qids),
@@ -1015,10 +1036,12 @@ def fetch_wikidata_sports(
                         if av and av.lower() not in seen_sf:
                             aliases.append({"lang": lcode, "surface_form": av})
                             seen_sf.add(av.lower())
+                ent_season = season_by_qid.get(cid, 0)
                 entities.append({
                     "canonical_name": cname,
                     "entity_type": type_by_qid.get(cid, "team"),
                     "gender": "",
+                    "season": ent_season,
                     "aliases": aliases[:8],
                 })
                 tgt_lbl = _clean_sports_term((lbls.get(tgt_l) or {}).get("value"))
@@ -1028,6 +1051,7 @@ def fetch_wikidata_sports(
                         "target_term": tgt_lbl,
                         "source_lang": src_l,
                         "target_lang": tgt_l,
+                        "season": ent_season,
                         "trust_tier": "external_structured",
                         "source_kind": "wikidata",
                         "license_info": "CC0 1.0",
@@ -1050,11 +1074,13 @@ def fetch_thesportsdb(
     media_identity: dict[str, Any],
     *,
     api_key: str = "",
+    season: int | None = None,
 ) -> dict[str, Any]:
     """Fetch sports league teams, alternate names, and stadiums strictly from www.thesportsdb.com:443."""
     query = str(media_identity.get("title") or "").strip()
     if not query:
         return {"source": "thesportsdb", "found": False, "entities": [], "warnings": ["thesportsdb_missing_title"]}
+    roster_season = int(season) if (isinstance(season, int) and not isinstance(season, bool) and 1900 <= season <= 2100) else 0
 
     key = (api_key or "").strip() or "123"
     encoded_key = urllib.parse.quote(key, safe="")
@@ -1114,6 +1140,7 @@ def fetch_thesportsdb(
             "gender": "",
             "role": role,
             "short_desc": "",
+            "season": roster_season,
             "trust_tier": "external_structured",
             "aliases": aliases[:6],
             "source_kind": "thesportsdb",
@@ -1129,6 +1156,7 @@ def fetch_thesportsdb(
                 "gender": "",
                 "role": f"Home venue ({tname})"[:60],
                 "short_desc": "",
+                "season": 0,
                 "trust_tier": "external_structured",
                 "aliases": [],
                 "source_kind": "thesportsdb",
@@ -1158,6 +1186,7 @@ def fetch_thesportsdb(
                     "gender": str(p.get("strGender") or "").strip().lower() if str(p.get("strGender") or "").strip().lower() in ("male", "female") else "",
                     "role": role_str[:80],
                     "short_desc": "",
+                    "season": roster_season,
                     "trust_tier": "external_structured",
                     "aliases": [],
                     "source_kind": "thesportsdb",

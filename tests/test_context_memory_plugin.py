@@ -1026,13 +1026,12 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
             "set_title_meta", {}, {}, ctx, target=league_target, params={"title": "Formula 1", "sport": "Motorsport"}
         )
         self.assertTrue(meta_res["ok"] and meta_res["title"] == "Formula 1" and meta_res["sport"] == "Motorsport")
-        self.assertEqual(len(media_calls), 0)  # NEVER called host.media.get_item for league!
 
+        # Older host returns event item without entity="league": guard rejects it and preserves stored league metadata!
         lg_ent = self.plugin.run_action("entries", {}, {}, ctx, target=league_target, params={})
         self.assertEqual(lg_ent["title_key"], "sports:league:2:10")
         self.assertEqual(lg_ent["title"], "Formula 1")
         self.assertEqual(lg_ent["sport"], "Motorsport")
-        self.assertEqual(len(media_calls), 0)
 
         # Seed league memory with team, jargon glossary, and sports_rule fact card
         self.plugin.run_action(
@@ -1058,7 +1057,7 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
         # Event target resolves via host.media.get_item, links league, and overrides "box"
         ev_ent0 = self.plugin.run_action("entries", {}, {}, ctx, target=event_target, params={})
         self.assertEqual(ev_ent0["title_key"], "sports:event:2:10")
-        self.assertEqual(len(media_calls), 1)
+        self.assertGreaterEqual(len(media_calls), 1)
         self.assertEqual(len(ev_ent0["available_leagues"]), 1)
 
         link = self.plugin.run_action(
@@ -1102,6 +1101,186 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
         self.assertTrue(enr["ok"])
         fetch_call = [c for c in sources_calls if c.get("op") == "fetch"][-1]
         self.assertEqual(fetch_call["options"]["sources"], ["wikidata", "thesportsdb"])
+
+    def test_three_tier_scoping_tv_spoilers_sports_years_and_container_sharing(self):
+        # 1. TV Series 3-tier scoping (permanent=0 + S1=1 + S2=2) with spoiler blocking.
+        base_ctx = _FakeCtx(self.data_dir)
+        tv_media = {"media_type": "series", "sonarr_series_id": 55, "tvdb_id": "81189", "title": "Breaking Bad"}
+        tv_key = "series:tvdb:81189"
+        self.plugin.review(
+            {"media": tv_media, "action": "add", "item_type": "entity", "fields": {"name": "Walter White", "role": "Chemistry teacher", "season": 0}},
+            base_ctx,
+        )
+        self.plugin.review(
+            {"media": tv_media, "action": "add", "item_type": "entity", "fields": {"name": "Tuco Salamanca", "role": "Cartel boss", "season": 1}},
+            base_ctx,
+        )
+        self.plugin.review(
+            {"media": tv_media, "action": "add", "item_type": "entity", "fields": {"name": "Gus Fring", "role": "Los Pollos Hermanos", "season": 2}},
+            base_ctx,
+        )
+        self.plugin.review(
+            {"media": tv_media, "action": "add", "item_type": "glossary", "fields": {
+                "source_term": "Los Pollos", "target_term": "Los Pollos", "source_lang": "en", "target_lang": "hu", "dnt": True, "season": 2,
+            }},
+            base_ctx,
+        )
+        self.plugin.review(
+            {"media": tv_media, "action": "add", "item_type": "fact_card", "fields": {
+                "category": "arc", "season_from": 2, "summary": "Gus Fring operates a distribution network behind Los Pollos Hermanos.",
+            }},
+            base_ctx,
+        )
+
+        # Querying Season 1 includes permanent + S1, blocks S2 entity/glossary/fact_card.
+        q_s1 = self.plugin.query({
+            "media": tv_media,
+            "source_lang": "en",
+            "target_lang": "hu",
+            "season": 1,
+            "cues": ["Walter White met Tuco Salamanca and Gus Fring at Los Pollos."],
+        }, base_ctx)
+        s1_names = {c["name"] for c in q_s1["context_pack"]["characters"]}
+        self.assertIn("Walter White", s1_names)
+        self.assertIn("Tuco Salamanca", s1_names)
+        self.assertNotIn("Gus Fring", s1_names)
+        self.assertEqual(q_s1["context_pack"]["glossary"], [])
+        self.assertEqual(q_s1["context_pack"]["notes"], [])
+
+        # Querying Season 2 includes permanent + S1 + S2!
+        q_s2 = self.plugin.query({
+            "media": tv_media,
+            "source_lang": "en",
+            "target_lang": "hu",
+            "season": 2,
+            "cues": ["Walter White met Tuco Salamanca and Gus Fring at Los Pollos."],
+        }, base_ctx)
+        s2_names = {c["name"] for c in q_s2["context_pack"]["characters"]}
+        self.assertIn("Walter White", s2_names)
+        self.assertIn("Tuco Salamanca", s2_names)
+        self.assertIn("Gus Fring", s2_names)
+        self.assertTrue(any(g["source"] == "Los Pollos" for g in q_s2["context_pack"]["glossary"]))
+        self.assertTrue(any("Gus Fring" in n for n in q_s2["context_pack"]["notes"]))
+
+        tv_entries = self.plugin.entries({"title_key": tv_key}, base_ctx)
+        self.assertEqual(tv_entries["available_seasons"], [1, 2])
+
+        # 2. Sports 2024 vs 2025 roster isolation + Sportarr Event auto-linking via host.media.v1.
+        def fake_new_host_media(payload):
+            target = (payload or {}).get("target") or {}
+            mt = target.get("media_type")
+            ent = target.get("entity")
+            tid = target.get("id")
+            if mt == "sports" and ent == "league" and tid == 7:
+                return {"item": {"title": "Formula 1", "entity": "league", "sport": "Motorsport"}}
+            if mt == "sports" and ent != "league" and tid == 701:
+                return {"item": {"title": "2025 Monaco Grand Prix", "entity": "event", "league_id": 7, "sport": "Motorsport", "season": "2025", "year": 2025}}
+            if mt == "source" and ent == "group" and tid == 42:
+                return {"item": {"title": "Dark", "entity": "group", "source_kind": "show", "source_group_id": 42, "tvdb_id": "334824"}}
+            if mt == "source" and ent != "group" and tid == 4201:
+                return {"item": {"title": "Secrets", "source_kind": "episode", "source_group_id": 42, "tvdb_id": "334824", "season_number": 2, "episode_number": 1}}
+            if mt == "source" and ent == "group" and tid == 99:
+                return {"item": {"title": "MotoGP", "entity": "group", "source_kind": "league", "source_group_id": 99, "sport": "Motorsport"}}
+            if mt == "source" and ent != "group" and tid == 9901:
+                return {"item": {"title": "Qatar GP 2025", "source_kind": "sports_event", "source_group_id": 99, "sport": "Motorsport", "year": 2025}}
+            raise RuntimeError("not_found")
+
+        ctx = _FakeCtx(self.data_dir, media_handler=fake_new_host_media)
+        lg_target = {"media_type": "sports", "id": 7, "arr_instance_id": 1, "entity": "league"}
+        ev_target = {"media_type": "sports", "id": 701, "arr_instance_id": 1, "entity": "event"}
+
+        # League auto-hydrates title & sport from host.media.v1!
+        lg_data = self.plugin.run_action("entries", {}, {}, ctx, target=lg_target, params={})
+        self.assertEqual(lg_data["title_key"], "sports:league:1:7")
+        self.assertEqual(lg_data["title"], "Formula 1")
+        self.assertEqual(lg_data["sport"], "Motorsport")
+
+        # Seed permanent (0), 2024, and 2025 rosters on the League.
+        self.plugin.run_action("review", {}, {}, ctx, target=lg_target, params={
+            "action": "add", "item_type": "entity", "fields": {"name": "FIA", "entity_type": "org", "season": 0},
+        })
+        self.plugin.run_action("review", {}, {}, ctx, target=lg_target, params={
+            "action": "add", "item_type": "entity", "fields": {"name": "Sergio Perez", "entity_type": "athlete", "role": "Red Bull 2024", "season": 2024},
+        })
+        self.plugin.run_action("review", {}, {}, ctx, target=lg_target, params={
+            "action": "add", "item_type": "entity", "fields": {"name": "Lewis Hamilton", "entity_type": "athlete", "role": "Mercedes", "season": 2024},
+        })
+        self.plugin.run_action("review", {}, {}, ctx, target=lg_target, params={
+            "action": "add", "item_type": "entity", "fields": {"name": "Lewis Hamilton", "entity_type": "athlete", "role": "Scuderia Ferrari", "season": 2025},
+        })
+        self.plugin.run_action("review", {}, {}, ctx, target=lg_target, params={
+            "action": "add", "item_type": "entity", "fields": {"name": "Kimi Antonelli", "entity_type": "athlete", "role": "Mercedes 2025", "season": 2025},
+        })
+
+        # Event automatically links to sports:league:1:7 and sets active_season=2025!
+        ev_data = self.plugin.run_action("entries", {}, {}, ctx, target=ev_target, params={})
+        self.assertEqual(ev_data["parent_title_key"], "sports:league:1:7")
+        self.assertEqual(ev_data["active_season"], 2025)
+        self.assertEqual(ev_data["available_seasons"], [2024, 2025])
+
+        # Dry-run translate for 2025 Event includes FIA (0) + Kimi Antonelli (2025) + Hamilton Ferrari (2025), NEVER Sergio Perez (2024) or Mercedes role!
+        dry = self.plugin.run_action("translate", {}, {}, ctx, target=ev_target, params={
+            "target_lang": "en",
+            "dry_run": True,
+            "source_cues": ["FIA steward reviews Lewis Hamilton, Kimi Antonelli, and Sergio Perez."],
+        })
+        self.assertTrue(dry["ok"])
+        chars = {c["name"]: c for c in dry["context_pack"]["characters"]}
+        self.assertIn("FIA", chars)
+        self.assertIn("Kimi Antonelli", chars)
+        self.assertIn("Lewis Hamilton", chars)
+        self.assertEqual(chars["Lewis Hamilton"]["role"], "Scuderia Ferrari")
+        self.assertNotIn("Sergio Perez", chars)
+
+        # 3. Local Source TV group and child episode share ONE canonical key!
+        src_grp = {"media_type": "source", "entity": "group", "id": 42}
+        src_ep = {"media_type": "source", "id": 4201}
+        grp_data = self.plugin.run_action("entries", {}, {}, ctx, target=src_grp, params={})
+        ep_data = self.plugin.run_action("entries", {}, {}, ctx, target=src_ep, params={})
+        self.assertEqual(grp_data["title_key"], "series:tvdb:334824")
+        self.assertEqual(ep_data["title_key"], "series:tvdb:334824")
+        self.assertEqual(ep_data["active_season"], 2)
+
+        # 4. Local Source sports league and child sports_event auto-link!
+        src_lg = {"media_type": "source", "entity": "group", "id": 99}
+        src_sev = {"media_type": "source", "id": 9901}
+        slg_data = self.plugin.run_action("entries", {}, {}, ctx, target=src_lg, params={})
+        sev_data = self.plugin.run_action("entries", {}, {}, ctx, target=src_sev, params={})
+        self.assertEqual(slg_data["title_key"], "sports:source_league:99")
+        self.assertEqual(sev_data["title_key"], "sports:source_event:9901")
+        self.assertEqual(sev_data["parent_title_key"], "sports:source_league:99")
+
+        # 5. Backwards-compatible fallback when older host raises not_found on container targets.
+        def failing_old_host(_target):
+            raise RuntimeError("not_found")
+
+        old_ctx = _FakeCtx(self.data_dir, media_handler=failing_old_host)
+        fb = self.plugin.run_action("entries", {}, {}, old_ctx, target=lg_target, params={})
+        self.assertEqual(fb["title_key"], "sports:league:1:7")
+        self.assertEqual(fb["title"], "Formula 1")
+        self.assertEqual(fb["sport"], "Motorsport")
+
+        # 6. Idempotent ALTER TABLE migration on legacy DB missing season columns.
+        import sqlite3
+
+        legacy_dir = Path(self._tmp.name) / "legacy_season_mig"
+        legacy_dir.mkdir(parents=True, exist_ok=True)
+        legacy_db = legacy_dir / "context_memory.sqlite"
+        conn = sqlite3.connect(str(legacy_db))
+        conn.executescript("""
+            CREATE TABLE titles (title_key TEXT PRIMARY KEY, media_type TEXT NOT NULL DEFAULT 'movie', title TEXT NOT NULL DEFAULT '', original_title TEXT NOT NULL DEFAULT '', year INTEGER, original_lang TEXT NOT NULL DEFAULT '', overview TEXT NOT NULL DEFAULT '', tags_json TEXT NOT NULL DEFAULT '[]', tmdb_id TEXT NOT NULL DEFAULT '', tvdb_id TEXT NOT NULL DEFAULT '', imdb_id TEXT NOT NULL DEFAULT '', drift_flagged INTEGER NOT NULL DEFAULT 0, drift_detail TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+            CREATE TABLE entities (id INTEGER PRIMARY KEY AUTOINCREMENT, title_key TEXT NOT NULL, canonical_name TEXT NOT NULL, entity_type TEXT NOT NULL DEFAULT 'person', gender TEXT NOT NULL DEFAULT '', role TEXT NOT NULL DEFAULT '', short_desc TEXT NOT NULL DEFAULT '', prominence REAL NOT NULL DEFAULT 0.0, trust_tier TEXT NOT NULL DEFAULT 'candidate', distinct_episodes_json TEXT NOT NULL DEFAULT '[]', origin TEXT NOT NULL DEFAULT 'metadata', source_kind TEXT NOT NULL DEFAULT '', model_id TEXT NOT NULL DEFAULT '', source_sub_sha256 TEXT NOT NULL DEFAULT '', license_info TEXT NOT NULL DEFAULT '', stale INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(title_key, canonical_name COLLATE NOCASE));
+            CREATE TABLE glossary_rules (id INTEGER PRIMARY KEY AUTOINCREMENT, title_key TEXT NOT NULL, entity_id INTEGER, source_lang TEXT NOT NULL DEFAULT '', target_lang TEXT NOT NULL, source_term TEXT NOT NULL, target_term TEXT NOT NULL DEFAULT '', dnt INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '', trust_tier TEXT NOT NULL DEFAULT 'candidate', origin TEXT NOT NULL DEFAULT 'user', source_kind TEXT NOT NULL DEFAULT '', model_id TEXT NOT NULL DEFAULT '', source_sub_sha256 TEXT NOT NULL DEFAULT '', license_info TEXT NOT NULL DEFAULT '', stale INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(title_key, source_lang, target_lang, source_term COLLATE NOCASE));
+            CREATE TABLE register_rules (id INTEGER PRIMARY KEY AUTOINCREMENT, title_key TEXT NOT NULL, from_entity TEXT NOT NULL, to_entity TEXT NOT NULL, target_lang TEXT NOT NULL, register TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', trust_tier TEXT NOT NULL DEFAULT 'candidate', origin TEXT NOT NULL DEFAULT 'user', source_kind TEXT NOT NULL DEFAULT '', model_id TEXT NOT NULL DEFAULT '', source_sub_sha256 TEXT NOT NULL DEFAULT '', stale INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(title_key, from_entity COLLATE NOCASE, to_entity COLLATE NOCASE, target_lang));
+        """)
+        conn.commit()
+        conn.close()
+        migrated_plugin = self.mod.ContextMemoryStorePlugin(data_dir=legacy_dir)
+        m_store = migrated_plugin._get_store()
+        with m_store.read_conn() as c2:
+            for tbl in ("entities", "glossary_rules", "register_rules"):
+                cols = {r["name"] for r in c2.execute(f"PRAGMA table_info({tbl});").fetchall()}
+                self.assertIn("season", cols)
 
 
 if __name__ == "__main__":

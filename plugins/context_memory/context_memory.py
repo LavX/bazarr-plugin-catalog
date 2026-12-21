@@ -48,6 +48,7 @@ from cm_storage import (  # noqa: E402
     WARN_BYTES,
     ContextMemoryStore,
     canonical_title_key,
+    parse_season_int,
 )
 from cm_subtitles import (  # noqa: E402
     parse_subtitle,
@@ -90,7 +91,7 @@ def _unwrap_request(request: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def _host_target(target: Mapping[str, Any] | None) -> dict[str, Any] | None:
-    """Normalize a panel target for frozen host.media.v1 / host.subtitles.v1 calls."""
+    """Normalize a panel target for host.media.v1 / host.subtitles.v1 calls."""
     if not isinstance(target, Mapping) or target.get("id") is None:
         return None
     mtype = str(target.get("media_type") or "").strip().lower()
@@ -98,6 +99,9 @@ def _host_target(target: Mapping[str, Any] | None) -> dict[str, Any] | None:
     out: dict[str, Any] = {"media_type": host_mtype, "id": target.get("id")}
     if target.get("arr_instance_id") is not None:
         out["arr_instance_id"] = target.get("arr_instance_id")
+    entity = str(target.get("entity") or "").strip().lower()
+    if entity:
+        out["entity"] = entity
     return out
 
 
@@ -335,16 +339,112 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         target: Mapping[str, Any] | None,
         fallback_media: Mapping[str, Any] | None = None,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-        """Resolve media metadata and indexed external subtitles via host.media.v1."""
+        """Resolve media metadata and indexed external subtitles via host.media.v1.
+
+        Supports both leaf targets (movie, episode, sports event, source item) and container
+        targets (series, sports league, source group), while remaining 100% backwards-compatible
+        with older hosts that do not support container targets or additive metadata fields.
+        """
         media = _media_from_target(target, fallback_media)
         subtitles: list[dict[str, Any]] = []
         mtype = str((target or {}).get("media_type") or media.get("media_type") or "").strip().lower()
         entity = str((target or {}).get("entity") or media.get("entity") or "").strip().lower()
 
-        # CRITICAL frozen-host guard: host.media.get_item({"media_type": "sports", "id": ...})
-        # always queries TableSportsEvents (never TableSportsLeagues). For league targets,
-        # never call host.media.get_item; hydrate from stored titles metadata instead.
-        if mtype == "sports" and entity == "league":
+        host = self._host(ctx)
+        host_item_accepted = False
+        host_mtype = "sports" if mtype == "sports_event" else mtype
+        if host is not None and isinstance(target, Mapping) and host_mtype in ("episode", "movie", "series", "sports", "source") and target.get("id") is not None:
+            host_target: dict[str, Any] = {
+                "media_type": host_mtype,
+                "id": target.get("id"),
+            }
+            if target.get("arr_instance_id") is not None:
+                host_target["arr_instance_id"] = target.get("arr_instance_id")
+            if entity:
+                host_target["entity"] = entity
+            try:
+                res = host.media.get_item_sync(host_target, timeout=10.0)
+                item = res.get("item") if isinstance(res, Mapping) else None
+                if isinstance(item, Mapping):
+                    item_entity = str(item.get("entity") or "").strip().lower()
+                    item_source_kind = str(item.get("source_kind") or "").strip().lower()
+                    # Backwards-compat guard: older hosts ignore `entity="league"` on sports and return
+                    # TableSportsEvents instead of TableSportsLeagues. Only accept container responses
+                    # when the host explicitly confirms the container entity/kind.
+                    if host_mtype == "sports" and entity == "league" and item_entity != "league":
+                        item = None
+                    elif host_mtype == "source" and entity == "group" and item_entity != "group" and item_source_kind not in ("show", "league"):
+                        item = None
+
+                if isinstance(item, Mapping):
+                    host_item_accepted = True
+                    if item.get("title") and not media.get("title"):
+                        media["title"] = str(item["title"])
+                    if item.get("year") and not media.get("year"):
+                        media["year"] = item["year"]
+                    if item.get("audio_languages") and not media.get("audio_languages"):
+                        media["audio_languages"] = list(item["audio_languages"])
+                    if item.get("entity") and not media.get("entity"):
+                        media["entity"] = str(item["entity"]).strip().lower()
+                    for id_key in ("tmdb_id", "tvdb_id", "imdb_id"):
+                        val = item.get(id_key)
+                        if val is not None and str(val).strip() not in ("", "0") and not media.get(id_key):
+                            media[id_key] = str(val).strip()
+                    if item.get("series_id") is not None and media.get("series_id") is None:
+                        media["series_id"] = item["series_id"]
+                        media.setdefault("sonarr_series_id", item["series_id"])
+                    if item.get("season_number") is not None and media.get("season_number") is None:
+                        media["season_number"] = item["season_number"]
+                    if item.get("episode_number") is not None and media.get("episode_number") is None:
+                        media["episode_number"] = item["episode_number"]
+                    if item.get("league_id") is not None and media.get("league_id") is None:
+                        media["league_id"] = item["league_id"]
+                    if item.get("sport") and not media.get("sport"):
+                        media["sport"] = str(item["sport"]).strip()
+                    if item.get("season") is not None and media.get("season") is None:
+                        media["season"] = item["season"]
+                    if item.get("source_group_id") is not None and media.get("source_group_id") is None:
+                        media["source_group_id"] = item["source_group_id"]
+                    if item.get("source_kind") and not media.get("source_kind"):
+                        media["source_kind"] = str(item["source_kind"]).strip().lower()
+                    raw_subs = item.get("subtitles")
+                    if isinstance(raw_subs, list):
+                        subtitles = [dict(s) for s in raw_subs if isinstance(s, Mapping)]
+            except Exception:
+                pass
+
+        # Normalize active season/episode fields from host metadata.
+        if media.get("season") is None and media.get("season_number") is not None:
+            media["season"] = parse_season_int(media["season_number"])
+        if media.get("episode") is None and media.get("episode_number") is not None:
+            try:
+                media["episode"] = int(media["episode_number"])
+            except (TypeError, ValueError):
+                pass
+        is_sports_media = (
+            mtype in ("sports", "sports_event")
+            or str(media.get("source_kind") or "").lower() in ("league", "sports_event")
+        )
+        if is_sports_media and parse_season_int(media.get("season")) == 0 and media.get("year"):
+            media["season"] = parse_season_int(media["year"])
+
+        # Auto-link parent league key for Sportarr events and Local Source sports events.
+        eff_entity = str(media.get("entity") or entity).strip().lower()
+        eff_skind = str(media.get("source_kind") or "").strip().lower()
+        if mtype in ("sports", "sports_event") and eff_entity != "league" and media.get("league_id") is not None:
+            lid = str(media["league_id"]).strip()
+            if lid:
+                arr_inst = str(media.get("arr_instance_id") if media.get("arr_instance_id") is not None else "").strip()
+                media["auto_parent_title_key"] = (
+                    f"sports:league:{arr_inst}:{lid}" if arr_inst else f"sports:league:{lid}"
+                )
+        elif mtype == "source" and eff_skind == "sports_event" and media.get("source_group_id") is not None:
+            gid = str(media["source_group_id"]).strip()
+            if gid:
+                media["auto_parent_title_key"] = f"sports:source_league:{gid}"
+
+        # Graceful fallback for older hosts (or missing container fields): hydrate from stored titles metadata.
+        if not host_item_accepted or not media.get("title") or (is_sports_media and not media.get("sport")):
             try:
                 store = self._get_store(ctx)
                 tk = canonical_title_key(media)
@@ -354,35 +454,11 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                         media["title"] = stored["title"]
                     if stored.get("sport") and not media.get("sport"):
                         media["sport"] = stored["sport"]
-            except Exception:
-                pass
-            return media, subtitles
-
-        host = self._host(ctx)
-        if host is None or not isinstance(target, Mapping):
-            return media, subtitles
-        host_mtype = "sports" if mtype == "sports_event" else mtype
-        # Frozen host.media.v1 supports episode, movie, sports (events), source.
-        if host_mtype in ("episode", "movie", "sports", "source") and target.get("id") is not None:
-            host_target: dict[str, Any] = {
-                "media_type": host_mtype,
-                "id": target.get("id"),
-            }
-            if target.get("arr_instance_id") is not None:
-                host_target["arr_instance_id"] = target.get("arr_instance_id")
-            try:
-                res = host.media.get_item_sync(host_target, timeout=10.0)
-                item = res.get("item") if isinstance(res, Mapping) else None
-                if isinstance(item, Mapping):
-                    if item.get("title") and not media.get("title"):
-                        media["title"] = str(item["title"])
-                    if item.get("year") and not media.get("year"):
-                        media["year"] = item["year"]
-                    if item.get("audio_languages") and not media.get("audio_languages"):
-                        media["audio_languages"] = list(item["audio_languages"])
-                    raw_subs = item.get("subtitles")
-                    if isinstance(raw_subs, list):
-                        subtitles = [dict(s) for s in raw_subs if isinstance(s, Mapping)]
+                    if stored.get("year") and not media.get("year"):
+                        media["year"] = stored["year"]
+                    for id_key in ("tmdb_id", "tvdb_id", "imdb_id"):
+                        if stored.get(id_key) and not media.get(id_key):
+                            media[id_key] = stored[id_key]
             except Exception:
                 pass
         return media, subtitles
@@ -977,14 +1053,21 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         token_budget = req.get("token_budget") or config.get("default_token_budget")
         context_length = req.get("context_length")
 
+        season_arg = req.get("season")
+        if season_arg is None:
+            season_arg = media.get("season") if media.get("season") is not None else media.get("season_number")
+        episode_arg = req.get("episode")
+        if episode_arg is None:
+            episode_arg = media.get("episode") if media.get("episode") is not None else media.get("episode_number")
+
         result = build_context_pack(
             store,
             title_key,
             str(req.get("target_lang") or req.get("target_language") or ""),
             list(req.get("cues") or req.get("cue_sample") or req.get("lines") or []),
             source_lang=str(req.get("source_lang") or req.get("source_language") or ""),
-            season=req.get("season") if req.get("season") is not None else media.get("season"),
-            episode=req.get("episode") if req.get("episode") is not None else media.get("episode"),
+            season=parse_season_int(season_arg) or None,
+            episode=int(episode_arg) if episode_arg is not None and str(episode_arg).strip().isdigit() else None,
             token_budget=token_budget,
             context_length=context_length,
             embed_fn=embed_fn,
@@ -1781,6 +1864,9 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                 continue
             tier = str(e.get("trust_tier") or "external_structured")
             origin = str(e.get("origin") or ("metadata" if tier == "metadata" else "external_structured"))
+            ent_season = parse_season_int(
+                e.get("season") if e.get("season") is not None else e.get("season_from")
+            )
             eid = store.upsert_entity(
                 title_key,
                 str(e.get("name") or e.get("canonical_name") or ""),
@@ -1794,8 +1880,9 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                 source_kind=str(e.get("source_kind") or source_kind),
                 license_info=str(e.get("license_info") or license_info),
                 aliases=e.get("aliases"),
-                season=int(e.get("season_from") or 0),
+                season=ent_season,
                 episode=int(e.get("episode_from") or 0),
+                scope_season=ent_season,
             )
             if eid is not None:
                 ingested["entities"] += 1
@@ -1805,6 +1892,9 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                 continue
             tier = str(g.get("trust_tier") or "candidate")
             origin = str(g.get("origin") or ("metadata" if tier == "metadata" else "external_structured"))
+            gl_season = parse_season_int(
+                g.get("season") if g.get("season") is not None else g.get("season_from")
+            )
             gid = store.upsert_glossary_rule(
                 title_key,
                 str(g.get("source_term") or ""),
@@ -1817,6 +1907,7 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                 origin=origin,
                 source_kind=str(g.get("source_kind") or source_kind),
                 license_info=str(g.get("license_info") or license_info),
+                scope_season=gl_season,
             )
             if gid is not None:
                 ingested["glossary"] += 1
@@ -1825,6 +1916,9 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         for r in rel_items:
             if not isinstance(r, dict):
                 continue
+            reg_season = parse_season_int(
+                r.get("season") if r.get("season") is not None else r.get("season_from")
+            )
             rid = store.upsert_register_rule(
                 title_key,
                 str(r.get("from_entity") or r.get("from") or ""),
@@ -1835,6 +1929,7 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                 trust_tier=str(r.get("trust_tier") or "candidate"),
                 origin=str(r.get("origin") or "external_structured"),
                 source_kind=str(r.get("source_kind") or source_kind),
+                scope_season=reg_season,
             )
             if rid is not None:
                 ingested["registers"] += 1
@@ -1844,12 +1939,15 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                 continue
             origin = str(card.get("origin") or "external_prose")
             tier = str(card.get("trust_tier") or "candidate")
+            fc_season = parse_season_int(
+                card.get("season_from") if card.get("season_from") is not None else card.get("season")
+            )
             fid = store.upsert_fact_card(
                 title_key,
                 str(card.get("summary") or ""),
                 category=str(card.get("category") or "lore"),
                 subject_entities=card.get("subject_entities") or [],
-                season_from=int(card.get("season_from") or 0),
+                season_from=fc_season,
                 episode_from=int(card.get("episode_from") or 0),
                 trust_tier=tier,
                 origin=origin,
@@ -1944,7 +2042,16 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         data = store.get_title_entries(
             title_key,
             target_lang=req.get("target_lang") or req.get("target_language"),
+            season=req.get("season"),
         )
+        active_season = parse_season_int(
+            media.get("season") if media.get("season") is not None else media.get("season_number")
+        )
+        if active_season > 0:
+            avail = set(data.get("available_seasons") or [])
+            avail.add(active_season)
+            data["available_seasons"] = sorted(avail)
+        data["active_season"] = active_season or None
         if drift_override and drift_override.get("detected"):
             data["drift"] = drift_override
         sources = self._probe_sources_status(ctx)

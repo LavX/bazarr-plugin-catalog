@@ -58,19 +58,100 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def parse_season_int(value: Any) -> int:
+    """Parse a TV season (1..99) or sports season year (1900..2100); returns 0 for All/unspecified."""
+    if value is None or isinstance(value, bool):
+        return 0
+    if isinstance(value, int):
+        return value if value > 0 else 0
+    raw = str(value).strip()
+    if not raw:
+        return 0
+    if raw.isdigit():
+        val = int(raw)
+        return val if val > 0 else 0
+    import re
+    m_year = re.search(r"\b(19\d{2}|20\d{2}|2100)\b", raw)
+    if m_year:
+        return int(m_year.group(1))
+    m_num = re.search(r"\b(?:s|season\s*)?(\d{1,2})\b", raw, re.IGNORECASE)
+    if m_num:
+        return int(m_num.group(1))
+    return 0
+
+
 def canonical_title_key(media: dict[str, Any]) -> str:
     """Compute canonical title_key across all 4 Bazarr+ owner kinds (Radarr, Sonarr, Local, Sportarr)."""
     if media.get("title_key"):
         return clean_text(str(media["title_key"]), max_chars=128)
     media_type = str(media.get("media_type") or media.get("type") or "movie").strip().lower()
+    entity = str(media.get("entity") or "").strip().lower()
+    source_kind = str(media.get("source_kind") or "").strip().lower()
+
+    tvdb_id = str(media.get("tvdb_id") or media.get("tvdbId") or "").strip()
+    tmdb_id = str(media.get("tmdb_id") or media.get("tmdbId") or "").strip()
+    imdb_id = str(media.get("imdb_id") or media.get("imdbId") or "").strip()
+
+    # Local Media Sources (both leaf items and group containers)
+    if media_type in ("source", "source_group", "local"):
+        if source_kind in ("show", "episode"):
+            if tvdb_id and tvdb_id != "0":
+                return f"series:tvdb:{tvdb_id}"
+            if tmdb_id and tmdb_id != "0":
+                return f"series:tmdb:{tmdb_id}"
+            if imdb_id:
+                return f"series:imdb:{imdb_id}"
+            gid = str(
+                media.get("source_group_id")
+                or (media.get("owner_id") or media.get("media_id") or media.get("source_item_id") if entity == "group" else "")
+                or media.get("owner_id")
+                or media.get("media_id")
+                or media.get("source_item_id")
+                or "unknown"
+            ).strip()
+            return f"local:source_group:{gid}"
+        if source_kind == "league":
+            gid = str(
+                media.get("source_group_id")
+                or media.get("owner_id")
+                or media.get("media_id")
+                or media.get("source_item_id")
+                or "unknown"
+            ).strip()
+            return f"sports:source_league:{gid}"
+        if source_kind == "sports_event":
+            oid = str(
+                media.get("owner_id")
+                or media.get("media_id")
+                or media.get("source_item_id")
+                or media.get("id")
+                or "unknown"
+            ).strip()
+            return f"sports:source_event:{oid}"
+        if tmdb_id and tmdb_id != "0":
+            return f"movie:tmdb:{tmdb_id}"
+        if imdb_id:
+            return f"movie:imdb:{imdb_id}"
+        oid = str(
+            media.get("owner_id")
+            or media.get("media_id")
+            or media.get("source_item_id")
+            or media.get("id")
+            or "unknown"
+        ).strip()
+        if entity == "group":
+            return f"local:source_group:{oid}"
+        owner_kind = str(media.get("owner_kind") or "source").strip().lower()
+        arr_inst = str(media.get("arr_instance_id") or "").strip()
+        if arr_inst:
+            return f"local:{owner_kind}:{arr_inst}:{oid}"
+        return f"local:{owner_kind}:{oid}"
+
     if media_type in ("episode", "show", "tv"):
         media_type = "series"
-    elif media_type in ("source_group", "local"):
-        media_type = "source"
     elif media_type in ("sports", "sports_event", "sports_operation", "sport"):
-        entity = str(media.get("entity") or "").strip().lower()
         if not entity:
-            entity = "event" if media_type == "sports_event" else "event"
+            entity = "event"
         if entity not in ("league", "event"):
             entity = "event"
         owner_id = str(
@@ -86,10 +167,6 @@ def canonical_title_key(media: dict[str, Any]) -> str:
             return f"sports:{entity}:{arr_inst}:{owner_id}"
         return f"sports:{entity}:{owner_id}"
 
-    tvdb_id = str(media.get("tvdb_id") or media.get("tvdbId") or "").strip()
-    tmdb_id = str(media.get("tmdb_id") or media.get("tmdbId") or "").strip()
-    imdb_id = str(media.get("imdb_id") or media.get("imdbId") or "").strip()
-
     if media_type == "series" and tvdb_id and tvdb_id != "0":
         return f"series:tvdb:{tvdb_id}"
     if tmdb_id and tmdb_id != "0":
@@ -100,15 +177,24 @@ def canonical_title_key(media: dict[str, Any]) -> str:
         return f"{prefix}:imdb:{imdb_id}"
 
     owner_kind = str(media.get("owner_kind") or media_type or "local").strip().lower()
-    owner_id = str(
-        media.get("owner_id")
-        or media.get("media_id")
-        or media.get("series_id")
-        or media.get("movie_id")
-        or media.get("radarr_id")
-        or media.get("sonarr_series_id")
-        or "unknown"
-    ).strip()
+    if media_type == "series":
+        owner_id = str(
+            media.get("sonarr_series_id")
+            or media.get("series_id")
+            or media.get("owner_id")
+            or media.get("media_id")
+            or "unknown"
+        ).strip()
+    else:
+        owner_id = str(
+            media.get("owner_id")
+            or media.get("media_id")
+            or media.get("series_id")
+            or media.get("movie_id")
+            or media.get("radarr_id")
+            or media.get("sonarr_series_id")
+            or "unknown"
+        ).strip()
     arr_inst = str(media.get("arr_instance_id") or "").strip()
     if arr_inst:
         return f"local:{owner_kind}:{arr_inst}:{owner_id}"
@@ -119,25 +205,28 @@ def owner_binding_key(media: dict[str, Any]) -> tuple[str, str, str] | None:
     """Extract (owner_kind, owner_id, arr_instance_id) when present."""
     owner_kind = str(media.get("owner_kind") or "").strip().lower()
     media_type = str(media.get("media_type") or media.get("type") or "").strip().lower()
+    entity = str(media.get("entity") or "").strip().lower()
     if not owner_kind:
         if media.get("radarr_id") is not None or media_type == "movie":
             owner_kind = "radarr"
         elif media.get("sonarr_series_id") is not None or media_type in ("series", "episode"):
             owner_kind = "sonarr"
         elif media_type in ("source", "source_group", "local"):
-            owner_kind = "local"
+            owner_kind = "local_group" if entity == "group" else "local"
         elif media_type in ("sports", "sports_event", "sports_operation", "sport"):
-            entity = str(media.get("entity") or "").strip().lower()
             owner_kind = "sportarr_league" if entity == "league" else "sportarr"
-    owner_id = (
-        media.get("owner_id")
-        if media.get("owner_id") is not None
-        else media.get("media_id")
-        if media.get("media_id") is not None
-        else media.get("radarr_id")
-        if media.get("radarr_id") is not None
-        else media.get("sonarr_series_id")
-    )
+    if owner_kind == "sonarr" and (media.get("sonarr_series_id") is not None or media.get("series_id") is not None):
+        owner_id = media.get("sonarr_series_id") if media.get("sonarr_series_id") is not None else media.get("series_id")
+    else:
+        owner_id = (
+            media.get("owner_id")
+            if media.get("owner_id") is not None
+            else media.get("media_id")
+            if media.get("media_id") is not None
+            else media.get("radarr_id")
+            if media.get("radarr_id") is not None
+            else media.get("sonarr_series_id")
+        )
     if not owner_kind or owner_id is None or str(owner_id).strip() == "":
         return None
     arr_inst = str(media.get("arr_instance_id") or "").strip()
@@ -204,6 +293,7 @@ CREATE TABLE IF NOT EXISTS entities (
     short_desc TEXT NOT NULL DEFAULT '',
     prominence REAL NOT NULL DEFAULT 0.0,
     trust_tier TEXT NOT NULL DEFAULT 'candidate',
+    season INTEGER NOT NULL DEFAULT 0,
     distinct_episodes_json TEXT NOT NULL DEFAULT '[]',
     origin TEXT NOT NULL DEFAULT 'metadata',
     source_kind TEXT NOT NULL DEFAULT '',
@@ -213,7 +303,7 @@ CREATE TABLE IF NOT EXISTS entities (
     stale INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    UNIQUE(title_key, canonical_name COLLATE NOCASE)
+    UNIQUE(title_key, canonical_name COLLATE NOCASE, season)
 );
 
 CREATE TABLE IF NOT EXISTS entity_aliases (
@@ -239,6 +329,7 @@ CREATE TABLE IF NOT EXISTS glossary_rules (
     dnt INTEGER NOT NULL DEFAULT 0,
     note TEXT NOT NULL DEFAULT '',
     trust_tier TEXT NOT NULL DEFAULT 'candidate',
+    season INTEGER NOT NULL DEFAULT 0,
     origin TEXT NOT NULL DEFAULT 'user',
     source_kind TEXT NOT NULL DEFAULT '',
     model_id TEXT NOT NULL DEFAULT '',
@@ -247,7 +338,7 @@ CREATE TABLE IF NOT EXISTS glossary_rules (
     stale INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    UNIQUE(title_key, source_lang, target_lang, source_term COLLATE NOCASE)
+    UNIQUE(title_key, source_lang, target_lang, source_term COLLATE NOCASE, season)
 );
 
 CREATE TABLE IF NOT EXISTS register_rules (
@@ -259,6 +350,7 @@ CREATE TABLE IF NOT EXISTS register_rules (
     register TEXT NOT NULL,
     note TEXT NOT NULL DEFAULT '',
     trust_tier TEXT NOT NULL DEFAULT 'candidate',
+    season INTEGER NOT NULL DEFAULT 0,
     origin TEXT NOT NULL DEFAULT 'user',
     source_kind TEXT NOT NULL DEFAULT '',
     model_id TEXT NOT NULL DEFAULT '',
@@ -266,7 +358,7 @@ CREATE TABLE IF NOT EXISTS register_rules (
     stale INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    UNIQUE(title_key, from_entity COLLATE NOCASE, to_entity COLLATE NOCASE, target_lang)
+    UNIQUE(title_key, from_entity COLLATE NOCASE, to_entity COLLATE NOCASE, target_lang, season)
 );
 
 CREATE TABLE IF NOT EXISTS fact_cards (
@@ -408,7 +500,7 @@ class ContextMemoryStore:
                     s = stmt.strip()
                     if s:
                         conn.execute(s + ";")
-                # Idempotent schema migration for existing v2 DBs (sports league inheritance + sport label).
+                # Idempotent schema migration for existing v2 DBs (sports league inheritance + sport label + 3-tier season scoping).
                 existing_cols = {
                     row["name"] for row in conn.execute("PRAGMA table_info(titles);").fetchall()
                 }
@@ -416,6 +508,12 @@ class ContextMemoryStore:
                     conn.execute("ALTER TABLE titles ADD COLUMN parent_title_key TEXT NOT NULL DEFAULT '';")
                 if "sport" not in existing_cols:
                     conn.execute("ALTER TABLE titles ADD COLUMN sport TEXT NOT NULL DEFAULT '';")
+                for scoped_table in ("entities", "glossary_rules", "register_rules"):
+                    t_cols = {
+                        row["name"] for row in conn.execute(f"PRAGMA table_info({scoped_table});").fetchall()
+                    }
+                    if "season" not in t_cols:
+                        conn.execute(f"ALTER TABLE {scoped_table} ADD COLUMN season INTEGER NOT NULL DEFAULT 0;")
                 conn.execute(
                     "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?);",
                     (SCHEMA_VERSION,),
@@ -636,6 +734,10 @@ class ContextMemoryStore:
         tmdb_id = str(media.get("tmdb_id") or media.get("tmdbId") or "").strip()
         tvdb_id = str(media.get("tvdb_id") or media.get("tvdbId") or "").strip()
         imdb_id = str(media.get("imdb_id") or media.get("imdbId") or "").strip()
+        sport_str = clean_text(media.get("sport") or "", max_chars=80)
+        auto_parent_key = clean_text(media.get("auto_parent_title_key") or "", max_chars=128)
+        if auto_parent_key == expected_key:
+            auto_parent_key = ""
 
         drift = {
             "detected": False,
@@ -682,7 +784,7 @@ class ContextMemoryStore:
                         return stored_key, drift
 
             existing_t = conn.execute(
-                "SELECT title_key, drift_flagged, drift_detail FROM titles WHERE title_key = ?;",
+                "SELECT title_key, parent_title_key, drift_flagged, drift_detail FROM titles WHERE title_key = ?;",
                 (expected_key,),
             ).fetchone()
             if existing_t is None:
@@ -690,15 +792,22 @@ class ContextMemoryStore:
                     """
                     INSERT INTO titles(
                         title_key, media_type, title, original_title, year, original_lang,
-                        overview, tags_json, tmdb_id, tvdb_id, imdb_id, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        overview, tags_json, tmdb_id, tvdb_id, imdb_id, parent_title_key, sport,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """,
                     (
                         expected_key, media_type, title_str, original_title, year_int, orig_lang,
-                        overview, json.dumps(tags), tmdb_id, tvdb_id, imdb_id, now, now,
+                        overview, json.dumps(tags), tmdb_id, tvdb_id, imdb_id, auto_parent_key, sport_str,
+                        now, now,
                     ),
                 )
             else:
+                effective_parent = (
+                    auto_parent_key
+                    if auto_parent_key and not str(existing_t["parent_title_key"] or "").strip()
+                    else ""
+                )
                 conn.execute(
                     """
                     UPDATE titles SET
@@ -710,6 +819,8 @@ class ContextMemoryStore:
                         tmdb_id = CASE WHEN ? != '' THEN ? ELSE tmdb_id END,
                         tvdb_id = CASE WHEN ? != '' THEN ? ELSE tvdb_id END,
                         imdb_id = CASE WHEN ? != '' THEN ? ELSE imdb_id END,
+                        parent_title_key = CASE WHEN ? != '' AND parent_title_key = '' THEN ? ELSE parent_title_key END,
+                        sport = CASE WHEN ? != '' THEN ? ELSE sport END,
                         updated_at = ?
                     WHERE title_key = ?;
                     """,
@@ -717,6 +828,7 @@ class ContextMemoryStore:
                         title_str, title_str, original_title, original_title, year_int,
                         orig_lang, orig_lang, overview, overview,
                         tmdb_id, tmdb_id, tvdb_id, tvdb_id, imdb_id, imdb_id,
+                        effective_parent, effective_parent, sport_str, sport_str,
                         now, expected_key,
                     ),
                 )
@@ -727,6 +839,34 @@ class ContextMemoryStore:
                         "expected_title_key": expected_key,
                         "reason": existing_t["drift_detail"] or "External ID drift flagged",
                     }
+
+            # Ensure auto-linked parent sports league row exists (preserving any existing title/sport).
+            if auto_parent_key:
+                parent_exists = conn.execute(
+                    "SELECT title_key FROM titles WHERE title_key = ?;",
+                    (auto_parent_key,),
+                ).fetchone()
+                league_title = clean_text(media.get("league_title") or "", max_chars=200)
+                if parent_exists is None:
+                    conn.execute(
+                        """
+                        INSERT INTO titles(
+                            title_key, media_type, title, sport, created_at, updated_at
+                        ) VALUES (?, 'sports', ?, ?, ?, ?);
+                        """,
+                        (auto_parent_key, league_title, sport_str, now, now),
+                    )
+                elif league_title or sport_str:
+                    conn.execute(
+                        """
+                        UPDATE titles SET
+                            title = CASE WHEN ? != '' AND title = '' THEN ? ELSE title END,
+                            sport = CASE WHEN ? != '' AND sport = '' THEN ? ELSE sport END,
+                            updated_at = ?
+                        WHERE title_key = ?;
+                        """,
+                        (league_title, league_title, sport_str, sport_str, now, auto_parent_key),
+                    )
 
             if binding is not None:
                 owner_kind, owner_id, arr_inst = binding
@@ -923,6 +1063,7 @@ class ContextMemoryStore:
         aliases: list[dict[str, Any] | str] | None = None,
         season: int = 0,
         episode: int = 0,
+        scope_season: int | None = None,
     ) -> int | None:
         """Upsert an entity respecting trust precedence, injection checks, and 500-entity cap."""
         strict_ext = trust_tier == "external_structured"
@@ -947,13 +1088,22 @@ class ContextMemoryStore:
         ep_set = set(distinct_episodes or [])
         if season or episode:
             ep_set.add(f"S{int(season):02d}E{int(episode):02d}")
+        if scope_season is not None:
+            row_season = parse_season_int(scope_season)
+        elif season and not episode:
+            row_season = parse_season_int(season)
+        else:
+            row_season = 0
         now = _now_iso()
 
         with self.write_tx() as conn:
             existing = conn.execute(
-                "SELECT * FROM entities WHERE title_key = ? AND canonical_name = ? COLLATE NOCASE;",
-                (title_key, name),
+                "SELECT * FROM entities WHERE title_key = ? AND canonical_name = ? COLLATE NOCASE AND season = ?;",
+                (title_key, name, row_season),
             ).fetchone()
+            if existing is None and row_season == 0:
+                # Backward-compatible match on legacy migrated DBs if needed.
+                existing = None
 
             if existing is not None:
                 ex_tier = existing["trust_tier"]
@@ -1006,21 +1156,47 @@ class ContextMemoryStore:
                 entity_id = int(existing["id"])
             else:
                 self._enforce_entity_cap(conn, title_key)
-                cur = conn.execute(
-                    """
-                    INSERT INTO entities(
-                        title_key, canonical_name, entity_type, gender, role, short_desc,
-                        prominence, trust_tier, distinct_episodes_json, origin, source_kind,
-                        model_id, source_sub_sha256, license_info, stale, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?);
-                    """,
-                    (
-                        title_key, name, etype, g, clean_role, clean_desc,
-                        float(prominence), tier, json.dumps(sorted(ep_set)), origin, source_kind,
-                        model_id, source_sub_sha256, license_info, now, now,
-                    ),
-                )
-                entity_id = int(cur.lastrowid)
+                try:
+                    cur = conn.execute(
+                        """
+                        INSERT INTO entities(
+                            title_key, canonical_name, entity_type, gender, role, short_desc,
+                            prominence, trust_tier, season, distinct_episodes_json, origin, source_kind,
+                            model_id, source_sub_sha256, license_info, stale, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?);
+                        """,
+                        (
+                            title_key, name, etype, g, clean_role, clean_desc,
+                            float(prominence), tier, row_season, json.dumps(sorted(ep_set)), origin, source_kind,
+                            model_id, source_sub_sha256, license_info, now, now,
+                        ),
+                    )
+                    entity_id = int(cur.lastrowid)
+                except sqlite3.IntegrityError:
+                    # Legacy migrated DB with UNIQUE(title_key, canonical_name) without season: update in place.
+                    fallback_row = conn.execute(
+                        "SELECT * FROM entities WHERE title_key = ? AND canonical_name = ? COLLATE NOCASE;",
+                        (title_key, name),
+                    ).fetchone()
+                    if fallback_row is None:
+                        raise
+                    if fallback_row["trust_tier"] == "banned" and tier != "pinned":
+                        return None
+                    entity_id = int(fallback_row["id"])
+                    if can_overwrite(fallback_row["trust_tier"], tier):
+                        conn.execute(
+                            """
+                            UPDATE entities SET
+                                entity_type = CASE WHEN ? != 'other' THEN ? ELSE entity_type END,
+                                gender = CASE WHEN ? != '' THEN ? ELSE gender END,
+                                role = CASE WHEN ? != '' THEN ? ELSE role END,
+                                prominence = MAX(prominence, ?),
+                                season = ?,
+                                updated_at = ?
+                            WHERE id = ?;
+                            """,
+                            (etype, etype, g, g, clean_role, clean_role, float(prominence), row_season, now, entity_id),
+                        )
 
             # Always ensure canonical_name is indexed as an alias too.
             self._insert_alias_conn(conn, entity_id, title_key, "", name, is_canonical=True, trust_tier=tier)
@@ -1123,6 +1299,7 @@ class ContextMemoryStore:
         entity_id: int | None = None,
         season: int = 0,
         episode: int = 0,
+        scope_season: int | None = None,
     ) -> int | None:
         """Upsert a language-scoped glossary rule.
 
@@ -1154,15 +1331,20 @@ class ContextMemoryStore:
         if origin == "external_structured" and tgt and not dnt and tier not in ("candidate", "pinned", "banned"):
             tier = "candidate"
 
+        row_season = (
+            parse_season_int(scope_season)
+            if scope_season is not None
+            else (parse_season_int(season) if (season and not episode) else 0)
+        )
         now = _now_iso()
         with self.write_tx() as conn:
             existing = conn.execute(
                 """
                 SELECT * FROM glossary_rules
                 WHERE title_key = ? AND source_lang = ? AND target_lang = ?
-                  AND source_term = ? COLLATE NOCASE;
+                  AND source_term = ? COLLATE NOCASE AND season = ?;
                 """,
-                (title_key, s_lang, t_lang, src),
+                (title_key, s_lang, t_lang, src, row_season),
             ).fetchone()
             if existing is not None:
                 if not can_overwrite(existing["trust_tier"], tier):
@@ -1192,21 +1374,39 @@ class ContextMemoryStore:
                 )
                 rule_id = int(existing["id"])
             else:
-                cur = conn.execute(
-                    """
-                    INSERT INTO glossary_rules(
-                        title_key, entity_id, source_lang, target_lang, source_term, target_term,
-                        dnt, note, trust_tier, origin, source_kind, model_id, source_sub_sha256,
-                        license_info, stale, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?);
-                    """,
-                    (
-                        title_key, entity_id, s_lang, t_lang, src, tgt, 1 if dnt else 0,
-                        clean_note, tier, origin, source_kind, model_id, source_sub_sha256,
-                        license_info, now, now,
-                    ),
-                )
-                rule_id = int(cur.lastrowid)
+                try:
+                    cur = conn.execute(
+                        """
+                        INSERT INTO glossary_rules(
+                            title_key, entity_id, source_lang, target_lang, source_term, target_term,
+                            dnt, note, trust_tier, season, origin, source_kind, model_id, source_sub_sha256,
+                            license_info, stale, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?);
+                        """,
+                        (
+                            title_key, entity_id, s_lang, t_lang, src, tgt, 1 if dnt else 0,
+                            clean_note, tier, row_season, origin, source_kind, model_id, source_sub_sha256,
+                            license_info, now, now,
+                        ),
+                    )
+                    rule_id = int(cur.lastrowid)
+                except sqlite3.IntegrityError:
+                    fallback_row = conn.execute(
+                        """
+                        SELECT * FROM glossary_rules
+                        WHERE title_key = ? AND source_lang = ? AND target_lang = ?
+                          AND source_term = ? COLLATE NOCASE;
+                        """,
+                        (title_key, s_lang, t_lang, src),
+                    ).fetchone()
+                    if fallback_row is None:
+                        raise
+                    rule_id = int(fallback_row["id"])
+                    if can_overwrite(fallback_row["trust_tier"], tier):
+                        conn.execute(
+                            "UPDATE glossary_rules SET target_term = CASE WHEN ? != '' THEN ? ELSE target_term END, dnt = ?, season = ?, updated_at = ? WHERE id = ?;",
+                            (tgt, tgt, 1 if dnt else 0, row_season, now, rule_id),
+                        )
 
             conn.execute(
                 """
@@ -1236,6 +1436,7 @@ class ContextMemoryStore:
         source_sub_sha256: str = "",
         season: int = 0,
         episode: int = 0,
+        scope_season: int | None = None,
     ) -> int | None:
         """Upsert a directed pairwise T/V register rule (from_entity -> to_entity in target_lang)."""
         f_ent = clean_text(from_entity, max_chars=MAX_NAME_CHARS)
@@ -1256,15 +1457,20 @@ class ContextMemoryStore:
         if origin == "ai_translated" and tier not in ("candidate", "banned"):
             tier = "candidate"
 
+        row_season = (
+            parse_season_int(scope_season)
+            if scope_season is not None
+            else (parse_season_int(season) if (season and not episode) else 0)
+        )
         now = _now_iso()
         with self.write_tx() as conn:
             existing = conn.execute(
                 """
                 SELECT * FROM register_rules
                 WHERE title_key = ? AND from_entity = ? COLLATE NOCASE
-                  AND to_entity = ? COLLATE NOCASE AND target_lang = ?;
+                  AND to_entity = ? COLLATE NOCASE AND target_lang = ? AND season = ?;
                 """,
-                (title_key, f_ent, t_ent, t_lang),
+                (title_key, f_ent, t_ent, t_lang, row_season),
             ).fetchone()
             if existing is not None:
                 if not can_overwrite(existing["trust_tier"], tier):
@@ -1280,20 +1486,38 @@ class ContextMemoryStore:
                 )
                 rule_id = int(existing["id"])
             else:
-                cur = conn.execute(
-                    """
-                    INSERT INTO register_rules(
-                        title_key, from_entity, to_entity, target_lang, register, note,
-                        trust_tier, origin, source_kind, model_id, source_sub_sha256,
-                        stale, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?);
-                    """,
-                    (
-                        title_key, f_ent, t_ent, t_lang, reg, clean_note,
-                        tier, origin, source_kind, model_id, source_sub_sha256, now, now,
-                    ),
-                )
-                rule_id = int(cur.lastrowid)
+                try:
+                    cur = conn.execute(
+                        """
+                        INSERT INTO register_rules(
+                            title_key, from_entity, to_entity, target_lang, register, note,
+                            trust_tier, season, origin, source_kind, model_id, source_sub_sha256,
+                            stale, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?);
+                        """,
+                        (
+                            title_key, f_ent, t_ent, t_lang, reg, clean_note,
+                            tier, row_season, origin, source_kind, model_id, source_sub_sha256, now, now,
+                        ),
+                    )
+                    rule_id = int(cur.lastrowid)
+                except sqlite3.IntegrityError:
+                    fallback_row = conn.execute(
+                        """
+                        SELECT * FROM register_rules
+                        WHERE title_key = ? AND from_entity = ? COLLATE NOCASE
+                          AND to_entity = ? COLLATE NOCASE AND target_lang = ?;
+                        """,
+                        (title_key, f_ent, t_ent, t_lang),
+                    ).fetchone()
+                    if fallback_row is None:
+                        raise
+                    rule_id = int(fallback_row["id"])
+                    if can_overwrite(fallback_row["trust_tier"], tier):
+                        conn.execute(
+                            "UPDATE register_rules SET register = ?, note = ?, season = ?, updated_at = ? WHERE id = ?;",
+                            (reg, clean_note, row_season, now, rule_id),
+                        )
         self._maybe_auto_compact()
         return rule_id
 
@@ -1464,8 +1688,11 @@ class ContextMemoryStore:
         title_key: str,
         *,
         target_lang: str | None = None,
+        season: int | None = None,
     ) -> dict[str, Any]:
         t_lang = normalize_lang(target_lang) if target_lang else ""
+        filter_season = parse_season_int(season)
+        is_sports_key = title_key.startswith("sports:")
         with self.read_conn() as conn:
             t_row = conn.execute("SELECT * FROM titles WHERE title_key = ?;", (title_key,)).fetchone()
             e_rows = conn.execute(
@@ -1532,6 +1759,7 @@ class ContextMemoryStore:
                 "short_desc": e["short_desc"] or None,
                 "prominence": e["prominence"],
                 "trust_tier": e["trust_tier"],
+                "season": int(e["season"] or 0) if "season" in e.keys() else 0,
                 "distinct_episodes": json.loads(e["distinct_episodes_json"] or "[]"),
                 "aliases": aliases_by_ent.get(eid, []),
                 "provenance": prov,
@@ -1566,6 +1794,7 @@ class ContextMemoryStore:
                 "dnt": bool(g["dnt"]),
                 "note": g["note"] or None,
                 "trust_tier": g["trust_tier"],
+                "season": int(g["season"] or 0) if "season" in g.keys() else 0,
                 "license_info": g["license_info"] or None,
                 "provenance": prov,
             }
@@ -1598,6 +1827,7 @@ class ContextMemoryStore:
                 "register": r["register"],
                 "note": r["note"] or None,
                 "trust_tier": r["trust_tier"],
+                "season": int(r["season"] or 0) if "season" in r.keys() else 0,
                 "provenance": prov,
             }
             registers.append(item)
@@ -1627,6 +1857,7 @@ class ContextMemoryStore:
                 "id": fid,
                 "category": f["category"],
                 "subject_entities": json.loads(f["subject_entities_json"] or "[]"),
+                "season": int(f["season_from"] or 0),
                 "season_from": f["season_from"] or None,
                 "episode_from": f["episode_from"] or None,
                 "summary": f["summary"],
@@ -1658,31 +1889,31 @@ class ContextMemoryStore:
                 "title": (parent_meta or {}).get("title") or parent_key,
                 "sport": (parent_meta or {}).get("sport") or "",
             }
-            local_ent_names = {e["name"].lower() for e in entities}
+            local_ent_keys = {(e["name"].lower(), int(e.get("season") or 0)) for e in entities}
             for pe in parent_data.get("entities") or []:
                 if pe["trust_tier"] in ("banned", "candidate"):
                     continue
-                if pe["name"].lower() not in local_ent_names:
+                if (pe["name"].lower(), int(pe.get("season") or 0)) not in local_ent_keys:
                     inherited_e = dict(pe)
                     inherited_e["inherited"] = True
                     inherited_e["inherited_from"] = parent_key
                     entities.append(inherited_e)
 
-            local_gl_keys = {(g["source_term"].lower(), g["target_lang"]) for g in glossary}
+            local_gl_keys = {(g["source_term"].lower(), g["target_lang"], int(g.get("season") or 0)) for g in glossary}
             for pg in parent_data.get("glossary") or []:
                 if pg["trust_tier"] in ("banned", "candidate"):
                     continue
-                if (pg["source_term"].lower(), pg["target_lang"]) not in local_gl_keys:
+                if (pg["source_term"].lower(), pg["target_lang"], int(pg.get("season") or 0)) not in local_gl_keys:
                     inherited_g = dict(pg)
                     inherited_g["inherited"] = True
                     inherited_g["inherited_from"] = parent_key
                     glossary.append(inherited_g)
 
-            local_reg_keys = {(r["from_entity"].lower(), r["to_entity"].lower(), r["target_lang"]) for r in registers}
+            local_reg_keys = {(r["from_entity"].lower(), r["to_entity"].lower(), r["target_lang"], int(r.get("season") or 0)) for r in registers}
             for pr in parent_data.get("registers") or []:
                 if pr["trust_tier"] in ("banned", "candidate"):
                     continue
-                if (pr["from_entity"].lower(), pr["to_entity"].lower(), pr["target_lang"]) not in local_reg_keys:
+                if (pr["from_entity"].lower(), pr["to_entity"].lower(), pr["target_lang"], int(pr.get("season") or 0)) not in local_reg_keys:
                     inherited_r = dict(pr)
                     inherited_r["inherited"] = True
                     inherited_r["inherited_from"] = parent_key
@@ -1697,6 +1928,30 @@ class ContextMemoryStore:
                     inherited_f["inherited"] = True
                     inherited_f["inherited_from"] = parent_key
                     fact_cards.append(inherited_f)
+
+        # Collect distinct non-zero seasons/years across own + inherited entries before optional season filtering.
+        seasons_set: set[int] = set()
+        for coll in (entities, glossary, registers, fact_cards):
+            for entry in coll:
+                s_val = int(entry.get("season") or 0)
+                if s_val > 0:
+                    seasons_set.add(s_val)
+        available_seasons = sorted(seasons_set)
+
+        if filter_season > 0:
+            def _keep_season(entry_season: int) -> bool:
+                if entry_season <= 0:
+                    return True
+                return (entry_season == filter_season) if is_sports_key else (entry_season <= filter_season)
+
+            entities = [e for e in entities if _keep_season(int(e.get("season") or 0))]
+            glossary = [g for g in glossary if _keep_season(int(g.get("season") or 0))]
+            registers = [r for r in registers if _keep_season(int(r.get("season") or 0))]
+            fact_cards = [f for f in fact_cards if _keep_season(int(f.get("season") or 0))]
+            review_inbox = [
+                ri for ri in review_inbox
+                if _keep_season(int((ri.get("payload") or {}).get("season") or 0))
+            ]
 
         if title_key.startswith("sports:"):
             available_leagues = self.list_leagues()
@@ -1714,6 +1969,7 @@ class ContextMemoryStore:
             "parent_title_key": parent_key or None,
             "linked_league": linked_league,
             "available_leagues": available_leagues,
+            "available_seasons": available_seasons,
             "drift": drift,
             "external_bindings": [dict(x) for x in ext_rows],
             "stats": {
@@ -1745,6 +2001,7 @@ class ContextMemoryStore:
         now = _now_iso()
 
         if action == "add":
+            item_season = parse_season_int(fields.get("season") if fields.get("season") is not None else fields.get("season_from"))
             if item_type == "entity":
                 eid = self.upsert_entity(
                     title_key,
@@ -1757,8 +2014,9 @@ class ContextMemoryStore:
                     trust_tier="pinned",
                     origin="user",
                     aliases=fields.get("aliases"),
+                    scope_season=item_season,
                 )
-                return {"ok": eid is not None, "item_type": "entity", "id": eid, "trust_tier": "pinned"}
+                return {"ok": eid is not None, "item_type": "entity", "id": eid, "trust_tier": "pinned", "season": item_season}
             if item_type == "glossary":
                 gid = self.upsert_glossary_rule(
                     title_key,
@@ -1770,8 +2028,9 @@ class ContextMemoryStore:
                     note=str(fields.get("note") or ""),
                     trust_tier="pinned",
                     origin="user",
+                    scope_season=item_season,
                 )
-                return {"ok": gid is not None, "item_type": "glossary", "id": gid, "trust_tier": "pinned"}
+                return {"ok": gid is not None, "item_type": "glossary", "id": gid, "trust_tier": "pinned", "season": item_season}
             if item_type == "register":
                 rid = self.upsert_register_rule(
                     title_key,
@@ -1782,20 +2041,21 @@ class ContextMemoryStore:
                     note=str(fields.get("note") or ""),
                     trust_tier="pinned",
                     origin="user",
+                    scope_season=item_season,
                 )
-                return {"ok": rid is not None, "item_type": "register", "id": rid, "trust_tier": "pinned"}
+                return {"ok": rid is not None, "item_type": "register", "id": rid, "trust_tier": "pinned", "season": item_season}
             if item_type == "fact_card":
                 fid = self.upsert_fact_card(
                     title_key,
                     str(fields.get("summary") or ""),
                     category=str(fields.get("category") or "lore"),
                     subject_entities=fields.get("subject_entities") or [],
-                    season_from=int(fields.get("season_from") or 0),
+                    season_from=item_season,
                     episode_from=int(fields.get("episode_from") or 0),
                     trust_tier="pinned",
                     origin="user",
                 )
-                return {"ok": fid is not None, "item_type": "fact_card", "id": fid, "trust_tier": "pinned"}
+                return {"ok": fid is not None, "item_type": "fact_card", "id": fid, "trust_tier": "pinned", "season": item_season}
             return {"ok": False, "error": "unsupported_item_type"}
 
         table_map = {

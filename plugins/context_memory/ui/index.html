@@ -42,6 +42,16 @@
         </div>
       </div>
 
+      <div id="scope-bar" class="scope-bar hidden">
+        <label id="scope-bar-label" for="scope-select" class="sports-bar-label">Scope</label>
+        <select id="scope-select" aria-label="Memory scope filter">
+          <option value="0">All seasons</option>
+        </select>
+        <input id="scope-custom-input" type="number" class="scope-custom-input hidden" min="1" max="2100" placeholder="Year or season">
+        <button id="btn-scope-apply" type="button" class="btn btn-secondary btn-sm hidden">Set</button>
+        <span id="scope-hint" class="scope-hint"></span>
+      </div>
+
       <div id="drift-banner" class="alert alert-warning hidden" role="alert">
         <div class="alert-body">
           <div class="alert-title">External ID drift detected</div>
@@ -205,7 +215,7 @@
             </div>
             <div class="field-group narrow">
               <label for="fact-season">Season</label>
-              <input id="fact-season" type="number" min="0" max="99" value="0">
+              <input id="fact-season" type="number" min="0" max="2100" value="0">
             </div>
             <div class="field-group grow">
               <label for="fact-summary">Summary (max 180 chars)</label>

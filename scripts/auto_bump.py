@@ -65,7 +65,12 @@ def _convert_field(field: dict[str, Any]) -> dict[str, Any]:
     if out.get("type") == "live_choice":
         out["type"] = "options"
     show_when = out.pop("show_when", None)
-    if show_when is not None:
+    if isinstance(show_when, dict):
+        converted_show = dict(show_when)
+        if "field" in converted_show and "key" not in converted_show:
+            converted_show["key"] = converted_show.pop("field")
+        out["show_if"] = converted_show
+    elif show_when is not None:
         out["show_if"] = show_when
     if isinstance(out.get("choices"), list):
         converted_choices = []

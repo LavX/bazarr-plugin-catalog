@@ -1,4 +1,5 @@
 {
+  "author": "LavX",
   "bundle_sha256": "61be025a3766bb78e4a7e8eb5d6bd5c3ede3d4ec548ab47af83f9f453193da4b",
   "dependencies": {
     "requirements": []
@@ -39,6 +40,7 @@
   "python_tags": [
     "py3"
   ],
+  "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/context_sources",
   "requires": [],
   "runtime": {
     "artifact": "python",

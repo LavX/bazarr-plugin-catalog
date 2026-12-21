@@ -1,4 +1,5 @@
 {
+  "author": "LavX",
   "bundle_sha256": "1d67402eb831ce809e9839227fcc0159deca76d27eb08a3a603bbc171ae300ed",
   "dependencies": {
     "requirements": [
@@ -148,6 +149,7 @@
     "cp314",
     "cp315"
   ],
+  "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/whisper",
   "requires": [],
   "runtime": {
     "artifact": "python",

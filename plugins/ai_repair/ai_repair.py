@@ -730,6 +730,7 @@ async def _query_optional_context_memory(
     media: Mapping[str, Any],
     target: Mapping[str, Any] | None,
     language: str,
+    cues: Sequence[str] | None = None,
     token_budget: int = 550,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Discover and query optional context_memory.v1 via host.plugins.v1; degrade silently if unavailable."""
@@ -766,6 +767,16 @@ async def _query_optional_context_memory(
     if not target_media:
         return None, None
 
+    query_req: dict[str, Any] = {
+        "op": "query",
+        "media": target_media,
+        "target_lang": language,
+        "cues": [str(c) for c in (cues or [])[:120] if str(c).strip()],
+        "token_budget": token_budget,
+    }
+    if isinstance(target, Mapping) and target:
+        query_req["target"] = dict(target)
+
     try:
         reply = await ctx.host_call(
             "host.plugins.v1",
@@ -773,13 +784,7 @@ async def _query_optional_context_memory(
                 "op": "call",
                 "plugin_id": cm_id,
                 "target_op": "run",
-                "request": {
-                    "op": "query",
-                    "media": target_media,
-                    "target_lang": language,
-                    "cues": [],
-                    "token_budget": token_budget,
-                },
+                "request": query_req,
             },
             timeout=8.0,
             cancellable=True,
@@ -1117,6 +1122,7 @@ class AiRepairPlugin(PostProcessorPlugin):
                     media=media,
                     target=target_obj,
                     language=language,
+                    cues=orig_texts,
                     token_budget=550,
                 )
                 if cm_pack is not None:

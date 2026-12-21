@@ -516,6 +516,7 @@ async def execute_workflow(
                         **encoded,
                         "format": state["format"],
                         "language": state["source_lang"] or state["target_lang"],
+                        "target": target_dict,
                         "media": media_info,
                         "params": params,
                         "dry_run": False,

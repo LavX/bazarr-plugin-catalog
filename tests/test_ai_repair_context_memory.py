@@ -152,6 +152,46 @@ class AiRepairContextMemoryTests(unittest.TestCase):
         self.assertIn("Sainte Dévote", ctx_c.seen_system_prompts[0])
         self.assertIn("undercut", ctx_c.seen_system_prompts[0])
 
+    def test_ai_repair_forwards_target_and_cues_to_context_memory(self):
+        try:
+            import pysubs2  # noqa: F401
+        except ImportError:
+            self.skipTest("pysubs2 not installed in host test python")
+        mod = _load_ai_repair()
+        ctx = _AsyncFakeCtx(cm_installed=True, cm_pack={"characters": [{"name": "Edward Elric"}]})
+        tgt = {"media_type": "source", "id": 1}
+        pack, tk = asyncio.run(
+            mod._query_optional_context_memory(
+                ctx,
+                media={"media_type": "source"},
+                target=tgt,
+                language="en",
+                cues=["Edward Elric arrived at Ishval."],
+                token_budget=550,
+            )
+        )
+        self.assertIsNotNone(pack)
+        self.assertEqual(tk, "sports:event:1:1")
+        cm_calls = [p for cap, p in ctx.calls if cap == "host.plugins.v1" and p.get("op") == "call"]
+        self.assertEqual(len(cm_calls), 1)
+        cm_req = cm_calls[0]["request"]
+        self.assertEqual(cm_req["target"], tgt)
+        self.assertEqual(cm_req["cues"], ["Edward Elric arrived at Ishval."])
+
+    def test_workflow_post_processor_step_forwards_target(self):
+        src = (ROOT / "plugins" / "workflow" / "workflow_lib" / "executor.py").read_text(encoding="utf-8")
+        # Verify the post_processor execution branch forwards target_dict alongside media_info
+        start = src.rindex('if kind == "post_processor":')
+        end = src.index('if kind == "translator":', start)
+        block = src[start:end]
+        self.assertIn('"target": target_dict,', block)
+        self.assertIn('"media": media_info,', block)
+
+    def test_whisper_omits_initial_prompt_when_blank(self):
+        src = (ROOT / "plugins" / "whisper" / "whisper.py").read_text(encoding="utf-8")
+        self.assertNotIn('kwargs["initial_prompt"] = None', src)
+        self.assertIn('if initial_prompt:\n            kwargs["initial_prompt"] = initial_prompt', src)
+
 
 if __name__ == "__main__":
     unittest.main()

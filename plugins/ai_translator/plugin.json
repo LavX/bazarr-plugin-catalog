@@ -1,4 +1,5 @@
 {
+  "author": "LavX",
   "bundle_sha256": "e3ccd1c706c6335685cc20a3817e837ee2e96efe7703e9278b8cd5b321925091",
   "dependencies": {
     "requirements": [
@@ -137,6 +138,7 @@
     ]
   },
   "description": "Translate subtitles with Claude (Anthropic), OpenRouter, Google Gemini, OpenAI-compatible servers, or managed AI CLI harnesses.",
+  "docs_url": "https://lavx.github.io/bazarr/guides/ai-translation.html",
   "endpoints": [
     "https://api.anthropic.com:443",
     "https://generativelanguage.googleapis.com:443",
@@ -173,6 +175,7 @@
     "cp314",
     "cp315"
   ],
+  "repository": "https://github.com/LavX/ai-subtitle-translator",
   "runtime": {
     "artifact": "python",
     "process": "worker"
@@ -1203,7 +1206,7 @@
             "secret": false,
             "show_if": {
               "equals": "smartfast",
-              "field": "routing"
+              "key": "routing"
             },
             "type": "text"
           },

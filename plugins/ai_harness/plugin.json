@@ -1,9 +1,11 @@
 {
+  "author": "LavX",
   "bundle_sha256": "5a0526133c4ee4d55f5d86be0976b7b1ec619b0285aa627c9870f8abd935d66b",
   "dependencies": {
     "requirements": []
   },
   "description": "Runs Claude Code, Codex CLI, and OpenCode translators inside an isolated managed container.",
+  "docs_url": "https://lavx.github.io/bazarr/guides/managed-services.html",
   "endpoints": [],
   "files": {
     "README.md": "9769e5c4a344e0d6d701d6a2ea07313101bbc2cf5e9aaac293cda87c01b2fca0"
@@ -24,6 +26,7 @@
   "provides": [
     "ai_harness.v1"
   ],
+  "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/ai_harness",
   "requires": [],
   "runtime": {
     "artifact": "oci",

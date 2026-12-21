@@ -1,4 +1,5 @@
 {
+  "author": "LavX",
   "bundle_sha256": "9a08498532a4de22107d24b54682afa4c9a9285e6294dd605f70ca4b6df3b75f",
   "dependencies": {
     "requirements": [
@@ -107,6 +108,7 @@
   "python_tags": [
     "py3"
   ],
+  "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/google_translate",
   "runtime": {
     "artifact": "python",
     "process": "worker"

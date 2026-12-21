@@ -1,9 +1,11 @@
 {
+  "author": "LavX",
   "bundle_sha256": "e7721b32fb82a641dbe1a163dbe6f9ce487d307bad2446d8ccaea55c25c1a05a",
   "dependencies": {
     "requirements": []
   },
   "description": "Extends WhisperAI with GPU acceleration via Faster-Whisper (Large-v3-Turbo and Large-v3) and Silero VAD on NVIDIA GPUs (CUDA) inside an isolated managed container (~8.6 GB image; models auto-download into persistent cache).",
+  "docs_url": "https://lavx.github.io/bazarr/guides/managed-services.html",
   "endpoints": [],
   "extends": {
     "capability": "whisper.transcriber.v1",
@@ -29,6 +31,7 @@
     "whisper_gpu.v1",
     "whisper_gpu_cuda.v1"
   ],
+  "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/whisper_gpu_cuda",
   "requires": [],
   "runtime": {
     "artifact": "oci",

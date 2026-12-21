@@ -1,4 +1,5 @@
 {
+  "author": "LavX",
   "bundle_sha256": "949e6f35f7b2b596d3f3241f1887f32f457190b0169d7214eebe8b68ae405495",
   "dependencies": {
     "requirements": [
@@ -33,6 +34,7 @@
   "python_tags": [
     "py3"
   ],
+  "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/ai_repair",
   "requires": [
     "host.ai_transform.v1",
     "host.plugins.v1",

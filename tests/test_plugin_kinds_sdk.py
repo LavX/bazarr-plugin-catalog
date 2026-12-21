@@ -507,6 +507,47 @@ class SdkKindAndFieldTests(unittest.TestCase):
                 },
             )
 
+    def test_optional_author_and_link_metadata_validation(self):
+        manifest = _base_manifest("extension", "sample_meta")
+        manifest.update(
+            {
+                "author": "LavX",
+                "docs_url": "https://lavx.github.io/bazarr/guides/ai-translation.html",
+                "repository": "https://github.com/LavX/bazarr-plugin-catalog",
+                "homepage": "https://lavx.github.io/bazarr/",
+            }
+        )
+        cli.validate_plugin_envelope(WHERE, manifest)
+
+        for field, bad_value in (
+            ("author", ""),
+            ("author", "   "),
+            ("author", "a" * 121),
+            ("author", "LavX\x00Bad"),
+            ("author", "\nLavX"),
+            ("author", "LavX\u00a0Team"),
+            ("author", 123),
+            ("docs_url", "javascript:alert(1)"),
+            ("docs_url", "ftp://example.com/docs"),
+            ("docs_url", "https://user:pass@example.com/docs"),
+            ("docs_url", "https://@example.com/docs"),
+            ("docs_url", "https://example.com/has space"),
+            ("docs_url", "https://example.com/has\u00a0nbsp"),
+            ("docs_url", "https://example.com/docs\n"),
+            ("docs_url", " https://example.com/docs"),
+            ("docs_url", "https://[::1"),
+            ("docs_url", "https://example.com:99999/docs"),
+            ("docs_url", "https://example.com:abc/docs"),
+            ("repository", "not-a-url"),
+            ("homepage", "https://"),
+            ("homepage", "https://example.com/" + "x" * 2048),
+        ):
+            with self.subTest(field=field, bad_value=bad_value):
+                bad = copy.deepcopy(manifest)
+                bad[field] = bad_value
+                with self.assertRaises(cli.CatalogError):
+                    cli.validate_plugin_envelope(WHERE, bad)
+
 
 if __name__ == "__main__":
     unittest.main()

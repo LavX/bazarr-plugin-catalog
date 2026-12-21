@@ -1029,7 +1029,11 @@
     }
     if (totalAdded > 0) {
       var msg =
-        "Added " + addedE + " entities, " + addedG + " glossary, " + addedF + " fact cards" + srcSuffix + ".";
+        "Added " +
+        plural(addedE, "entity", "entities") + ", " +
+        plural(addedG, "glossary term", "glossary terms") + ", " +
+        plural(addedF, "fact card", "fact cards") +
+        srcSuffix + ".";
       if (totalDedup > 0) {
         msg += " " + totalDedup + " already stored.";
       }
@@ -1069,6 +1073,7 @@
       var label = "Enriching (Job #" + jobId + "): " + ((st && st.message) || (st && st.status) || "running");
       setEnrichProgress(true, label, pct);
       if (st && st.terminal) {
+        await refreshEntries();
         setEnrichProgress(false);
         if (st.result) {
           showEnrichOutcome(st.result);
@@ -1077,7 +1082,6 @@
         } else {
           showFeedback("Enrichment job #" + jobId + " finished with no summary.", "warning");
         }
-        await refreshEntries();
         return;
       }
     }

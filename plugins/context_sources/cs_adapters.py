@@ -43,6 +43,10 @@ _DIEGETIC_HEADINGS = frozenset({
     "cast and characters", "main characters", "recurring characters", "setting",
     "world", "fictional universe", "terminology", "glossary", "factions", "locations",
     "lore", "mythology", "episodes", "summary",
+    "history", "rules", "format", "scoring", "points", "racing", "constructors",
+    "drivers", "teams", "players", "athletes", "circuits", "venues", "grands prix",
+    "cars and technology", "technology", "equipment", "gameplay", "competition",
+    "structure", "overview", "background",
 })
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
@@ -70,12 +74,17 @@ def _base_lang(code: str | None) -> str:
 
 def _strip_wiki_markup(text: str) -> str:
     cleaned = _WIKI_REF_RE.sub(" ", text or "")
+    # Drop nested [[File:...]] / [[Image:...]] blocks cleanly before unwrapping normal wikilinks.
+    cleaned = re.sub(r"\[\[(?:File|Image):[^\n]*?\]\]", " ", cleaned, flags=re.IGNORECASE)
     for _ in range(3):
         cleaned = _WIKI_TEMPLATE_RE.sub(" ", cleaned)
-    cleaned = _WIKI_LINK_RE.sub(r"\1", cleaned)
+    for _ in range(2):
+        cleaned = _WIKI_LINK_RE.sub(r"\1", cleaned)
     cleaned = _HTML_TAG_RE.sub(" ", cleaned)
     cleaned = html.unescape(cleaned)
     cleaned = cleaned.replace("'''", "").replace("''", "")
+    # Drop any residual image caption prefix like "thumb|..."
+    cleaned = re.sub(r"\b(?:thumb|left|right|upright(?:=[^|\s]+)?)\|[^.\n]*?(?=\s+[A-Z]|$)", " ", cleaned)
     return _WS_RE.sub(" ", cleaned).strip()
 
 
@@ -513,9 +522,9 @@ def filter_diegetic_sections(wikitext: str) -> list[dict[str, str]]:
     kept: list[dict[str, str]] = []
     for heading, body in sections:
         low = heading.lower().strip()
-        if low in _NON_DIEGETIC_HEADINGS or any(bad in low for bad in ("production", "reception", "award", "box office", "reference", "external link", "trivia", "home media")):
+        if low in _NON_DIEGETIC_HEADINGS or any(bad in low for bad in ("production", "reception", "award", "box office", "reference", "external link", "trivia", "home media", "revenue", "media coverage", "broadcast")):
             continue
-        if low in _DIEGETIC_HEADINGS or any(good in low for good in ("plot", "premise", "character", "setting", "lore", "terminolog", "faction", "location", "synopsis", "world")):
+        if low in _DIEGETIC_HEADINGS or any(good in low for good in ("plot", "premise", "character", "setting", "lore", "terminolog", "faction", "location", "synopsis", "world", "history", "rule", "format", "scor", "racing", "constructor", "driver", "team", "circuit", "venue", "grand prix", "grands prix", "technolog", "gameplay", "overview")):
             plain = _strip_wiki_markup(body)
             if len(plain) >= 30:
                 kept.append({"heading": heading, "text": plain[:2000]})
@@ -546,23 +555,38 @@ def fetch_wikimedia_prose(
     # (always quarantined as trust_tier="candidate", origin="external_prose"), plus raw diegetic
     # sections for optional v1.5 LLM distillation in context_memory.
     candidate_cards: list[dict[str, Any]] = []
-    for sec in sections[:5]:
-        # Take at most first 2 clean sentences per diegetic section, capped at 180 chars.
+    seen_summaries: set[str] = set()
+    for sec in sections[:8]:
+        # Take at most 2 clean sentences per section, trimming cleanly to <= 180 chars.
         sentences = re.split(r"(?<=[.!?])\s+", sec["text"])
-        for sent in sentences[:2]:
+        sec_added = 0
+        for sent in sentences[:4]:
             s = sent.strip()
-            if 25 <= len(s) <= 180:
-                candidate_cards.append({
-                    "category": "lore" if sec["heading"].lower() != "locations" else "location",
-                    "subject_entities": [],
-                    "summary": s,
-                    "trust_tier": "candidate",
-                    "origin": "external_prose",
-                    "source_kind": "wikimedia",
-                    "external_url": page_url,
-                    "license_info": "CC BY-SA 4.0",
-                })
-            if len(candidate_cards) >= 8:
+            if len(s) < 30:
+                continue
+            if len(s) > 180:
+                cut = s[:177].rsplit(" ", 1)[0].rstrip(",;:")
+                if len(cut) < 30:
+                    continue
+                s = cut + "..."
+            low_s = s.lower()
+            if low_s in seen_summaries:
+                continue
+            seen_summaries.add(low_s)
+            head_low = sec["heading"].lower()
+            cat = "location" if any(k in head_low for k in ("location", "circuit", "venue")) else ("sports_rule" if any(k in head_low for k in ("rule", "format", "scor", "racing")) else "lore")
+            candidate_cards.append({
+                "category": cat,
+                "subject_entities": [],
+                "summary": s,
+                "trust_tier": "candidate",
+                "origin": "external_prose",
+                "source_kind": "wikimedia",
+                "external_url": page_url,
+                "license_info": "CC BY-SA 4.0",
+            })
+            sec_added += 1
+            if sec_added >= 2 or len(candidate_cards) >= 8:
                 break
         if len(candidate_cards) >= 8:
             break
@@ -834,10 +858,17 @@ def fetch_wikidata_sports(
         if isinstance(sl_val, dict) and sl_key.endswith("wiki") and sl_val.get("title"):
             sitelinks[sl_key[:-4]] = str(sl_val["title"])
 
-    # Collect linked teams (P1923 participating team, P710 participant) and venues (P276 location, P115 home venue).
+    # Collect linked teams (P1923), participants/athletes (P710), venues (P276, P115), organizer (P664), sport (P641).
     child_specs: list[tuple[str, str]] = []
-    for prop, etype in (("P1923", "team"), ("P710", "team"), ("P276", "venue"), ("P115", "venue")):
-        for stmt in (claims.get(prop) or [])[:20]:
+    for prop, etype in (
+        ("P1923", "team"),
+        ("P710", "athlete"),
+        ("P276", "venue"),
+        ("P115", "venue"),
+        ("P664", "org"),
+        ("P641", "jargon"),
+    ):
+        for stmt in (claims.get(prop) or [])[:15]:
             dv = ((stmt.get("mainsnak") or {}).get("datavalue") or {}).get("value") or {}
             cid = str(dv.get("id") or "").strip()
             if cid and cid.startswith("Q"):
@@ -846,10 +877,70 @@ def fetch_wikidata_sports(
     entities: list[dict[str, Any]] = []
     glossary: list[dict[str, Any]] = []
 
-    # Root multilingual glossary pair if distinct localized label exists.
+    # Always emit the root sports league/competition entity with official aliases (e.g. F1, Formula 1).
     root_labels = root_ent.get("labels") or {}
+    root_aliases_map = root_ent.get("aliases") or {}
     root_src = _clean_sports_term((root_labels.get(src_l) or root_labels.get("en") or {}).get("value"))
     root_tgt = _clean_sports_term((root_labels.get(tgt_l) or {}).get("value"))
+    if root_src:
+        root_aliases: list[dict[str, str]] = []
+        seen_root_sf = {root_src.lower()}
+        for lcode, lbl_obj in root_labels.items():
+            lv = _clean_sports_term((lbl_obj or {}).get("value"))
+            if lv and lv.lower() not in seen_root_sf:
+                root_aliases.append({"lang": lcode, "surface_form": lv})
+                seen_root_sf.add(lv.lower())
+        for lcode, alist in root_aliases_map.items():
+            for a in (alist or [])[:6]:
+                av = _clean_sports_term((a or {}).get("value"))
+                if av and av.lower() not in seen_root_sf:
+                    root_aliases.append({"lang": lcode, "surface_form": av})
+                    seen_root_sf.add(av.lower())
+        entities.append({
+            "canonical_name": root_src,
+            "entity_type": "org",
+            "gender": "",
+            "aliases": root_aliases[:8],
+        })
+
+    # If the root competition has fewer than 3 team/athlete claims, do one bounded recent-season lookup (e.g. 2025 Formula One).
+    if len([c for c in child_specs if c[1] in ("team", "athlete")]) < 3 and root_src:
+        for yr in ("2025", "2024"):
+            s_qs = urllib.parse.urlencode({
+                "action": "wbsearchentities",
+                "search": f"{yr} {root_src}"[:100],
+                "language": src_l,
+                "limit": "2",
+                "format": "json",
+            })
+            s_resp = client.get_json(f"https://www.wikidata.org/w/api.php?{s_qs}")
+            if s_resp.status != 200:
+                break
+            s_hits = (s_resp.json() or {}).get("search") or []
+            season_qid = str(s_hits[0].get("id") or "").strip() if s_hits else ""
+            if not season_qid or not season_qid.startswith("Q") or season_qid == root_qid:
+                continue
+            se_qs = urllib.parse.urlencode({
+                "action": "wbgetentities",
+                "ids": season_qid,
+                "props": "claims",
+                "format": "json",
+            })
+            se_resp = client.get_json(f"https://www.wikidata.org/w/api.php?{se_qs}")
+            if se_resp.status != 200:
+                continue
+            se_claims = (((se_resp.json() or {}).get("entities") or {}).get(season_qid) or {}).get("claims") or {}
+            added_season = 0
+            for prop, etype, cap in (("P1923", "team", 12), ("P710", "athlete", 16), ("P527", "venue", 8), ("P664", "org", 2)):
+                for stmt in (se_claims.get(prop) or [])[:cap]:
+                    dv = ((stmt.get("mainsnak") or {}).get("datavalue") or {}).get("value") or {}
+                    cid = str(dv.get("id") or "").strip()
+                    if cid and cid.startswith("Q"):
+                        child_specs.append((cid, etype))
+                        added_season += 1
+            if added_season >= 3:
+                break
+
     if root_src and root_tgt and root_src.lower() != root_tgt.lower():
         glossary.append({
             "source_term": root_src,
@@ -956,13 +1047,21 @@ def fetch_thesportsdb(
         return {"source": "thesportsdb", "found": False, "entities": [], "warnings": [http_warn or "thesportsdb_not_found"]}
 
     entities: list[dict[str, Any]] = []
+    fact_cards: list[dict[str, Any]] = []
     seen_venues: set[str] = set()
+    seen_athletes: set[str] = set()
+    league_id = ""
+    team_ids: list[tuple[str, str]] = []
     for t in teams[:40]:
         if not isinstance(t, dict):
             continue
+        if not league_id and t.get("idLeague"):
+            league_id = str(t["idLeague"]).strip()
         tname = _clean_sports_term(t.get("strTeam"))
         if not tname:
             continue
+        if t.get("idTeam") and len(team_ids) < 10:
+            team_ids.append((str(t["idTeam"]).strip(), tname))
         aliases: list[dict[str, str]] = []
         seen_sf = {tname.lower()}
         raw_alts: list[str] = []
@@ -1004,10 +1103,95 @@ def fetch_thesportsdb(
                 "license_info": "TheSportsDB API",
             })
 
+    # Bounded athlete/driver roster lookup across up to 10 teams on www.thesportsdb.com:443.
+    for tid, tname in team_ids[:10]:
+        try:
+            p_qs = urllib.parse.urlencode({"id": tid})
+            p_resp = client.get_json(f"https://www.thesportsdb.com/api/v1/json/{encoded_key}/lookup_all_players.php?{p_qs}")
+            if p_resp.status != 200 or not p_resp.body:
+                continue
+            players = (p_resp.json() or {}).get("player") or []
+            for p in players[:6]:
+                if not isinstance(p, dict):
+                    continue
+                pname = _clean_sports_term(p.get("strPlayer"))
+                if not pname or pname.lower() in seen_athletes:
+                    continue
+                seen_athletes.add(pname.lower())
+                pos = _clean_sports_term(p.get("strPosition") or "")
+                role_str = f"{pos}, {tname}" if pos else tname
+                entities.append({
+                    "name": pname,
+                    "entity_type": "athlete",
+                    "gender": str(p.get("strGender") or "").strip().lower() if str(p.get("strGender") or "").strip().lower() in ("male", "female") else "",
+                    "role": role_str[:80],
+                    "short_desc": "",
+                    "trust_tier": "external_structured",
+                    "aliases": [],
+                    "source_kind": "thesportsdb",
+                    "license_info": "TheSportsDB API",
+                })
+        except Exception:
+            continue
+
+    # Bounded league overview Fact Card + recent/upcoming event venues.
+    if league_id:
+        try:
+            l_qs = urllib.parse.urlencode({"id": league_id})
+            l_resp = client.get_json(f"https://www.thesportsdb.com/api/v1/json/{encoded_key}/lookupleague.php?{l_qs}")
+            if l_resp.status == 200 and l_resp.body:
+                l_rows = (l_resp.json() or {}).get("leagues") or []
+                if l_rows and isinstance(l_rows[0], dict):
+                    desc_raw = _WS_RE.sub(" ", str(l_rows[0].get("strDescriptionEN") or "")).strip()
+                    if desc_raw:
+                        first_sent = re.split(r"(?<=[.!?])\s+", desc_raw)[0].strip()
+                        if len(first_sent) > 180:
+                            first_sent = first_sent[:177].rsplit(" ", 1)[0].rstrip(",;:") + "..."
+                        if len(first_sent) >= 25:
+                            fact_cards.append({
+                                "category": "lore",
+                                "subject_entities": [],
+                                "summary": first_sent,
+                                "trust_tier": "candidate",
+                                "origin": "external_prose",
+                                "source_kind": "thesportsdb",
+                                "external_url": "https://www.thesportsdb.com",
+                                "license_info": "TheSportsDB API",
+                            })
+        except Exception:
+            pass
+        for ep in ("eventspastleague.php", "eventsnextleague.php"):
+            try:
+                e_qs = urllib.parse.urlencode({"id": league_id})
+                e_resp = client.get_json(f"https://www.thesportsdb.com/api/v1/json/{encoded_key}/{ep}?{e_qs}")
+                if e_resp.status != 200 or not e_resp.body:
+                    continue
+                for ev in ((e_resp.json() or {}).get("events") or [])[:10]:
+                    if not isinstance(ev, dict):
+                        continue
+                    venue = _clean_sports_term(ev.get("strVenue"))
+                    if venue and venue.lower() not in seen_venues:
+                        seen_venues.add(venue.lower())
+                        ev_name = _clean_sports_term(ev.get("strEvent") or "")
+                        entities.append({
+                            "name": venue,
+                            "entity_type": "venue",
+                            "gender": "",
+                            "role": ev_name[:60],
+                            "short_desc": "",
+                            "trust_tier": "external_structured",
+                            "aliases": [],
+                            "source_kind": "thesportsdb",
+                            "license_info": "TheSportsDB API",
+                        })
+            except Exception:
+                continue
+
     return {
         "source": "thesportsdb",
-        "found": bool(entities),
+        "found": bool(entities or fact_cards),
         "entities": entities,
+        "fact_cards": fact_cards,
         "external_url": "https://www.thesportsdb.com",
         "warnings": [],
     }

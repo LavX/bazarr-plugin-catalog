@@ -403,6 +403,7 @@ class ContextSourcesPluginImpl(ExtensionPlugin):
                     if not external_url and tsdb.get("external_url"):
                         external_url = tsdb["external_url"]
                     all_entities.extend(tsdb.get("entities") or [])
+                    all_cards.extend(tsdb.get("fact_cards") or [])
                 all_warnings.extend(tsdb.get("warnings") or [])
             except RateLimitedError as exc:
                 all_warnings.append(f"thesportsdb_rate_limited:{exc.retry_after}")

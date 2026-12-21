@@ -787,7 +787,7 @@ def fetch_wikidata_sports(
     media_identity: dict[str, Any],
     *,
     source_lang: str = "en",
-    target_lang: str = "hu",
+    target_lang: str = "en",
 ) -> dict[str, Any]:
     """Fetch multilingual sports league, team, and venue labels strictly from www.wikidata.org:443."""
     query_title = str(media_identity.get("title") or "").strip()

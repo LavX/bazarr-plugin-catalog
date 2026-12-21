@@ -849,7 +849,7 @@
     var subIdx = el("tr-source-sub").value;
     var targetLang = el("tr-target-lang").value.trim();
     var payload = {
-      target_lang: targetLang || "hu",
+      target_lang: targetLang || "en",
       dry_run: Boolean(dryRun),
       write: !dryRun,
       extract_candidates: !dryRun && el("tr-extract").checked,

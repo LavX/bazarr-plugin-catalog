@@ -1,5 +1,5 @@
 {
-  "bundle_sha256": "72896e9a03ec32f665c27672b27d34efb926343514c4e8c52c2c2b82fe857c2c",
+  "bundle_sha256": "0ccb60b1b2d90dfa9dc9a07132e817a1a2b8922d2375edcf60c9b041110675b1",
   "dependencies": {
     "requirements": []
   },
@@ -15,8 +15,8 @@
     "cm_subtitles.py": "46a4e12e2b40b4d047acc590c1df19430da3e051deaa4080e80962816108a685",
     "cm_tmdb.py": "bbcc7ed70a44242ccb38d7acedcb6d442d8f4e5fb3f68c98759c03ff74cc78ba",
     "context_memory.py": "0d76fb4aa7f8b92db862b794af9949a067848f4fe8f485395802dec6e1a88052",
-    "ui/app.js": "74e71f81a7023a44281292f9e989dbc7781ee9fecd3e618293c5c0fa5e4748e7",
-    "ui/index.html": "596d616314fbc8ff57be4c44fc55dcc2bb113f6dca3784bbd08ddcc24e7bf5f1",
+    "ui/app.js": "7b598420f1301b1937d6c57c3c99af514a9e85ad2c0a5ff54a534d6a98ceea7d",
+    "ui/index.html": "b93e79281ba1b13229fc837e86c945ca061cb15d74e0391c747b6571503f5640",
     "ui/styles.css": "3e75d3fd837d065712665482e67283c63eb456b1ea3c79ab79061db0acee7858"
   },
   "id": "context_memory",

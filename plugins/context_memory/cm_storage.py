@@ -320,6 +320,15 @@ CREATE TABLE IF NOT EXISTS provenance (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS job_results (
+    run_id TEXT PRIMARY KEY,
+    job_id INTEGER,
+    title_key TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'running',
+    summary_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL
+);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS fact_cards_fts_u61 USING fts5(
     title_key UNINDEXED,
     card_id UNINDEXED,
@@ -2092,7 +2101,10 @@ class ContextMemoryStore:
     def get_title_meta(self, title_key: str) -> dict[str, Any] | None:
         with self.read_conn() as conn:
             row = conn.execute(
-                "SELECT title_key, media_type, title, sport, parent_title_key FROM titles WHERE title_key = ?;",
+                """
+                SELECT title_key, media_type, title, year, sport, parent_title_key, tmdb_id, tvdb_id, imdb_id
+                FROM titles WHERE title_key = ?;
+                """,
                 (title_key,),
             ).fetchone()
         if row is None:
@@ -2101,8 +2113,83 @@ class ContextMemoryStore:
             "title_key": str(row["title_key"]),
             "media_type": str(row["media_type"] or ""),
             "title": str(row["title"] or ""),
+            "year": row["year"],
             "sport": str(row["sport"] or ""),
             "parent_title_key": str(row["parent_title_key"] or ""),
+            "tmdb_id": str(row["tmdb_id"] or ""),
+            "tvdb_id": str(row["tvdb_id"] or ""),
+            "imdb_id": str(row["imdb_id"] or ""),
+        }
+
+    def count_title_items(self, title_key: str) -> dict[str, int]:
+        """Return exact stored row counts for entities, glossary, registers, and fact_cards."""
+        with self.read_conn() as conn:
+            e = int(conn.execute("SELECT COUNT(*) FROM entities WHERE title_key = ?;", (title_key,)).fetchone()[0])
+            g = int(conn.execute("SELECT COUNT(*) FROM glossary_rules WHERE title_key = ?;", (title_key,)).fetchone()[0])
+            r = int(conn.execute("SELECT COUNT(*) FROM register_rules WHERE title_key = ?;", (title_key,)).fetchone()[0])
+            f = int(conn.execute("SELECT COUNT(*) FROM fact_cards WHERE title_key = ?;", (title_key,)).fetchone()[0])
+        return {"entities": e, "glossary": g, "registers": r, "fact_cards": f}
+
+    def save_job_result(
+        self,
+        run_id: str,
+        *,
+        job_id: int | None = None,
+        title_key: str = "",
+        status: str = "running",
+        summary: dict[str, Any] | None = None,
+    ) -> None:
+        """Persist a background job summary and auto-prune to the latest 50 rows."""
+        rid = str(run_id or "").strip()
+        if not rid:
+            return
+        now = _now_iso()
+        payload_json = json.dumps(summary if isinstance(summary, dict) else {}, ensure_ascii=False)
+        with self.write_tx() as conn:
+            conn.execute(
+                """
+                INSERT INTO job_results (run_id, job_id, title_key, status, summary_json, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(run_id) DO UPDATE SET
+                    job_id = COALESCE(excluded.job_id, job_results.job_id),
+                    title_key = CASE WHEN excluded.title_key != '' THEN excluded.title_key ELSE job_results.title_key END,
+                    status = excluded.status,
+                    summary_json = excluded.summary_json,
+                    updated_at = excluded.updated_at;
+                """,
+                (rid, int(job_id) if job_id is not None else None, str(title_key or ""), str(status or "running"), payload_json, now),
+            )
+            conn.execute(
+                """
+                DELETE FROM job_results
+                WHERE run_id NOT IN (
+                    SELECT run_id FROM job_results ORDER BY updated_at DESC, rowid DESC LIMIT 50
+                );
+                """
+            )
+
+    def get_job_result(self, run_id: str) -> dict[str, Any] | None:
+        rid = str(run_id or "").strip()
+        if not rid:
+            return None
+        with self.read_conn() as conn:
+            row = conn.execute(
+                "SELECT run_id, job_id, title_key, status, summary_json, updated_at FROM job_results WHERE run_id = ?;",
+                (rid,),
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            summary = json.loads(row["summary_json"] or "{}")
+        except Exception:
+            summary = {}
+        return {
+            "run_id": str(row["run_id"]),
+            "job_id": row["job_id"],
+            "title_key": str(row["title_key"] or ""),
+            "status": str(row["status"] or ""),
+            "summary": summary if isinstance(summary, dict) else {},
+            "updated_at": str(row["updated_at"] or ""),
         }
 
     def set_title_meta(

@@ -1,5 +1,5 @@
 {
-  "bundle_sha256": "99f7a59416aa9e24eb7512b225b1d8d75e9521164e323c589a77480da1f21bb7",
+  "bundle_sha256": "72896e9a03ec32f665c27672b27d34efb926343514c4e8c52c2c2b82fe857c2c",
   "dependencies": {
     "requirements": []
   },
@@ -11,13 +11,13 @@
     "cm_matching.py": "7d94ef41f51e449844151009d9fb55ccc1ff4608d7f8fe5afa447070f47a8806",
     "cm_retrieval.py": "2041fd15c9e93984d0007ebeacb7b33365df6feda926c99746f84b99d72d4c70",
     "cm_security.py": "81479cb3e67b2e704b0b0c25664259844f34f8062d5b84c4b3697a37618c3714",
-    "cm_storage.py": "d787fb301254d54fb2e81703cb739888e9bdc406c33f4cce694224817816db7d",
+    "cm_storage.py": "06cbf338f3a88cce5252eefb0319737062aa62cee49980a7a0904a08e9b30d1e",
     "cm_subtitles.py": "46a4e12e2b40b4d047acc590c1df19430da3e051deaa4080e80962816108a685",
     "cm_tmdb.py": "bbcc7ed70a44242ccb38d7acedcb6d442d8f4e5fb3f68c98759c03ff74cc78ba",
-    "context_memory.py": "7972c82272709dc6be92422e5e27f4e2f0c2a2daefed883afcab2300370ef331",
-    "ui/app.js": "2f9352f37e90284b73c214aabd955c7c224e07b38f4022b1cc3bfa5cb51c082f",
-    "ui/index.html": "924fa7cee10314400ffbe17fa8a38870b05d81e403b01ba771a4fb7f139efdbb",
-    "ui/styles.css": "b35e69034203d588feea045551a89a879bfb8d0a840a3c54d7dce723ffe9d35f"
+    "context_memory.py": "0d76fb4aa7f8b92db862b794af9949a067848f4fe8f485395802dec6e1a88052",
+    "ui/app.js": "74e71f81a7023a44281292f9e989dbc7781ee9fecd3e618293c5c0fa5e4748e7",
+    "ui/index.html": "596d616314fbc8ff57be4c44fc55dcc2bb113f6dca3784bbd08ddcc24e7bf5f1",
+    "ui/styles.css": "3e75d3fd837d065712665482e67283c63eb456b1ea3c79ab79061db0acee7858"
   },
   "id": "context_memory",
   "kind": "extension",

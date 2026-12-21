@@ -391,7 +391,7 @@ class ContextSourcesSecurityAndAdapterTests(unittest.TestCase):
                         }
                     }).encode("utf-8")
             if host == "www.thesportsdb.com":
-                self.assertIn("/api/v1/json/3/", path)  # Default public v1 key "3" when secret blank
+                self.assertIn("/api/v1/json/123/", path)  # Default public v1 test key "123" when secret blank
                 return 200, {}, json.dumps({
                     "teams": [
                         {

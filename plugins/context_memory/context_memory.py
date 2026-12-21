@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import os
 import sys
+import uuid
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -581,8 +582,12 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             return self.query_batch(req, ctx)
         if op == "enrich":
             return self.enrich(req, ctx, target=target)
+        if op == "enrich_job":
+            return self.enrich_job(req, ctx, target=target)
+        if op == "job_status":
+            return self.job_status(req, ctx)
         if op in ("ingest", "facts"):
-            return self.ingest(req, ctx)
+            return self.ingest(req, ctx, target=target)
         if op == "review":
             return self.review(req, ctx)
         if op == "entries":
@@ -634,9 +639,11 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         if act == "bootstrap":
             return self.bootstrap(req, ctx, target=target)
         if act == "enrich":
-            return self.enrich(req, ctx, target=target)
+            return self.enqueue_enrich(req, ctx, target=target)
+        if act == "job_status":
+            return self.job_status(req, ctx)
         if act in ("ingest", "facts"):
-            return self.ingest(req, ctx)
+            return self.ingest(req, ctx, target=target)
         if act == "review":
             return self.review(req, ctx)
         if act == "preview":
@@ -1329,6 +1336,208 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             "warnings": warnings,
         }
 
+    def _emit_progress(self, ctx: PluginContext | None, done: int, total: int, message: str) -> None:
+        if ctx is None:
+            return
+        fn = getattr(ctx, "progress", None)
+        if callable(fn):
+            try:
+                fn(done, total, message)
+            except Exception:
+                pass
+
+    def _hydrate_media_from_store(
+        self,
+        store: ContextMemoryStore,
+        title_key: str,
+        media: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Hydrate missing title, sport, year, and external IDs from stored title metadata."""
+        meta = store.get_title_meta(title_key)
+        if not meta:
+            return media
+        out = dict(media)
+        if not str(out.get("title") or "").strip() and meta.get("title"):
+            out["title"] = meta["title"]
+        if not str(out.get("sport") or "").strip() and meta.get("sport"):
+            out["sport"] = meta["sport"]
+        if not out.get("year") and meta.get("year"):
+            out["year"] = meta["year"]
+        for key in ("tmdb_id", "tvdb_id", "imdb_id"):
+            if not str(out.get(key) or "").strip() and meta.get(key):
+                out[key] = meta[key]
+        return out
+
+    def enqueue_enrich(
+        self,
+        request: dict[str, Any],
+        ctx: PluginContext | None = None,
+        *,
+        target: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Enqueue enrichment as a real Bazarr+ background job (host.jobs.v1), falling back to sync when absent."""
+        req = _unwrap_request(request)
+        if req.get("sync"):
+            return self.enrich(req, ctx, target=target)
+
+        store = self._get_store(ctx)
+        tgt = target or (req.get("target") if isinstance(req.get("target"), Mapping) else None)
+        media, _ = self._resolve_host_media(ctx, tgt, req.get("media") or req.get("media_identity"))
+        title_key = str(req.get("title_key") or "").strip()
+        if media:
+            title_key, _ = store.ensure_title(media)
+            media = self._hydrate_media_from_store(store, title_key, media)
+            media["title_key"] = title_key
+        elif title_key:
+            media = self._hydrate_media_from_store(store, title_key, {"title_key": title_key})
+
+        host = self._host(ctx)
+        can_enqueue = host is not None and hasattr(host, "jobs") and (
+            ctx is None or not hasattr(ctx, "has_capability") or ctx.has_capability("host.jobs.v1")
+        )
+        if not can_enqueue:
+            return self.enrich(req, ctx, target=tgt)
+
+        display_title = str(media.get("title") or title_key or "Title").strip()
+        run_id = uuid.uuid4().hex
+        job_req: dict[str, Any] = {
+            "op": "enrich_job",
+            "run_id": run_id,
+            "target": dict(tgt) if isinstance(tgt, Mapping) else None,
+            "media": dict(media) if media else None,
+            "title_key": title_key,
+            "sources": list(req.get("sources") or []),
+            "target_lang": str(req.get("target_lang") or req.get("target_language") or ""),
+            "include_wikimedia_prose": bool(req.get("include_wikimedia_prose", False)),
+            "confirm_fuzzy": bool(req.get("confirm_fuzzy", False)),
+            "distill_prose": bool(req.get("distill_prose", False)),
+            "config": dict(req.get("config") or {}),
+        }
+        for opt_key in ("season", "anilist_id", "source_lang"):
+            if req.get(opt_key) is not None:
+                job_req[opt_key] = req[opt_key]
+
+        try:
+            queued = host.jobs.enqueue_sync(
+                target_op="run",
+                request=job_req,
+                job_name=f"Context Memory: Enrich {display_title[:64]}",
+                timeout=10.0,
+            )
+            job_id = queued.get("job_id") if isinstance(queued, Mapping) else None
+            if job_id is not None:
+                store.save_job_result(
+                    run_id,
+                    job_id=int(job_id),
+                    title_key=title_key,
+                    status="queued",
+                    summary={"ok": True, "queued": True, "title_key": title_key, "display_title": display_title},
+                )
+                return {
+                    "ok": True,
+                    "queued": True,
+                    "job_id": int(job_id),
+                    "run_id": run_id,
+                    "title_key": title_key,
+                    "job_name": f"Context Memory: Enrich {display_title[:64]}",
+                }
+        except Exception:
+            # Fall back to synchronous execution if host.jobs.v1 is unavailable in this environment.
+            pass
+        return self.enrich(req, ctx, target=tgt)
+
+    def enrich_job(
+        self,
+        request: dict[str, Any],
+        ctx: PluginContext | None = None,
+        *,
+        target: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Background job handler for host.jobs.v1 external enrichment with live progress and stored summary."""
+        req = _unwrap_request(request)
+        store = self._get_store(ctx)
+        run_id = str(req.get("run_id") or "").strip()
+        title_key = str(req.get("title_key") or "").strip()
+        if run_id:
+            store.save_job_result(run_id, title_key=title_key, status="running", summary={"ok": True, "running": True})
+        try:
+            res = self.enrich(req, ctx, target=target)
+            final_status = "completed" if res.get("ok") else "failed"
+            if run_id:
+                store.save_job_result(
+                    run_id,
+                    title_key=str(res.get("title_key") or title_key),
+                    status=final_status,
+                    summary=res,
+                )
+            return res
+        except Exception as exc:
+            err_res = {
+                "ok": False,
+                "error": str(exc),
+                "title_key": title_key,
+                "sources_used": [],
+                "ingested": {"entities": 0, "glossary": 0, "registers": 0, "fact_cards": 0},
+                "added": {"entities": 0, "glossary": 0, "registers": 0, "fact_cards": 0},
+                "deduplicated": {"entities": 0, "glossary": 0, "registers": 0, "fact_cards": 0},
+                "per_source": {},
+                "fuzzy_candidates": [],
+                "warnings": [f"enrich_job_error:{exc}"],
+            }
+            if run_id:
+                store.save_job_result(run_id, title_key=title_key, status="failed", summary=err_res)
+            return err_res
+
+    def job_status(
+        self,
+        request: dict[str, Any],
+        ctx: PluginContext | None = None,
+    ) -> dict[str, Any]:
+        """Return live Bazarr+ job status (host.jobs.v1) combined with stored job_results summary."""
+        req = _unwrap_request(request)
+        store = self._get_store(ctx)
+        run_id = str(req.get("run_id") or "").strip()
+        raw_job_id = req.get("job_id")
+        job_id = int(raw_job_id) if raw_job_id is not None and str(raw_job_id).strip() != "" else None
+
+        stored = store.get_job_result(run_id) if run_id else None
+        if job_id is None and stored and stored.get("job_id") is not None:
+            job_id = int(stored["job_id"])
+
+        host_status: dict[str, Any] = {}
+        host = self._host(ctx)
+        if host is not None and job_id is not None:
+            try:
+                res = host.jobs.status_sync(job_id, timeout=5.0)
+                if isinstance(res, Mapping):
+                    host_status = dict(res)
+            except Exception as exc:
+                host_status = {"error": str(exc)}
+
+        state = str(
+            host_status.get("status")
+            or (stored.get("status") if stored else "")
+            or "unknown"
+        ).strip().lower()
+        terminal = state in ("completed", "done", "succeeded", "failed", "error", "cancelled", "canceled")
+        # If our SQLite summary already recorded completion/failure before host polled, treat as terminal.
+        if stored and stored.get("status") in ("completed", "failed"):
+            terminal = True
+            if state in ("unknown", "queued", "running", "pending"):
+                state = str(stored["status"])
+
+        return {
+            "ok": True,
+            "run_id": run_id,
+            "job_id": job_id,
+            "status": state,
+            "terminal": terminal,
+            "progress": host_status.get("progress"),
+            "message": host_status.get("message") or "",
+            "error": host_status.get("error") or "",
+            "result": (stored.get("summary") if stored else None),
+        }
+
     def enrich(
         self,
         request: dict[str, Any],
@@ -1340,19 +1549,41 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         req = _unwrap_request(request)
         store = self._get_store(ctx)
         tgt = target or (req.get("target") if isinstance(req.get("target"), Mapping) else None)
+        self._emit_progress(ctx, 1, 5, "Resolving title metadata...")
         media, _ = self._resolve_host_media(ctx, tgt, req.get("media") or req.get("media_identity"))
         title_key = str(req.get("title_key") or "").strip()
         if media:
             title_key, _ = store.ensure_title(media)
+            media = self._hydrate_media_from_store(store, title_key, media)
             media["title_key"] = title_key
-        elif not title_key:
+        elif title_key:
+            media = self._hydrate_media_from_store(store, title_key, {"title_key": title_key})
+        else:
             return {
                 "ok": False,
                 "error": "missing_media_identity",
                 "sources_used": [],
-                "ingested": {},
+                "ingested": {"entities": 0, "glossary": 0, "registers": 0, "fact_cards": 0},
+                "added": {"entities": 0, "glossary": 0, "registers": 0, "fact_cards": 0},
+                "deduplicated": {"entities": 0, "glossary": 0, "registers": 0, "fact_cards": 0},
+                "per_source": {},
                 "fuzzy_candidates": [],
                 "warnings": [],
+            }
+
+        is_sports = str(media.get("media_type") or "").strip().lower() in ("sports", "sports_event") or title_key.startswith("sports:")
+        if is_sports and not str(media.get("title") or "").strip():
+            return {
+                "ok": False,
+                "error": "sports_missing_league_title",
+                "title_key": title_key,
+                "sources_used": [],
+                "ingested": {"entities": 0, "glossary": 0, "registers": 0, "fact_cards": 0},
+                "added": {"entities": 0, "glossary": 0, "registers": 0, "fact_cards": 0},
+                "deduplicated": {"entities": 0, "glossary": 0, "registers": 0, "fact_cards": 0},
+                "per_source": {},
+                "fuzzy_candidates": [],
+                "warnings": ["sports_missing_league_title"],
             }
 
         host = self._host(ctx)
@@ -1361,18 +1592,22 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             return {
                 "ok": False,
                 "error": "context_sources_unavailable",
+                "title_key": title_key,
                 "sources_used": [],
                 "ingested": {"entities": 0, "glossary": 0, "registers": 0, "fact_cards": 0},
+                "added": {"entities": 0, "glossary": 0, "registers": 0, "fact_cards": 0},
+                "deduplicated": {"entities": 0, "glossary": 0, "registers": 0, "fact_cards": 0},
+                "per_source": {},
                 "fuzzy_candidates": [],
                 "warnings": ["context_sources_unavailable"],
             }
 
-        is_sports = str(media.get("media_type") or "").strip().lower() in ("sports", "sports_event") or title_key.startswith("sports:")
         default_sources = ["wikidata", "thesportsdb"] if is_sports else ["wikidata", "anilist"]
+        requested_sources = [str(s).strip().lower() for s in (req.get("sources") or default_sources) if str(s).strip()]
         target_lang = str(req.get("target_lang") or req.get("target_language") or "")
         fetch_options: dict[str, Any] = {
-            "sources": list(req.get("sources") or default_sources),
-            "include_wikimedia_prose": bool(req.get("include_wikimedia_prose", False)),
+            "sources": requested_sources,
+            "include_wikimedia_prose": bool(req.get("include_wikimedia_prose", False) or "wikimedia" in requested_sources),
             "confirm_fuzzy": bool(req.get("confirm_fuzzy", False)),
         }
         if req.get("season") is not None:
@@ -1382,6 +1617,8 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         if req.get("source_lang"):
             fetch_options["source_lang"] = req["source_lang"]
 
+        src_label = ", ".join(requested_sources) if requested_sources else "external sources"
+        self._emit_progress(ctx, 2, 5, f"Querying {src_label}...")
         try:
             bundle = host.plugins.call_sync(
                 pid,
@@ -1398,8 +1635,12 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             return {
                 "ok": False,
                 "error": str(exc),
+                "title_key": title_key,
                 "sources_used": [],
                 "ingested": {"entities": 0, "glossary": 0, "registers": 0, "fact_cards": 0},
+                "added": {"entities": 0, "glossary": 0, "registers": 0, "fact_cards": 0},
+                "deduplicated": {"entities": 0, "glossary": 0, "registers": 0, "fact_cards": 0},
+                "per_source": {},
                 "fuzzy_candidates": [],
                 "warnings": [f"context_sources_error:{exc}"],
             }
@@ -1408,12 +1649,34 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             return {
                 "ok": False,
                 "error": "invalid_context_sources_response",
+                "title_key": title_key,
                 "sources_used": [],
                 "ingested": {"entities": 0, "glossary": 0, "registers": 0, "fact_cards": 0},
+                "added": {"entities": 0, "glossary": 0, "registers": 0, "fact_cards": 0},
+                "deduplicated": {"entities": 0, "glossary": 0, "registers": 0, "fact_cards": 0},
+                "per_source": {},
                 "fuzzy_candidates": [],
                 "warnings": ["invalid_context_sources_response"],
             }
 
+        # Tally per-source hits before ingestion so feedback is always transparent.
+        per_source: dict[str, dict[str, int]] = {}
+        for s_name in requested_sources:
+            per_source[s_name] = {"entities": 0, "glossary": 0, "fact_cards": 0}
+        for e in bundle.get("entities") or []:
+            if isinstance(e, dict):
+                sk = str(e.get("source_kind") or "external").lower()
+                per_source.setdefault(sk, {"entities": 0, "glossary": 0, "fact_cards": 0})["entities"] += 1
+        for g in bundle.get("glossary") or []:
+            if isinstance(g, dict):
+                sk = str(g.get("source_kind") or "external").lower()
+                per_source.setdefault(sk, {"entities": 0, "glossary": 0, "fact_cards": 0})["glossary"] += 1
+        for fc in bundle.get("fact_cards") or []:
+            if isinstance(fc, dict):
+                sk = str(fc.get("source_kind") or "external").lower()
+                per_source.setdefault(sk, {"entities": 0, "glossary": 0, "fact_cards": 0})["fact_cards"] += 1
+
+        self._emit_progress(ctx, 4, 5, "Saving candidates to Review Inbox...")
         ing = self.ingest(
             {
                 "title_key": title_key,
@@ -1424,12 +1687,17 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                 "target_lang": target_lang,
             },
             ctx,
+            target=tgt,
         )
+        self._emit_progress(ctx, 5, 5, "Enrichment complete.")
         return {
             "ok": bool(ing.get("ok")),
             "title_key": title_key,
             "sources_used": list(bundle.get("sources_used") or []),
             "ingested": ing.get("ingested") or {"entities": 0, "glossary": 0, "registers": 0, "fact_cards": 0},
+            "added": ing.get("added") or {"entities": 0, "glossary": 0, "registers": 0, "fact_cards": 0},
+            "deduplicated": ing.get("deduplicated") or {"entities": 0, "glossary": 0, "registers": 0, "fact_cards": 0},
+            "per_source": per_source,
             "fuzzy_candidates": list(bundle.get("fuzzy_candidates") or []),
             "warnings": sorted(set(list(ing.get("warnings") or []) + list(bundle.get("warnings") or []))),
         }
@@ -1438,11 +1706,17 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         """Alias forwarding straight to ingest()."""
         return self.ingest(request, ctx)
 
-    def ingest(self, request: dict[str, Any], ctx: PluginContext | None = None) -> dict[str, Any]:
+    def ingest(
+        self,
+        request: dict[str, Any],
+        ctx: PluginContext | None = None,
+        *,
+        target: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """Ingest a normalized ExternalFactBundle (bazarr.context_facts.v1)."""
         req = _unwrap_request(request)
         if req.get("action") == "enrich":
-            return self.enrich(req, ctx)
+            return self.enrich(req, ctx, target=target)
         store = self._get_store(ctx)
         bundle = req.get("bundle") if isinstance(req.get("bundle"), dict) else req
         if not isinstance(bundle, dict):
@@ -1460,6 +1734,8 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             store.ensure_title({"title_key": title_key, "media_type": "movie", "title": title_key})
         else:
             return {"ok": False, "error": "missing_title_key_or_media", "ingested": {}, "warnings": []}
+
+        counts_before = store.count_title_items(title_key)
 
         source_meta = bundle.get("source") if isinstance(bundle.get("source"), dict) else {}
         source_kind = str(source_meta.get("source_kind") or "external")
@@ -1608,7 +1884,23 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         if embed_fn is not None and req.get("index_vectors", True):
             index_card_vectors(store, title_key, embed_fn)
 
-        return {"ok": True, "title_key": title_key, "ingested": ingested, "warnings": warnings}
+        counts_after = store.count_title_items(title_key)
+        added = {
+            k: max(0, counts_after[k] - counts_before[k])
+            for k in ("entities", "glossary", "registers", "fact_cards")
+        }
+        deduplicated = {
+            k: max(0, int(ingested.get(k, 0)) - added[k])
+            for k in ("entities", "glossary", "registers", "fact_cards")
+        }
+        return {
+            "ok": True,
+            "title_key": title_key,
+            "ingested": ingested,
+            "added": added,
+            "deduplicated": deduplicated,
+            "warnings": warnings,
+        }
 
     def review(self, request: dict[str, Any], ctx: PluginContext | None = None) -> dict[str, Any]:
         req = _unwrap_request(request)

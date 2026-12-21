@@ -265,9 +265,37 @@
         lSel.value = data.parent_title_key || "";
       }
     }
-    if ((isLeague || isSportEv) && el("src-thesportsdb") && !state.sourcesPrefSet) {
+    var isSportsAny = isLeague || isSportEv;
+    var tmdbWrap = el("src-tmdb-wrap");
+    var tmdbInput = el("src-tmdb");
+    var tmdbHint = el("src-tmdb-hint");
+    var tsdbWrap = el("src-thesportsdb-wrap");
+    var anilistWrap = el("src-anilist-wrap");
+    var anilistIdWrap = el("enrich-anilist-id-wrap");
+    if (tmdbWrap && tmdbInput) {
+      tmdbWrap.classList.toggle("hidden", isSportsAny);
+      var tmdbReady = Boolean(data.tmdb_configured);
+      tmdbInput.disabled = !tmdbReady;
+      if (!tmdbReady) tmdbInput.checked = false;
+      tmdbWrap.classList.toggle("is-disabled", !tmdbReady);
+      if (tmdbHint) tmdbHint.classList.toggle("hidden", tmdbReady || isSportsAny);
+    }
+    if (tsdbWrap) {
+      tsdbWrap.classList.toggle("hidden", !isSportsAny);
+    }
+    if (anilistWrap) {
+      anilistWrap.classList.toggle("hidden", isSportsAny);
+    }
+    if (anilistIdWrap) {
+      anilistIdWrap.classList.toggle("hidden", isSportsAny);
+    }
+    if (isSportsAny && el("src-thesportsdb") && !state.sourcesPrefSet) {
       el("src-thesportsdb").checked = true;
-      el("src-anilist").checked = false;
+      if (el("src-anilist")) el("src-anilist").checked = false;
+      if (tmdbInput) tmdbInput.checked = false;
+      state.sourcesPrefSet = true;
+    } else if (!isSportsAny && el("src-thesportsdb") && !state.sourcesPrefSet) {
+      el("src-thesportsdb").checked = false;
       state.sourcesPrefSet = true;
     }
 
@@ -318,7 +346,6 @@
       state.mediaType === "source_group" ||
       media.media_type === "series";
     el("prescan-section").classList.toggle("hidden", !isSeries);
-    el("tmdb-season-wrap").classList.toggle("hidden", !isSeries);
 
     if (isSeries) {
       var select = el("prescan-season");
@@ -925,45 +952,173 @@
     }
   }
 
+  function formatEnrichWarning(code) {
+    if (code === "sports_missing_league_title") {
+      return "Set a League name above before enriching.";
+    }
+    if (code === "tmdb_api_key_missing") {
+      return "TMDB is disabled or missing an API key in External Context Sources settings.";
+    }
+    if (code === "context_sources_unavailable") {
+      return "External Context Sources plugin is not enabled.";
+    }
+    if (code === "wikidata_no_exact_id_match" || code === "wikidata_sports_not_found") {
+      return "Wikidata found no matching entry for this title.";
+    }
+    if (code === "thesportsdb_not_found") {
+      return "TheSportsDB found no teams for this league name.";
+    }
+    if (code === "anilist_no_match") {
+      return "AniList found no matching anime for this title.";
+    }
+    return String(code || "");
+  }
+
+  function setEnrichProgress(visible, text, pct) {
+    var box = el("enrich-job-status");
+    var btn = el("btn-enrich");
+    if (!box) return;
+    box.classList.toggle("hidden", !visible);
+    if (btn) btn.disabled = Boolean(visible);
+    if (visible) {
+      var clamped = Math.max(5, Math.min(100, Math.round(Number(pct) || 0)));
+      el("enrich-job-text").textContent = text || "Enriching...";
+      el("enrich-job-pct").textContent = clamped + "%";
+      el("enrich-job-fill").style.width = clamped + "%";
+    }
+  }
+
+  function showEnrichOutcome(res) {
+    if (res && Array.isArray(res.fuzzy_candidates) && res.fuzzy_candidates.length) {
+      renderFuzzyCandidates(res.fuzzy_candidates);
+      showFeedback("Confirm an AniList match below to continue.", "warning");
+      return;
+    }
+    renderFuzzyCandidates([]);
+    var added = (res && (res.added || res.ingested)) || {};
+    var dedup = (res && res.deduplicated) || {};
+    var addedE = Number(added.entities || 0);
+    var addedG = Number(added.glossary || 0);
+    var addedF = Number(added.fact_cards || 0);
+    var totalAdded = addedE + addedG + addedF;
+    var totalDedup =
+      Number(dedup.entities || 0) +
+      Number(dedup.glossary || 0) +
+      Number(dedup.fact_cards || 0);
+
+    var perSourceParts = [];
+    var ps = (res && res.per_source) || {};
+    var psKeys = Object.keys(ps);
+    for (var i = 0; i < psKeys.length; i++) {
+      var k = psKeys[i];
+      var s = ps[k] || {};
+      var hits = Number(s.entities || 0) + Number(s.glossary || 0) + Number(s.fact_cards || 0);
+      perSourceParts.push(k + ": " + hits);
+    }
+    var srcSuffix = perSourceParts.length ? " (" + perSourceParts.join(", ") + ")" : "";
+    var rawWarns = Array.isArray(res && res.warnings) ? res.warnings : [];
+    var warnMsgs = rawWarns
+      .filter(function (w) { return w !== "wikimedia_spoiler_notice"; })
+      .map(formatEnrichWarning)
+      .filter(Boolean);
+
+    if (!res || res.ok === false) {
+      var errText = (res && res.error ? formatEnrichWarning(res.error) : "") || warnMsgs.join(" ") || "Enrichment failed.";
+      showFeedback(errText, "error");
+      return;
+    }
+    if (totalAdded > 0) {
+      var msg =
+        "Added " + addedE + " entities, " + addedG + " glossary, " + addedF + " fact cards" + srcSuffix + ".";
+      if (totalDedup > 0) {
+        msg += " " + totalDedup + " already stored.";
+      }
+      if (warnMsgs.length) {
+        msg += " Notes: " + warnMsgs.join(" ");
+      }
+      showFeedback(msg, "success");
+      return;
+    }
+    if (totalDedup > 0) {
+      showFeedback(
+        "No new entries added: all " + totalDedup + " matched item(s) are already stored" + srcSuffix + ".",
+        "warning"
+      );
+      return;
+    }
+    var reason = warnMsgs.length ? warnMsgs.join(" ") : "No matching entries returned by selected sources" + srcSuffix + ".";
+    showFeedback("Enrichment returned 0 items. " + reason, "warning");
+  }
+
+  async function pollEnrichJob(jobId, runId) {
+    setEnrichProgress(true, "Enriching (Job #" + jobId + "): queued...", 15);
+    var attempts = 0;
+    while (attempts < 90) {
+      attempts += 1;
+      await new Promise(function (resolve) { setTimeout(resolve, 700); });
+      var st = await callRpc("job_status", { job_id: jobId, run_id: runId });
+      var prog = st && st.progress;
+      var pct = 25;
+      if (typeof prog === "number") {
+        pct = prog <= 1 ? Math.round(prog * 100) : Math.round(prog);
+      } else if (prog && typeof prog.fraction === "number") {
+        pct = Math.round(prog.fraction * 100);
+      } else if (st && st.status === "running") {
+        pct = Math.min(85, 20 + attempts * 8);
+      }
+      var label = "Enriching (Job #" + jobId + "): " + ((st && st.message) || (st && st.status) || "running");
+      setEnrichProgress(true, label, pct);
+      if (st && st.terminal) {
+        setEnrichProgress(false);
+        if (st.result) {
+          showEnrichOutcome(st.result);
+        } else if (st.error) {
+          showFeedback("Enrichment job #" + jobId + " failed: " + st.error, "error");
+        } else {
+          showFeedback("Enrichment job #" + jobId + " finished with no summary.", "warning");
+        }
+        await refreshEntries();
+        return;
+      }
+    }
+    setEnrichProgress(false);
+    showFeedback("Enrichment job #" + jobId + " is still running in the Jobs drawer.", "warning");
+  }
+
   async function runEnrich(explicitAnilistId, confirmFuzzy) {
+    var isSportsAny = isSportsLeagueTarget() || isSportsEventTarget();
     var sources = [];
-    if (el("src-wikidata").checked) sources.push("wikidata");
-    if (el("src-thesportsdb") && el("src-thesportsdb").checked) sources.push("thesportsdb");
-    if (el("src-anilist").checked) sources.push("anilist");
-    if (el("src-wikimedia").checked) sources.push("wikimedia");
+    if (el("src-wikidata") && el("src-wikidata").checked) sources.push("wikidata");
+    if (!isSportsAny && el("src-tmdb") && !el("src-tmdb").disabled && el("src-tmdb").checked) sources.push("tmdb");
+    if (isSportsAny && el("src-thesportsdb") && el("src-thesportsdb").checked) sources.push("thesportsdb");
+    if (!isSportsAny && el("src-anilist") && el("src-anilist").checked) sources.push("anilist");
+    if (el("src-wikimedia") && el("src-wikimedia").checked) sources.push("wikimedia");
     if (!sources.length) {
       showFeedback("Select at least one external source.", "warning");
       return;
     }
-    var rawId = explicitAnilistId || (el("enrich-anilist-id").value ? parseInt(el("enrich-anilist-id").value, 10) : null);
+    var rawId = explicitAnilistId || (el("enrich-anilist-id") && el("enrich-anilist-id").value ? parseInt(el("enrich-anilist-id").value, 10) : null);
     var payload = {
-      action: "enrich",
       sources: sources,
       target_lang: el("enrich-lang").value.trim(),
-      include_wikimedia_prose: el("src-wikimedia").checked,
+      include_wikimedia_prose: Boolean(el("src-wikimedia") && el("src-wikimedia").checked),
       confirm_fuzzy: Boolean(confirmFuzzy),
     };
     if (rawId) {
       payload.anilist_id = rawId;
     }
     try {
-      var res = await callRpc("ingest", payload);
-      if (res && Array.isArray(res.fuzzy_candidates) && res.fuzzy_candidates.length) {
-        renderFuzzyCandidates(res.fuzzy_candidates);
-        showFeedback("Confirm an AniList match below to continue.", "warning");
-      } else {
-        renderFuzzyCandidates([]);
-        var ing = (res && res.ingested) || {};
-        showFeedback(
-          "External enrichment finished: " +
-            (ing.entities || 0) + " entities, " +
-            (ing.glossary || 0) + " glossary, " +
-            (ing.fact_cards || 0) + " fact cards.",
-          res && res.ok ? "success" : "warning"
-        );
+      setEnrichProgress(true, "Starting enrichment...", 10);
+      var res = await callRpc("enrich", payload);
+      if (res && res.queued && res.job_id) {
+        await pollEnrichJob(res.job_id, res.run_id || "");
+        return;
       }
+      setEnrichProgress(false);
+      showEnrichOutcome(res);
       await refreshEntries();
     } catch (err) {
+      setEnrichProgress(false);
       showFeedback("External enrichment failed: " + (err.message || String(err)), "error");
     }
   }
@@ -1069,29 +1224,6 @@
         summary: sum,
       });
       el("fact-summary").value = "";
-    });
-
-    el("btn-tmdb").addEventListener("click", async function () {
-      try {
-        var maxSeason = parseInt(el("tmdb-season").value || "0", 10);
-        var payload = {
-          include_tmdb: true,
-          target_lang: el("tmdb-lang").value.trim(),
-        };
-        if (maxSeason > 0) payload.season = maxSeason;
-        var res = await callRpc("bootstrap", payload);
-        var added = (res && res.added) || {};
-        showFeedback(
-          "TMDB enrichment complete: " +
-            (added.entities || 0) + " entities, " +
-            (added.glossary || 0) + " glossary, " +
-            (added.fact_cards || 0) + " fact cards.",
-          "success"
-        );
-        await refreshEntries();
-      } catch (err) {
-        showFeedback("TMDB enrichment failed: " + (err.message || String(err)), "error");
-      }
     });
 
     el("btn-prescan").addEventListener("click", async function () {

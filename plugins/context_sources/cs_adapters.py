@@ -135,6 +135,40 @@ def fetch_wikidata(
             break
 
     if not qid:
+        # Fallback to title search via wbsearchentities when media has no external IDs (e.g. local sources).
+        raw_title = str(media.get("title") or "").strip()
+        if raw_title:
+            search_q = urllib.parse.urlencode({
+                "action": "wbsearchentities",
+                "search": raw_title[:100],
+                "language": _base_lang(source_lang),
+                "limit": "5",
+                "format": "json",
+            })
+            s_resp = client.get_json(f"https://www.wikidata.org/w/api.php?{search_q}")
+            if s_resp.status == 200:
+                s_hits = (s_resp.json() or {}).get("search") or []
+                wanted_hints = (
+                    ("television", "anime", "series", "manga", "tv", "show")
+                    if media_type in ("series", "episode", "tv")
+                    else ("film", "movie", "television", "anime", "series")
+                )
+                picked_qid = ""
+                for hit in s_hits:
+                    desc = str(hit.get("description") or "").lower()
+                    if any(w in desc for w in wanted_hints):
+                        picked_qid = str(hit.get("id") or "").strip()
+                        break
+                if not picked_qid and s_hits:
+                    low_title = raw_title.lower()
+                    for hit in s_hits:
+                        if str(hit.get("label") or "").strip().lower() == low_title:
+                            picked_qid = str(hit.get("id") or "").strip()
+                            break
+                if picked_qid.startswith("Q"):
+                    qid = picked_qid
+
+    if not qid:
         return {
             "source": "wikidata",
             "found": False,
@@ -354,7 +388,15 @@ def fetch_anilist(
             for item in items
             if item.get("id")
         ]
-        if not confirm_fuzzy or not candidates:
+        exact_matches = [
+            c for c in candidates
+            if (
+                str(c.get("title_english") or "").strip().lower() == title.lower()
+                or str(c.get("title_romaji") or "").strip().lower() == title.lower()
+            )
+        ]
+        exact_match = exact_matches[0] if len(exact_matches) == 1 and len(candidates) == 1 else None
+        if (not confirm_fuzzy and exact_match is None) or not candidates:
             return {
                 "source": "anilist",
                 "found": False,
@@ -363,9 +405,9 @@ def fetch_anilist(
                 "fuzzy_candidates": candidates,
                 "warnings": ["anilist_confirmation_required"] if candidates else ["anilist_no_match"],
             }
-        # Only when caller explicitly confirms fuzzy match AND year/title matches top candidate.
+        # Pick exact title match if found, otherwise match requested year or top candidate.
         req_year = media.get("year")
-        picked = candidates[0]
+        picked = exact_match or candidates[0]
         if req_year:
             for c in candidates:
                 if c.get("year") == req_year:
@@ -891,22 +933,27 @@ def fetch_thesportsdb(
     if not query:
         return {"source": "thesportsdb", "found": False, "entities": [], "warnings": ["thesportsdb_missing_title"]}
 
-    key = (api_key or "").strip() or "3"
+    key = (api_key or "").strip() or "123"
     encoded_key = urllib.parse.quote(key, safe="")
     qs = urllib.parse.urlencode({"l": query[:100]})
     resp = client.get_json(f"https://www.thesportsdb.com/api/v1/json/{encoded_key}/search_all_teams.php?{qs}")
     teams = []
+    http_warn = ""
     if resp.status == 200:
         data = resp.json() or {}
         teams = data.get("teams") or []
+    elif resp.status != 404:
+        http_warn = f"thesportsdb_http_{resp.status}"
     if not teams:
         qs2 = urllib.parse.urlencode({"t": query[:100]})
         resp2 = client.get_json(f"https://www.thesportsdb.com/api/v1/json/{encoded_key}/searchteams.php?{qs2}")
         if resp2.status == 200:
             teams = (resp2.json() or {}).get("teams") or []
+        elif resp2.status != 404 and not http_warn:
+            http_warn = f"thesportsdb_http_{resp2.status}"
 
     if not teams:
-        return {"source": "thesportsdb", "found": False, "entities": [], "warnings": ["thesportsdb_not_found"]}
+        return {"source": "thesportsdb", "found": False, "entities": [], "warnings": [http_warn or "thesportsdb_not_found"]}
 
     entities: list[dict[str, Any]] = []
     seen_venues: set[str] = set()

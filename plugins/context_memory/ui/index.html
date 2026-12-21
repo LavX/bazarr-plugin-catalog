@@ -300,24 +300,6 @@
       </section>
 
       <section id="panel-actions" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-btn-actions">
-        <div class="section-block">
-          <h2 class="section-title">Enrich from TMDB</h2>
-          <div class="inline-form">
-            <div class="field-group narrow">
-              <label for="tmdb-lang">Target lang</label>
-              <input id="tmdb-lang" type="text" maxlength="12" value="hu" placeholder="hu">
-            </div>
-            <div id="tmdb-season-wrap" class="field-group narrow hidden">
-              <label for="tmdb-season">Max season</label>
-              <input id="tmdb-season" type="number" min="0" max="99" value="0">
-            </div>
-            <button id="btn-tmdb" type="button" class="btn btn-primary">Enrich from TMDB</button>
-          </div>
-          <p class="helper-text">
-            Fetches cast, character genders, cleaned aliases, and localized titles via the optional External Context Sources plugin when TMDB is enabled.
-          </p>
-        </div>
-
         <div id="prescan-section" class="section-block hidden">
           <h2 class="section-title">Season Pre-Scan</h2>
           <div class="inline-form">
@@ -337,23 +319,28 @@
         <div class="section-block">
           <h2 class="section-title">External Sources</h2>
           <div id="sources-unavailable-note" class="helper-text hidden">
-            Install and enable the optional External Context Sources plugin to fetch Wikidata, AniList, or Wikimedia metadata on demand.
+            Install and enable the optional External Context Sources plugin to fetch Wikidata, TMDB, AniList, TheSportsDB, or Wikimedia metadata on demand.
           </div>
           <div id="sources-controls" class="hidden">
             <div class="check-row">
-              <label class="checkbox-label">
+              <label id="src-wikidata-wrap" class="checkbox-label">
                 <input id="src-wikidata" type="checkbox" checked>
                 <span>Wikidata (CC0)</span>
               </label>
-              <label class="checkbox-label">
+              <label id="src-tmdb-wrap" class="checkbox-label">
+                <input id="src-tmdb" type="checkbox">
+                <span>TMDB (Cast and titles)</span>
+                <span id="src-tmdb-hint" class="inline-hint hidden">Enable TMDB in External Context Sources settings</span>
+              </label>
+              <label id="src-thesportsdb-wrap" class="checkbox-label">
                 <input id="src-thesportsdb" type="checkbox">
                 <span>TheSportsDB (Sports)</span>
               </label>
-              <label class="checkbox-label">
+              <label id="src-anilist-wrap" class="checkbox-label">
                 <input id="src-anilist" type="checkbox">
                 <span>AniList (Anime)</span>
               </label>
-              <label class="checkbox-label">
+              <label id="src-wikimedia-wrap" class="checkbox-label">
                 <input id="src-wikimedia" type="checkbox">
                 <span>Wikimedia REST (Wikipedia prose)</span>
               </label>
@@ -369,11 +356,20 @@
                 <label for="enrich-lang">Target lang</label>
                 <input id="enrich-lang" type="text" maxlength="12" value="hu" placeholder="hu">
               </div>
-              <div class="field-group">
+              <div id="enrich-anilist-id-wrap" class="field-group">
                 <label for="enrich-anilist-id">AniList ID (optional)</label>
                 <input id="enrich-anilist-id" type="number" min="1" placeholder="Exact ID">
               </div>
               <button id="btn-enrich" type="button" class="btn btn-primary">Enrich from External Sources</button>
+            </div>
+            <div id="enrich-job-status" class="job-progress-box hidden" role="status" aria-live="polite">
+              <div class="job-progress-row">
+                <span id="enrich-job-text">Enriching...</span>
+                <span id="enrich-job-pct" class="muted-count">0%</span>
+              </div>
+              <div class="job-progress-track">
+                <div id="enrich-job-fill" class="job-progress-fill"></div>
+              </div>
             </div>
             <div id="fuzzy-candidates-wrap" class="fuzzy-box hidden">
               <div class="alert-title">Select AniList match to confirm</div>

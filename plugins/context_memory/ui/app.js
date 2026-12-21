@@ -387,6 +387,8 @@
       if (el("reg-lang")) el("reg-lang").value = defTgt;
       if (el("tr-target-lang")) el("tr-target-lang").value = defTgt;
       if (el("enrich-lang")) el("enrich-lang").value = defTgt;
+      if (el("suggest-src-lang")) el("suggest-src-lang").value = defSrc;
+      if (el("suggest-tgt-lang")) el("suggest-tgt-lang").value = defTgt;
       state.langDefaultsSet = true;
     }
   }
@@ -1113,6 +1115,33 @@
         modelSel.value = prevModel;
       }
     }
+    var sugConnSel = el("suggest-connection");
+    var sugBtn = el("btn-suggest-glossary");
+    var sugHint = el("suggest-no-ai-hint");
+    if (sugConnSel) {
+      var prevSugConn = sugConnSel.value;
+      clearNode(sugConnSel);
+      if (!aiAvail) {
+        var noSugOpt = make("option", "", "No AI connections available");
+        noSugOpt.value = "";
+        sugConnSel.appendChild(noSugOpt);
+        sugConnSel.disabled = true;
+      } else {
+        sugConnSel.disabled = false;
+        var defSugOpt = make("option", "", "Host default AI connection");
+        defSugOpt.value = "";
+        sugConnSel.appendChild(defSugOpt);
+        for (var sc = 0; sc < conns.length; sc++) {
+          var sConn = conns[sc];
+          var scOpt = make("option", "", sConn.label || sConn.model || sConn.id);
+          scOpt.value = String(sConn.id || "");
+          sugConnSel.appendChild(scOpt);
+        }
+        if (prevSugConn) sugConnSel.value = prevSugConn;
+      }
+    }
+    if (sugBtn) sugBtn.disabled = !aiAvail;
+    if (sugHint) sugHint.classList.toggle("hidden", aiAvail);
   }
 
   async function loadModelsForConnection(connectionId) {
@@ -1186,7 +1215,8 @@
         fields: fields || {},
       });
       if (res && res.ok === false) {
-        showFeedback("Action rejected: " + (res.error || "invalid input"), "error");
+        var rejReason = (res.error || (res.updated && res.updated.error)) || "invalid input";
+        showFeedback("Action rejected: " + rejReason, "error");
         return;
       }
       state.editing = null;
@@ -1436,6 +1466,134 @@
     }
   }
 
+  function setSuggestProgress(visible, text, pct) {
+    var box = el("suggest-job-status");
+    var btn = el("btn-suggest-glossary");
+    if (!box) return;
+    box.classList.toggle("hidden", !visible);
+    if (btn) btn.disabled = Boolean(visible);
+    if (visible) {
+      var clamped = Math.max(5, Math.min(100, Math.round(Number(pct) || 0)));
+      el("suggest-job-text").textContent = text || "Suggesting glossary terms...";
+      el("suggest-job-pct").textContent = clamped + "%";
+      el("suggest-job-fill").style.width = clamped + "%";
+    }
+  }
+
+  function formatSuggestError(code) {
+    if (code === "same_source_and_target_lang") {
+      return "Source language and target language must be different.";
+    }
+    if (code === "no_ai_connection" || code === "ai_transform_unavailable") {
+      return "No AI Subtitle Translator connection is available.";
+    }
+    if (code === "missing_language") {
+      return "Enter both source and target language codes (for example, en and hu).";
+    }
+    return String(code || "Glossary suggestion failed.");
+  }
+
+  function showSuggestOutcome(res) {
+    if (!res || res.ok === false) {
+      showFeedback(formatSuggestError(res && res.error), "error");
+      return;
+    }
+    var added = Number(res.added || 0);
+    var dedup = Number(res.deduplicated || 0);
+    if (added > 0) {
+      var msg = "Added " + plural(added, "glossary candidate", "glossary candidates") + " to Review Inbox";
+      if (dedup > 0) msg += " (" + dedup + " already stored)";
+      msg += ".";
+      showFeedback(msg, "success");
+      return;
+    }
+    if (dedup > 0) {
+      showFeedback("No new glossary candidates added: all " + dedup + " suggested term(s) are already stored.", "warning");
+      return;
+    }
+    showFeedback("AI returned 0 new glossary candidates.", "warning");
+  }
+
+  async function pollSuggestJob(jobId, runId) {
+    var gen = state.pollGeneration;
+    setSuggestProgress(true, "Suggesting glossary (Job #" + jobId + "): queued...", 15);
+    var attempts = 0;
+    while (attempts < 90) {
+      if (state.pollGeneration !== gen) {
+        setSuggestProgress(false);
+        return;
+      }
+      attempts += 1;
+      await new Promise(function (resolve) { setTimeout(resolve, 700); });
+      if (state.pollGeneration !== gen) {
+        setSuggestProgress(false);
+        return;
+      }
+      var st = await callRpc("job_status", { job_id: jobId, run_id: runId });
+      var prog = st && st.progress;
+      var pct = 25;
+      if (typeof prog === "number") {
+        pct = prog <= 1 ? Math.round(prog * 100) : Math.round(prog);
+      } else if (prog && typeof prog.fraction === "number") {
+        pct = Math.round(prog.fraction * 100);
+      } else if (st && st.status === "running") {
+        pct = Math.min(85, 20 + attempts * 8);
+      }
+      var label = "Suggesting glossary (Job #" + jobId + "): " + ((st && st.message) || (st && st.status) || "running");
+      setSuggestProgress(true, label, pct);
+      if (st && st.terminal) {
+        await refreshEntries();
+        setSuggestProgress(false);
+        if (st.result) {
+          showSuggestOutcome(st.result);
+        } else if (st.error) {
+          showFeedback("Glossary suggestion job #" + jobId + " failed: " + st.error, "error");
+        } else {
+          showFeedback("Glossary suggestion job #" + jobId + " finished with no summary.", "warning");
+        }
+        return;
+      }
+    }
+    setSuggestProgress(false);
+    showFeedback("Glossary suggestion job #" + jobId + " is still running in the Jobs drawer.", "warning");
+  }
+
+  async function runSuggestGlossary() {
+    var srcLang = (el("suggest-src-lang") && el("suggest-src-lang").value.trim()) || "en";
+    var tgtLang = (el("suggest-tgt-lang") && el("suggest-tgt-lang").value.trim()) || "";
+    if (!tgtLang) {
+      showFeedback("Enter a target language code (for example, hu).", "warning");
+      return;
+    }
+    if (srcLang.toLowerCase() === tgtLang.toLowerCase()) {
+      showFeedback("Source language and target language must be different.", "warning");
+      return;
+    }
+    var payload = {
+      source_lang: srcLang,
+      target_lang: tgtLang,
+      max_terms: 12,
+    };
+    var connId = el("suggest-connection") && el("suggest-connection").value;
+    if (connId) {
+      payload.connection_id = connId;
+    }
+    try {
+      setSuggestProgress(true, "Starting glossary suggestion...", 10);
+      var res = await callRpc("suggest_glossary", payload);
+      if (res && res.queued && res.job_id) {
+        await pollSuggestJob(res.job_id, res.run_id || "");
+        return;
+      }
+      await refreshEntries();
+      setSuggestProgress(false);
+      showSuggestOutcome(res);
+    } catch (err) {
+      setSuggestProgress(false);
+      showFeedback("Glossary suggestion failed: " + (err.message || String(err)), "error");
+    }
+  }
+
   function wireEvents() {
     var saveLeagueBtn = el("btn-save-league-meta");
     if (saveLeagueBtn) {
@@ -1615,6 +1773,12 @@
     el("btn-enrich").addEventListener("click", function () {
       runEnrich(null, false);
     });
+
+    if (el("btn-suggest-glossary")) {
+      el("btn-suggest-glossary").addEventListener("click", function () {
+        runSuggestGlossary();
+      });
+    }
 
     el("tr-connection").addEventListener("change", function () {
       loadModelsForConnection(el("tr-connection").value);
@@ -1806,6 +1970,7 @@
             state.editing = null;
             state.pollGeneration += 1;
             setEnrichProgress(false);
+            setSuggestProgress(false);
             hideFeedback();
           }
           refreshEntries();

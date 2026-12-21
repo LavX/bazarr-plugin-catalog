@@ -39,6 +39,7 @@ from cm_retrieval import (  # noqa: E402
     index_card_vectors,
     query_batch_notes,
     resolve_token_budget,
+    suggest_glossary_via_llm,
 )
 from cm_security import MAX_EPISODE_BLURB_CHARS, clean_text, normalize_lang  # noqa: E402
 from cm_storage import (  # noqa: E402
@@ -687,6 +688,10 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             return self.enrich(req, ctx, target=target)
         if op == "enrich_job":
             return self.enrich_job(req, ctx, target=target)
+        if op == "suggest_glossary":
+            return self.enqueue_suggest_glossary(req, ctx, target=target)
+        if op == "suggest_glossary_job":
+            return self.suggest_glossary_job(req, ctx, target=target)
         if op == "job_status":
             return self.job_status(req, ctx)
         if op in ("ingest", "facts"):
@@ -743,6 +748,8 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             return self.bootstrap(req, ctx, target=target)
         if act == "enrich":
             return self.enqueue_enrich(req, ctx, target=target)
+        if act == "suggest_glossary":
+            return self.enqueue_suggest_glossary(req, ctx, target=target)
         if act == "job_status":
             return self.job_status(req, ctx)
         if act in ("ingest", "facts"):
@@ -1944,6 +1951,248 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             "per_source": per_source,
             "fuzzy_candidates": list(bundle.get("fuzzy_candidates") or []),
             "warnings": sorted(set(list(ing.get("warnings") or []) + list(bundle.get("warnings") or []))),
+        }
+
+    def enqueue_suggest_glossary(
+        self,
+        request: dict[str, Any],
+        ctx: PluginContext | None = None,
+        *,
+        target: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Enqueue AI glossary suggestion as a real Bazarr+ background job (host.jobs.v1), sync fallback when absent."""
+        req = _unwrap_request(request)
+        if req.get("sync"):
+            return self.suggest_glossary(req, ctx, target=target)
+
+        store = self._get_store(ctx)
+        tgt = target or (req.get("target") if isinstance(req.get("target"), Mapping) else None)
+        media, _ = self._resolve_host_media(ctx, tgt, req.get("media") or req.get("media_identity"))
+        title_key = str(req.get("title_key") or "").strip()
+        if media:
+            title_key, _ = store.ensure_title(media)
+            media = self._hydrate_media_from_store(store, title_key, media)
+            media["title_key"] = title_key
+        elif title_key:
+            media = self._hydrate_media_from_store(store, title_key, {"title_key": title_key})
+        else:
+            return {"ok": False, "error": "missing_media_identity", "added": 0, "deduplicated": 0}
+
+        source_lang = normalize_lang(req.get("source_lang") or req.get("source_language") or "en")
+        target_lang = normalize_lang(req.get("target_lang") or req.get("target_language") or "")
+        if not source_lang or not target_lang:
+            return {"ok": False, "error": "missing_language", "added": 0, "deduplicated": 0}
+        if source_lang == target_lang:
+            return {"ok": False, "error": "same_source_and_target_lang", "added": 0, "deduplicated": 0}
+
+        ai_info = self._list_ai_connections(ctx)
+        if not ai_info.get("available"):
+            return {"ok": False, "error": "no_ai_connection", "added": 0, "deduplicated": 0}
+
+        host = self._host(ctx)
+        can_enqueue = host is not None and hasattr(host, "jobs") and (
+            ctx is None or not hasattr(ctx, "has_capability") or ctx.has_capability("host.jobs.v1")
+        )
+        if not can_enqueue:
+            return self.suggest_glossary(req, ctx, target=tgt)
+
+        display_title = str(media.get("title") or title_key or "Title").strip()
+        run_id = uuid.uuid4().hex
+        job_req: dict[str, Any] = {
+            "op": "suggest_glossary_job",
+            "run_id": run_id,
+            "target": dict(tgt) if isinstance(tgt, Mapping) else None,
+            "media": dict(media) if media else None,
+            "title_key": title_key,
+            "source_lang": source_lang,
+            "target_lang": target_lang,
+            "max_terms": int(req.get("max_terms") or 12),
+            "config": dict(req.get("config") or {}),
+        }
+        if req.get("connection_id"):
+            job_req["connection_id"] = req["connection_id"]
+        if req.get("model_override"):
+            job_req["model_override"] = req["model_override"]
+        if req.get("season") is not None:
+            job_req["season"] = req["season"]
+
+        job_name = f"Context Memory: Suggest Glossary ({display_title[:48]}, {source_lang}->{target_lang})"
+        try:
+            queued = host.jobs.enqueue_sync(
+                target_op="run",
+                request=job_req,
+                job_name=job_name,
+                timeout=10.0,
+            )
+            job_id = queued.get("job_id") if isinstance(queued, Mapping) else None
+            if job_id is not None:
+                store.save_job_result(
+                    run_id,
+                    job_id=int(job_id),
+                    title_key=title_key,
+                    status="queued",
+                    summary={"ok": True, "queued": True, "title_key": title_key, "display_title": display_title},
+                )
+                return {
+                    "ok": True,
+                    "queued": True,
+                    "job_id": int(job_id),
+                    "run_id": run_id,
+                    "title_key": title_key,
+                    "job_name": job_name,
+                }
+        except Exception:
+            pass
+        return self.suggest_glossary(req, ctx, target=tgt)
+
+    def suggest_glossary_job(
+        self,
+        request: dict[str, Any],
+        ctx: PluginContext | None = None,
+        *,
+        target: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Background job handler for host.jobs.v1 AI glossary suggestion."""
+        req = _unwrap_request(request)
+        store = self._get_store(ctx)
+        run_id = str(req.get("run_id") or "").strip()
+        title_key = str(req.get("title_key") or "").strip()
+        if run_id:
+            store.save_job_result(run_id, title_key=title_key, status="running", summary={"ok": True, "running": True})
+        try:
+            res = self.suggest_glossary(req, ctx, target=target)
+            final_status = "completed" if res.get("ok") else "failed"
+            if run_id:
+                store.save_job_result(
+                    run_id,
+                    title_key=str(res.get("title_key") or title_key),
+                    status=final_status,
+                    summary=res,
+                )
+            return res
+        except Exception as exc:
+            err_res = {
+                "ok": False,
+                "error": str(exc),
+                "title_key": title_key,
+                "added": 0,
+                "deduplicated": 0,
+                "rejected": 0,
+            }
+            if run_id:
+                store.save_job_result(run_id, title_key=title_key, status="failed", summary=err_res)
+            return err_res
+
+    def suggest_glossary(
+        self,
+        request: dict[str, Any],
+        ctx: PluginContext | None = None,
+        *,
+        target: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Generate AI glossary candidates strictly quarantined in Review Inbox (candidate tier)."""
+        req = _unwrap_request(request)
+        store = self._get_store(ctx)
+        tgt = target or (req.get("target") if isinstance(req.get("target"), Mapping) else None)
+        self._emit_progress(ctx, 1, 4, "Resolving title context...")
+        media, _ = self._resolve_host_media(ctx, tgt, req.get("media") or req.get("media_identity"))
+        title_key = str(req.get("title_key") or "").strip()
+        if media:
+            title_key, _ = store.ensure_title(media)
+            media = self._hydrate_media_from_store(store, title_key, media)
+            media["title_key"] = title_key
+        elif title_key:
+            media = self._hydrate_media_from_store(store, title_key, {"title_key": title_key})
+        else:
+            return {"ok": False, "error": "missing_media_identity", "added": 0, "deduplicated": 0, "rejected": 0}
+
+        source_lang = normalize_lang(req.get("source_lang") or req.get("source_language") or "en")
+        target_lang = normalize_lang(req.get("target_lang") or req.get("target_language") or "")
+        if not source_lang or not target_lang:
+            return {"ok": False, "error": "missing_language", "title_key": title_key, "added": 0, "deduplicated": 0, "rejected": 0}
+        if source_lang == target_lang:
+            return {"ok": False, "error": "same_source_and_target_lang", "title_key": title_key, "added": 0, "deduplicated": 0, "rejected": 0}
+
+        transform_fn = self._make_transform_fn(
+            ctx,
+            config=req.get("config"),
+            connection_id=req.get("connection_id"),
+            model_override=req.get("model_override"),
+        )
+        if transform_fn is None:
+            return {"ok": False, "error": "no_ai_connection", "title_key": title_key, "added": 0, "deduplicated": 0, "rejected": 0}
+
+        existing_data = store.get_title_entries(title_key, target_lang=target_lang)
+        existing_entities = [e["name"] for e in existing_data.get("entities") or [] if e.get("trust_tier") != "banned"]
+        existing_glossary = [g["source_term"] for g in existing_data.get("glossary") or []]
+        existing_facts = [f["summary"] for f in existing_data.get("fact_cards") or [] if f.get("trust_tier") != "banned"]
+
+        is_sports = (
+            str(media.get("media_type") or "").strip().lower() in ("sports", "sports_event")
+            or str(media.get("source_kind") or "").strip().lower() in ("league", "sports_event")
+            or title_key.startswith("sports:")
+        )
+        self._emit_progress(ctx, 2, 4, f"Generating {source_lang} -> {target_lang} glossary suggestions...")
+        llm_res = suggest_glossary_via_llm(
+            title=str(media.get("title") or title_key),
+            media_type=str(media.get("media_type") or "movie"),
+            sport=str(media.get("sport") or ""),
+            year=media.get("year") if isinstance(media.get("year"), int) else None,
+            source_lang=source_lang,
+            target_lang=target_lang,
+            existing_entities=existing_entities,
+            existing_glossary=existing_glossary,
+            existing_facts=existing_facts,
+            transform_fn=transform_fn,
+            max_terms=int(req.get("max_terms") or 12),
+            is_sports=is_sports,
+        )
+        if not llm_res.get("ok"):
+            return {
+                "ok": False,
+                "error": str(llm_res.get("error") or "ai_suggest_failed"),
+                "title_key": title_key,
+                "added": 0,
+                "deduplicated": int(llm_res.get("deduplicated") or 0),
+                "rejected": int(llm_res.get("rejected") or 0),
+            }
+
+        self._emit_progress(ctx, 3, 4, "Quarantining suggestions in Review Inbox...")
+        used_model = str(llm_res.get("model") or "")
+        counts_before = store.count_title_items(title_key)["glossary"]
+        attempted = 0
+        for item in llm_res.get("suggestions") or []:
+            gid = store.upsert_glossary_rule(
+                title_key,
+                item["source_term"],
+                target_lang,
+                target_term=item["target_term"],
+                source_lang=source_lang,
+                dnt=bool(item.get("dnt", False)),
+                note=str(item.get("note") or ""),
+                trust_tier="candidate",  # ALWAYS quarantined in Review Inbox
+                origin="llm_suggest",
+                source_kind="ai_glossary_suggest",
+                model_id=used_model,
+                scope_season=0,
+            )
+            if gid is not None:
+                attempted += 1
+        counts_after = store.count_title_items(title_key)["glossary"]
+        added_count = max(0, counts_after - counts_before)
+        dedup_count = int(llm_res.get("deduplicated") or 0) + max(0, attempted - added_count)
+
+        self._emit_progress(ctx, 4, 4, "Glossary suggestions ready for review.")
+        return {
+            "ok": True,
+            "title_key": title_key,
+            "source_lang": source_lang,
+            "target_lang": target_lang,
+            "model": used_model,
+            "added": added_count,
+            "deduplicated": dedup_count,
+            "rejected": int(llm_res.get("rejected") or 0),
+            "terms": [s["source_term"] for s in (llm_res.get("suggestions") or [])],
         }
 
     def facts(self, request: dict[str, Any], ctx: PluginContext | None = None) -> dict[str, Any]:

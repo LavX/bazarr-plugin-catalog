@@ -1090,12 +1090,21 @@ _TEAM_HQ_RE = re.compile(
 )
 
 
+_GENUINE_VENUE_RE = re.compile(
+    r"\b(?:stadium|arena|circuit|speedway|raceway|autodromo|ring|park|field|dome|oval|track|velodrome|coliseum)\b",
+    re.IGNORECASE,
+)
+
+
 def _is_team_hq_venue(name: str, team_name: str = "") -> bool:
     n = (name or "").strip()
     if not n:
         return True
     if _TEAM_HQ_RE.search(n):
         return True
+    # Allow genuine sports venues (e.g. "Yankee Stadium", "Red Bull Ring") even if the name embeds the team name.
+    if _GENUINE_VENUE_RE.search(n):
+        return False
     t = (team_name or "").strip()
     if t:
         n_low = n.lower()

@@ -401,6 +401,42 @@
         </div>
 
         <div class="section-block">
+          <div class="section-head">
+            <h2 class="section-title">Suggest Glossary with AI</h2>
+            <span id="suggest-no-ai-hint" class="muted-count hidden">No AI translator connection configured</span>
+          </div>
+          <div class="inline-form" aria-label="Suggest glossary terms with AI">
+            <div class="field-group narrow">
+              <label for="suggest-src-lang">Source lang</label>
+              <input id="suggest-src-lang" type="text" maxlength="12" value="en" placeholder="en">
+            </div>
+            <div class="field-group narrow">
+              <label for="suggest-tgt-lang">Target lang</label>
+              <input id="suggest-tgt-lang" type="text" maxlength="12" value="en" placeholder="hu">
+            </div>
+            <div class="field-group grow">
+              <label for="suggest-connection">AI connection</label>
+              <select id="suggest-connection">
+                <option value="">Host default AI connection</option>
+              </select>
+            </div>
+            <button id="btn-suggest-glossary" type="button" class="btn btn-primary">Suggest Glossary with AI</button>
+          </div>
+          <p class="helper-text">
+            Uses your configured AI subtitle translator to propose recurring domain jargon and localized terminology. Every suggestion is quarantined in the Review Inbox until you approve or pin it.
+          </p>
+          <div id="suggest-job-status" class="job-progress-box hidden" role="status" aria-live="polite">
+            <div class="job-progress-row">
+              <span id="suggest-job-text">Suggesting glossary terms...</span>
+              <span id="suggest-job-pct" class="muted-count">0%</span>
+            </div>
+            <div class="job-progress-track">
+              <div id="suggest-job-fill" class="job-progress-fill"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="section-block">
           <h2 class="section-title">Portable JSON Pack</h2>
           <div class="inline-form">
             <div class="field-group check-group">

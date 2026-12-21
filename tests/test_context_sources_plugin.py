@@ -536,6 +536,12 @@ class ContextSourcesSecurityAndAdapterTests(unittest.TestCase):
         self.assertNotIn("Milton Keynes Factory", by_name)
         self.assertNotIn("Mercedes-AMG PETRONAS F1 Team", by_name)
 
+        # Genuine stadiums/circuits embedding team names MUST be allowed!
+        from cs_adapters import _is_team_hq_venue
+        self.assertFalse(_is_team_hq_venue("Red Bull Ring", "Red Bull Racing"))
+        self.assertFalse(_is_team_hq_venue("Yankee Stadium", "New York Yankees"))
+        self.assertTrue(_is_team_hq_venue("Mercedes-AMG PETRONAS F1 Team", "Mercedes-AMG PETRONAS Formula One Team"))
+
         # Local Source Series (media_type="source", source_kind="show") routes to TV endpoints in Wikidata & TMDB!
         from cs_adapters import _is_tv_media
         self.assertTrue(_is_tv_media({"media_type": "source", "source_kind": "show"}))

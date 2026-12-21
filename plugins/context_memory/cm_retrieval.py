@@ -11,6 +11,8 @@ from typing import Any, Callable
 from cm_matching import fold_diacritics, has_cjk, match_term_in_text, strip_subtitle_markup
 from cm_security import (
     MAX_FACT_SUMMARY_CHARS,
+    MAX_NAME_CHARS,
+    MAX_NOTE_CHARS,
     clean_text,
     normalize_lang,
     trust_rank,
@@ -1163,3 +1165,168 @@ def distill_external_prose_via_llm(
             rejected += 1
 
     return {"ok": True, "available": True, "model": used_model, "added": added, "rejected": rejected}
+
+
+_GLOSSARY_SUGGEST_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "glossary": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "source_term": {"type": "string"},
+                    "target_term": {"type": "string"},
+                    "do_not_translate": {"type": "boolean"},
+                    "note": {"type": "string"},
+                },
+                "required": ["source_term"],
+            },
+        },
+    },
+    "required": ["glossary"],
+}
+
+
+def suggest_glossary_via_llm(
+    *,
+    title: str,
+    media_type: str,
+    sport: str = "",
+    year: int | None = None,
+    source_lang: str,
+    target_lang: str,
+    existing_entities: list[str] | None = None,
+    existing_glossary: list[str] | None = None,
+    existing_facts: list[str] | None = None,
+    transform_fn: Callable[[dict[str, Any]], dict[str, Any] | None],
+    max_terms: int = 12,
+    is_sports: bool = False,
+) -> dict[str, Any]:
+    """Generate domain-aware glossary suggestions via zero-tool host.ai_transform.v1 (strictly quarantined)."""
+    s_lang = normalize_lang(source_lang)
+    t_lang = normalize_lang(target_lang)
+    if not s_lang or not t_lang:
+        return {"ok": False, "error": "missing_language", "suggestions": [], "rejected": 0, "deduplicated": 0}
+    if s_lang == t_lang:
+        return {"ok": False, "error": "same_source_and_target_lang", "suggestions": [], "rejected": 0, "deduplicated": 0}
+
+    clean_title = clean_text(title or "", max_chars=120) or "Untitled"
+    clean_sport = clean_text(sport or "", max_chars=60)
+    cap = max(1, min(int(max_terms or 12), 20))
+    existing_low = {clean_text(t, max_chars=MAX_NAME_CHARS).lower() for t in (existing_glossary or []) if t}
+
+    if is_sports:
+        sport_ctx = f"{clean_title} ({clean_sport})" if clean_sport else clean_title
+        system_prompt = (
+            f"You are a professional sports broadcast subtitle terminology specialist. "
+            f"Suggest up to {cap} of the most important recurring broadcast commentary jargon terms, "
+            f"technical terms, rules, and official localized terms for {sport_ctx} from '{s_lang}' to '{t_lang}'. "
+            "Set do_not_translate=true (with target_term equal to source_term) for acronyms or international terms "
+            "kept verbatim in commentary (such as DRS or VAR), and provide natural target-language broadcast phrasing "
+            "for idioms and jargon rather than literal word-for-word translation. "
+            "Return strictly valid JSON matching the schema. Do not include terms already in existing_glossary."
+        )
+    else:
+        year_ctx = f"{clean_title} ({year})" if year else clean_title
+        system_prompt = (
+            f"You are a professional film and series subtitle terminology specialist. "
+            f"Suggest up to {cap} key universe terminology entries, ranks/titles, factions, recurring terms, "
+            f"and official localized terms for {year_ctx} ({media_type or 'title'}) from '{s_lang}' to '{t_lang}'. "
+            "Ground suggestions in the provided existing_entities and existing_facts. "
+            "Set do_not_translate=true when a proper term should stay verbatim in the target language. "
+            "Return strictly valid JSON matching the schema. Do not include terms already in existing_glossary."
+        )
+
+    user_context: dict[str, Any] = {
+        "title": clean_title,
+        "source_lang": s_lang,
+        "target_lang": t_lang,
+        "existing_entities": [clean_text(e, max_chars=60) for e in (existing_entities or [])[:30] if e],
+        "existing_glossary": sorted(existing_low)[:40],
+        "existing_facts": [clean_text(f, max_chars=180) for f in (existing_facts or [])[:10] if f],
+    }
+
+    payload = {
+        "operation": "transform_json",
+        "task_tag": "context_memory",
+        "json_schema": _GLOSSARY_SUGGEST_SCHEMA,
+        "max_tokens": 1100,
+        "system_prompt": system_prompt,
+        "user_prompt": json.dumps(user_context, ensure_ascii=False),
+    }
+
+    res = transform_fn(payload)
+    if not isinstance(res, dict) or res.get("available") is False:
+        return {"ok": False, "available": False, "error": "ai_transform_unavailable", "suggestions": [], "rejected": 0, "deduplicated": 0}
+
+    data = _parse_json_object(res)
+    raw_items: list[Any] = []
+    if isinstance(data, dict) and isinstance(data.get("glossary"), list):
+        raw_items = data["glossary"]
+    elif isinstance(res.get("output"), list):
+        raw_items = res["output"]
+    else:
+        # Attempt parsing a bare JSON array if the model returned [...] instead of {"glossary": [...]}.
+        raw_text = res.get("text") or res.get("content") or ""
+        if isinstance(raw_text, str):
+            s = raw_text.strip()
+            a_start = s.find("[")
+            a_end = s.rfind("]")
+            if a_start != -1 and a_end > a_start:
+                try:
+                    parsed_arr = json.loads(s[a_start : a_end + 1])
+                    if isinstance(parsed_arr, list):
+                        raw_items = parsed_arr
+                except Exception:
+                    pass
+    if not raw_items and data is None:
+        return {"ok": False, "available": True, "error": "invalid_suggestion_json", "suggestions": [], "rejected": 0, "deduplicated": 0}
+
+    used_model = str(res.get("model") or "")
+    suggestions: list[dict[str, Any]] = []
+    seen_new: set[str] = set()
+    rejected = 0
+    deduplicated = 0
+
+    for item in raw_items:
+        if not isinstance(item, dict):
+            rejected += 1
+            continue
+        src = clean_text(item.get("source_term") or item.get("source") or "", max_chars=MAX_NAME_CHARS)
+        dnt = bool(item.get("do_not_translate", item.get("dnt", False)))
+        tgt = clean_text(item.get("target_term") or item.get("target") or (src if dnt else ""), max_chars=MAX_NAME_CHARS)
+        note = clean_text(item.get("note") or "", max_chars=MAX_NOTE_CHARS)
+        if not src or (not tgt and not dnt):
+            rejected += 1
+            continue
+        if not validate_no_injection(src, strict_name=True)[0]:
+            rejected += 1
+            continue
+        if tgt and not validate_no_injection(tgt, strict_name=True)[0]:
+            rejected += 1
+            continue
+        if note and not validate_no_injection(note)[0]:
+            note = ""
+        low_src = src.lower()
+        if low_src in existing_low or low_src in seen_new:
+            deduplicated += 1
+            continue
+        seen_new.add(low_src)
+        suggestions.append({
+            "source_term": src,
+            "target_term": tgt or src,
+            "dnt": dnt,
+            "note": note,
+        })
+        if len(suggestions) >= cap:
+            break
+
+    return {
+        "ok": True,
+        "available": True,
+        "model": used_model,
+        "suggestions": suggestions,
+        "rejected": rejected,
+        "deduplicated": deduplicated,
+    }

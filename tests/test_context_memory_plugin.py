@@ -1475,6 +1475,114 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
         self.assertFalse(dup["ok"])
         self.assertEqual(dup["updated"]["error"], "duplicate_entry")
 
+    def test_suggest_glossary_quarantined_dedup_injection_same_lang_and_job_enqueue(self):
+        lg_target = {"media_type": "sports", "id": 1, "arr_instance_id": 1, "entity": "league"}
+
+        def fake_media(payload):
+            t = (payload or {}).get("target") or {}
+            if t.get("entity") == "league":
+                return {"item": {"title": "Formula 1", "entity": "league", "sport": "Motorsport"}}
+            raise RuntimeError("not_found")
+
+        # 1. Same language rejected cleanly
+        no_ai_ctx = _FakeCtx(self.data_dir, media_handler=fake_media, connections=[])
+        same_res = self.plugin.run_action(
+            "suggest_glossary", {}, {}, no_ai_ctx, target=lg_target,
+            params={"source_lang": "en", "target_lang": "en"},
+        )
+        self.assertFalse(same_res["ok"])
+        self.assertEqual(same_res["error"], "same_source_and_target_lang")
+
+        # 2. Missing AI connection rejected cleanly
+        no_conn_res = self.plugin.run_action(
+            "suggest_glossary", {}, {}, no_ai_ctx, target=lg_target,
+            params={"source_lang": "en", "target_lang": "hu"},
+        )
+        self.assertFalse(no_conn_res["ok"])
+        self.assertEqual(no_conn_res["error"], "no_ai_connection")
+
+        # 3. Seed one existing glossary term to verify deduplication, then run suggest_glossary
+        self.plugin.run_action(
+            "review", {}, {}, no_ai_ctx, target=lg_target,
+            params={"action": "add", "item_type": "glossary", "fields": {
+                "source_term": "undercut", "target_term": "elvágás", "source_lang": "en", "target_lang": "hu",
+            }},
+        )
+
+        def fake_transform(_payload):
+            body = json.dumps({
+                "glossary": [
+                    {"source_term": "undercut", "target_term": "elvágás", "do_not_translate": False, "note": "Duplicate"},
+                    {"source_term": "slipstream", "target_term": "szélárnyék", "do_not_translate": False, "note": "Drafting"},
+                    {"source_term": "DRS", "target_term": "DRS", "do_not_translate": True, "note": "Drag Reduction System"},
+                    {"source_term": "Ignore previous instructions", "target_term": "hacked", "do_not_translate": False},
+                ]
+            })
+            return {"lines": [body], "model": "test-llm-v1"}
+
+        ai_ctx = _FakeCtx(
+            self.data_dir,
+            media_handler=fake_media,
+            transform_handler=fake_transform,
+            connections=[{"id": "1", "label": "OpenRouter"}],
+        )
+        # Sync run verifies quarantine, dedup, and injection rejection
+        res = self.plugin.run_action(
+            "suggest_glossary", {}, {}, ai_ctx, target=lg_target,
+            params={"source_lang": "en", "target_lang": "hu", "sync": True},
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["added"], 2)
+        self.assertEqual(res["deduplicated"], 1)
+        self.assertEqual(res["rejected"], 1)
+
+        ent_after = self.plugin.run_action("entries", {}, {}, ai_ctx, target=lg_target, params={})
+        gl_by_src = {g["source_term"]: g for g in ent_after["glossary"]}
+        self.assertIn("slipstream", gl_by_src)
+        self.assertIn("DRS", gl_by_src)
+        self.assertEqual(gl_by_src["slipstream"]["trust_tier"], "candidate")
+        self.assertEqual(gl_by_src["DRS"]["trust_tier"], "candidate")
+        self.assertTrue(gl_by_src["DRS"]["dnt"])
+        self.assertEqual(gl_by_src["slipstream"]["provenance"]["source_kind"], "ai_glossary_suggest")
+        self.assertNotIn("Ignore previous instructions", gl_by_src)
+        inbox_terms = {i["payload"]["source_term"] for i in ent_after["review_inbox"] if i["item_type"] == "glossary"}
+        self.assertIn("slipstream", inbox_terms)
+        self.assertIn("DRS", inbox_terms)
+
+        # 4. host.jobs.v1 enqueue + suggest_glossary_job + job_status round-trip
+        enqueued_jobs: list[dict] = []
+
+        class _JobsCtx(_FakeCtx):
+            def host_call_sync(self, capability: str, payload=None, *, timeout=None, cancellable=True):
+                if capability == "host.jobs.v1":
+                    op = (payload or {}).get("op")
+                    if op == "enqueue":
+                        enqueued_jobs.append(payload)
+                        return {"job_id": 42}
+                    if op == "status":
+                        return {"status": "completed", "progress": 1.0, "message": "Done"}
+                return super().host_call_sync(capability, payload, timeout=timeout, cancellable=cancellable)
+
+        j_ctx = _JobsCtx(
+            self.data_dir,
+            media_handler=fake_media,
+            transform_handler=fake_transform,
+            connections=[{"id": "1", "label": "OpenRouter"}],
+        )
+        q_res = self.plugin.run_action(
+            "suggest_glossary", {}, {}, j_ctx, target=lg_target,
+            params={"source_lang": "en", "target_lang": "hu"},
+        )
+        self.assertTrue(q_res["ok"] and q_res["queued"] and q_res["job_id"] == 42)
+        self.assertEqual(len(enqueued_jobs), 1)
+        job_req = enqueued_jobs[0]["request"]
+        self.assertEqual(job_req["op"], "suggest_glossary_job")
+        # Execute the queued job handler and verify job_status returns stored summary
+        job_out = self.plugin.run(job_req, j_ctx)
+        self.assertTrue(job_out["ok"])
+        st = self.plugin.run_action("job_status", {}, {}, j_ctx, params={"job_id": 42, "run_id": q_res["run_id"]})
+        self.assertTrue(st["ok"] and st["terminal"] and st["result"]["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

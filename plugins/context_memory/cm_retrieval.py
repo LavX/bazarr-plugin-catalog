@@ -760,7 +760,7 @@ def build_context_pack(
         g_rows = []
         r_rows = []
         seen_ent_names: set[str] = set()
-        seen_gl_keys: set[tuple[str, str]] = set()
+        seen_gl_sources: set[str] = set()
         seen_reg_keys: set[tuple[str, str, str]] = set()
         banned_gl_sources: set[str] = set()
         spelling_ref_rows: list[Any] = []
@@ -770,7 +770,7 @@ def build_context_pack(
         t_base = _base_lang_code(t_lang)
         same_lang_repair = (
             (s_is_wild and t_is_wild and (bool(source_lang) or bool(target_lang)))
-            or (bool(s_base) and bool(t_base) and s_base == t_base)
+            or (bool(s_lang) and not s_is_wild and s_lang == t_lang)
         )
 
         # Record locally banned items on the primary title_key BEFORE merging parent League entries
@@ -797,9 +797,10 @@ def build_context_pack(
             ).fetchall()
         for b_gl in b_gl_rows:
             if _season_matches(int(b_gl["season"] or 0), season, is_sports=is_sports):
+                src_low = str(b_gl["source_term"]).lower()
                 if str(b_gl["target_lang"]) in (t_lang, t_base):
-                    seen_gl_keys.add((str(b_gl["source_term"]).lower(), str(b_gl["target_lang"])))
-                banned_gl_sources.add(str(b_gl["source_term"]).lower())
+                    seen_gl_sources.add(src_low)
+                banned_gl_sources.add(src_low)
         for b_reg in conn.execute(
             """
             SELECT from_entity, to_entity, target_lang, season FROM register_rules
@@ -848,9 +849,9 @@ def build_context_pack(
                     SELECT * FROM glossary_rules
                     WHERE title_key = ? AND target_lang IN (?, ?) AND stale = 0
                       AND trust_tier IN ('pinned', 'metadata', 'human_sub', 'external_structured', 'promoted')
-                    ORDER BY season DESC, source_term ASC;
+                    ORDER BY CASE WHEN target_lang = ? THEN 0 ELSE 1 END, season DESC, source_term ASC;
                     """,
-                    (tk, t_lang, t_base),
+                    (tk, t_lang, t_base, t_lang),
                 ).fetchall()
             else:
                 cur_g = conn.execute(
@@ -859,18 +860,18 @@ def build_context_pack(
                     WHERE title_key = ? AND target_lang IN (?, ?) AND stale = 0
                       AND trust_tier IN ('pinned', 'metadata', 'human_sub', 'external_structured', 'promoted')
                       AND source_lang IN ('', ?, ?)
-                    ORDER BY season DESC, source_term ASC;
+                    ORDER BY CASE WHEN target_lang = ? THEN 0 ELSE 1 END, season DESC, source_term ASC;
                     """,
-                    (tk, t_lang, t_base, s_lang, s_base),
+                    (tk, t_lang, t_base, s_lang, s_base, t_lang),
                 ).fetchall()
             for grow in cur_g:
                 row_season = int(grow["season"] or 0) if "season" in grow.keys() else 0
                 if not _season_matches(row_season, season, is_sports=is_sports):
                     continue
-                gkey = (str(grow["source_term"]).lower(), str(grow["target_lang"]))
-                if gkey in seen_gl_keys:
+                g_src_low = str(grow["source_term"]).lower()
+                if g_src_low in seen_gl_sources:
                     continue
-                seen_gl_keys.add(gkey)
+                seen_gl_sources.add(g_src_low)
                 g_rows.append(grow)
 
             if same_lang_repair:
@@ -1018,26 +1019,38 @@ def build_context_pack(
             seen_out_glossary_src.add(src_low)
 
     if same_lang_repair and spelling_ref_rows:
-        best_ref_by_src: dict[str, tuple[int, str]] = {}
+        best_ref_by_src: dict[str, tuple[int, dict[str, Any]]] = {}
         for srow in spelling_ref_rows:
             src = str(srow["source_term"]).strip()
             src_low = src.lower()
             if not src or src_low in seen_out_glossary_src:
                 continue
             rk = trust_rank(srow["trust_tier"])
+            row_s_base = _base_lang_code(str(srow["source_lang"] or ""))
+            row_t_base = _base_lang_code(str(srow["target_lang"] or ""))
+            row_tgt = str(srow["target_term"] or "").strip()
+            if row_s_base and row_t_base and row_s_base == row_t_base and row_tgt and row_tgt.lower() != src_low:
+                entry_candidate = {
+                    "source": src,
+                    "target": row_tgt,
+                    "dnt": bool(srow["dnt"]),
+                    "note": str(srow["note"] or "").strip() or "Canonical correction",
+                    "_rank": rk,
+                }
+            else:
+                entry_candidate = {
+                    "source": src,
+                    "target": src,
+                    "dnt": True,
+                    "note": "Canonical spelling",
+                    "_rank": rk,
+                }
             prev_ref = best_ref_by_src.get(src_low)
             if prev_ref is None or rk > prev_ref[0]:
-                best_ref_by_src[src_low] = (rk, src)
-        for _src_low, (rk, src) in best_ref_by_src.items():
-            entry_ref = {
-                "source": src,
-                "target": src,
-                "dnt": True,
-                "note": "Canonical spelling",
-                "_rank": rk,
-            }
+                best_ref_by_src[src_low] = (rk, entry_candidate)
+        for _src_low, (_rk, entry_ref) in best_ref_by_src.items():
             if _glossary_term_matches(
-                src,
+                entry_ref["source"],
                 haystack,
                 folded_haystack,
                 h_idx,

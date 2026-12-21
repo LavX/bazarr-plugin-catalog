@@ -1911,13 +1911,60 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
             store,
             title_key,
             source_lang="en-US",
-            target_lang="en",
+            target_lang="en-US",
             cues=["The mets and envol met on Harlan's War."],
             token_budget=550,
         )
         bcp_gl = {g["source"] for g in bcp_res["context_pack"]["glossary"]}
         self.assertIn("Meth", bcp_gl)
         self.assertIn("Envoy", bcp_gl)
+
+        # Cross-variant translation (zh-CN -> zh-TW) MUST NOT trigger same_lang_repair spelling mode.
+        store.upsert_glossary_rule(title_key, "义体", "ja", source_lang="zh-CN", target_term="義体", trust_tier="pinned", origin="user")
+        zh_res = build_context_pack(
+            store,
+            title_key,
+            source_lang="zh-CN",
+            target_lang="zh-TW",
+            cues=["这个义体很贵。"],
+            token_budget=550,
+        )
+        self.assertEqual(zh_res["context_pack"]["glossary"], [])
+
+        # BCP-47 regional glossary override & ban: en -> pt-BR prefers pt-BR over pt without duplicating,
+        # and banning pt-BR suppresses inherited pt.
+        store.upsert_glossary_rule(title_key, "Cortical Stack", "pt", source_lang="en", target_term="Pilha Cortical (PT)", trust_tier="pinned", origin="user")
+        store.upsert_glossary_rule(title_key, "Cortical Stack", "pt-BR", source_lang="en", target_term="Pilha Cortical (BR)", trust_tier="pinned", origin="user")
+        store.upsert_glossary_rule(title_key, "Needlecast", "pt", source_lang="en", target_term="Transmissão (PT)", trust_tier="pinned", origin="user")
+        store.upsert_glossary_rule(title_key, "Needlecast", "pt-BR", source_lang="en", target_term="", trust_tier="banned", origin="user")
+        pt_res = build_context_pack(
+            store,
+            title_key,
+            source_lang="en",
+            target_lang="pt-BR",
+            cues=["Check the Cortical Stack and Needlecast link."],
+            token_budget=550,
+        )
+        pt_gl = pt_res["context_pack"]["glossary"]
+        cs_entries = [g for g in pt_gl if g["source"] == "Cortical Stack"]
+        self.assertEqual(len(cs_entries), 1)
+        self.assertEqual(cs_entries[0]["target"], "Pilha Cortical (BR)")
+        self.assertFalse(any(g["source"] == "Needlecast" for g in pt_gl))
+
+        # Typo-correction rule (Kovech -> Kovacs, en -> en) MUST preserve direction on language="auto".
+        store.upsert_glossary_rule(title_key, "Kovech", "en", source_lang="en", target_term="Kovacs", dnt=False, trust_tier="pinned", origin="user")
+        typo_res = build_context_pack(
+            store,
+            title_key,
+            source_lang="auto",
+            target_lang="auto",
+            cues=["Kovech walked in."],
+            token_budget=550,
+        )
+        typo_entries = [g for g in typo_res["context_pack"]["glossary"] if g["source"] == "Kovech"]
+        self.assertEqual(len(typo_entries), 1)
+        self.assertEqual(typo_entries[0]["target"], "Kovacs")
+        self.assertFalse(typo_entries[0]["dnt"])
 
         # CJK Tier 2 name-part matching (katakana middle dot + fullwidth space) and Greek Unicode matching.
         store.upsert_entity(title_key, "タケシ・コヴァッチ", entity_type="person", prominence=35.0, trust_tier="pinned", origin="user")

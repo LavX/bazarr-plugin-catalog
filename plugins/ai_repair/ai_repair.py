@@ -768,8 +768,11 @@ async def _query_optional_context_memory(
         return None, None
 
     non_empty_cues = [str(c) for c in (cues or []) if str(c).strip()]
-    sample_step = max(1, len(non_empty_cues) // 500)
-    sampled_cues = non_empty_cues[::sample_step][:500]
+    sampled_cues = (
+        non_empty_cues
+        if len(non_empty_cues) <= 500
+        else [non_empty_cues[int(i * (len(non_empty_cues) - 1) / 499)] for i in range(500)]
+    )
     query_req: dict[str, Any] = {
         "op": "query",
         "media": target_media,

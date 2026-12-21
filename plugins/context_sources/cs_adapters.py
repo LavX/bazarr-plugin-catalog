@@ -1579,18 +1579,36 @@ def fetch_external_glossary(
     if filtered_parsed:
         parsed = filtered_parsed
 
-    # Batched Wikidata label lookup for terms with linked Wikipedia articles when target_lang != source_lang.
-    translations_by_article: dict[str, str] = {}
+    # Batched Wikidata label lookup for terms with linked Wikipedia articles (plus direct term-title candidates)
+    # when target_lang != source_lang, with redirects=1 so Wikipedia redirects resolve to their Wikidata QID.
+    translations_by_key: dict[str, str] = {}
     if tgt_l and tgt_l != src_l:
-        article_titles = list(dict.fromkeys(it["article"] for it in parsed if it.get("article")))[:180]
-        for batch_start in range(0, len(article_titles), 45):
-            batch = article_titles[batch_start : batch_start + 45]
+        explicit_articles = list(dict.fromkeys(it["article"] for it in parsed if it.get("article")))
+        # Also include concise 1-3 word glossary terms spread across A-Z as direct Wikipedia title candidates.
+        term_candidates = [
+            it["term"][0].upper() + it["term"][1:]
+            for it in parsed
+            if not it.get("article") and 1 <= len(it["term"].split()) <= 3 and len(it["term"]) >= 3
+        ]
+        # Stride-sample direct term candidates across A-Z so later letters (P-Z: Pit stop, Pole position, Safety car, Slipstream) are covered.
+        remaining_budget = max(0, 180 - len(explicit_articles))
+        sampled_terms: list[str] = []
+        if term_candidates and remaining_budget > 0:
+            if len(term_candidates) <= remaining_budget:
+                sampled_terms = term_candidates
+            else:
+                step = len(term_candidates) / float(remaining_budget)
+                sampled_terms = [term_candidates[int(i * step)] for i in range(remaining_budget)]
+        lookup_titles = list(dict.fromkeys(explicit_articles + sampled_terms))[:180]
+        for batch_start in range(0, len(lookup_titles), 45):
+            batch = lookup_titles[batch_start : batch_start + 45]
             if not batch:
                 break
             wd_qs = urllib.parse.urlencode({
                 "action": "wbgetentities",
                 "sites": f"{src_l}wiki",
                 "titles": "|".join(batch),
+                "redirects": "1",
                 "props": "labels|sitelinks",
                 "languages": f"{src_l}|{tgt_l}",
                 "format": "json",
@@ -1602,23 +1620,33 @@ def fetch_external_glossary(
                     for _qid, ent in wd_ents.items():
                         if not isinstance(ent, dict) or _qid.startswith("-"):
                             continue
+                        tgt_lbl = _clean_sports_term(((ent.get("labels") or {}).get(tgt_l) or {}).get("value"))
+                        if not tgt_lbl:
+                            continue
                         sl = (ent.get("sitelinks") or {}).get(f"{src_l}wiki") or {}
                         src_art = str(sl.get("title") or "").strip()
-                        tgt_lbl = _clean_sports_term(((ent.get("labels") or {}).get(tgt_l) or {}).get("value"))
-                        if src_art and tgt_lbl:
-                            translations_by_article[src_art.lower()] = tgt_lbl
+                        if src_art:
+                            translations_by_key[src_art.lower()] = tgt_lbl
+                        src_lbl = _clean_sports_term(((ent.get("labels") or {}).get(src_l) or {}).get("value"))
+                        if src_lbl:
+                            translations_by_key[src_lbl.lower()] = tgt_lbl
             except Exception:
                 continue
 
     page_url = f"https://{src_l}.wikipedia.org/wiki/{encoded_key}"
-    prioritized: list[tuple[int, dict[str, Any]]] = []
-    for it in parsed:
+    prioritized: list[tuple[int, int, dict[str, Any]]] = []
+    for idx, it in enumerate(parsed):
         term = it["term"]
         art = it.get("article") or ""
         note = it.get("note") or ""
-        tgt_val = translations_by_article.get(art.lower(), "") if art else ""
+        tgt_val = (
+            (translations_by_key.get(art.lower(), "") if art else "")
+            or translations_by_key.get(term.lower(), "")
+        )
         is_acronym = bool(_ACRONYM_RE.fullmatch(term)) and sum(1 for ch in term if ch.isupper()) >= 2
         dnt = False
+        note_tokens = set(re.findall(r"[a-z0-9]+", f"{term} {note}".lower()))
+        matches_subject = bool(subject_tokens and (subject_tokens & note_tokens))
         if tgt_val:
             dnt = tgt_val.lower() == term.lower()
             priority = 0  # Highest: official CC0 Wikidata translation in target_lang
@@ -1626,14 +1654,20 @@ def fetch_external_glossary(
             tgt_val = term
             dnt = True
             priority = 1  # Second: universal acronym (DRS, VSC, DNF, VAR, FIA)
+        elif matches_subject:
+            if tgt_l == src_l:
+                tgt_val = term
+                dnt = True
+            priority = 2  # Third: term directly referencing the title/sport subject
         else:
             if tgt_l == src_l:
                 tgt_val = term
                 dnt = True
-            priority = 2  # Third: defined glossary term awaiting user target term
+            priority = 3  # Fourth: defined glossary term awaiting user target term
 
         prioritized.append((
             priority,
+            idx,
             {
                 "source_lang": src_l,
                 "target_lang": tgt_l,
@@ -1650,8 +1684,8 @@ def fetch_external_glossary(
             },
         ))
 
-    prioritized.sort(key=lambda pair: pair[0])
-    glossary_out = [entry for _, entry in prioritized[: max(1, min(int(max_terms or 25), 50))]]
+    prioritized.sort(key=lambda tup: (tup[0], tup[1]))
+    glossary_out = [entry for _, _, entry in prioritized[: max(1, min(int(max_terms or 25), 50))]]
 
     return {
         "source": "glossary",

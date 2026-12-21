@@ -977,9 +977,14 @@
     for (var i = 0; i < items.length; i++) {
       (function (item) {
         var row = make("div", "list-row");
+        var inboxPayload = item.payload || {};
+        if (isEditing("inbox_" + item.item_type, item.id)) {
+          row.appendChild(renderEditForm(item.item_type, inboxPayload));
+          container.appendChild(row);
+          return;
+        }
         var main = make("div", "row-main");
         main.appendChild(make("div", "row-primary", item.summary));
-        var inboxPayload = item.payload || {};
         if (inboxPayload.note) {
           main.appendChild(make("div", "row-secondary", inboxPayload.note));
         }
@@ -1001,6 +1006,12 @@
         actions.appendChild(
           makeButton("Approve", "btn-primary", function () {
             runReview("approve", item.item_type, item.id);
+          })
+        );
+        actions.appendChild(
+          makeButton("Edit", "btn-secondary", function () {
+            state.editing = { type: "inbox_" + item.item_type, id: item.id };
+            renderAll();
           })
         );
         actions.appendChild(
@@ -1304,10 +1315,15 @@
     if (code === "anilist_no_match") {
       return "AniList found no matching anime for this title.";
     }
-    if (code === "glossary_page_not_found" || code === "glossary_not_found" || code === "glossary_page_empty") {
+    if (
+      code === "glossary_page_not_found" ||
+      code === "glossary_not_found" ||
+      code === "glossary_parse_empty" ||
+      code === "glossary_page_empty"
+    ) {
       return "No matching Wikipedia glossary page was found for this title or sport.";
     }
-    if (code === "glossary_missing_query") {
+    if (code === "glossary_missing_title" || code === "glossary_missing_query") {
       return "Set a title or sport name before looking up Wikipedia glossaries.";
     }
     return String(code || "");

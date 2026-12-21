@@ -232,7 +232,7 @@ def render_translation_system_prompt(
         lines.append("")
         lines.append("<TITLE_CONTEXT_REFERENCE>")
         if glossary:
-            lines.append("Glossary:")
+            glossary_lines: list[str] = []
             for g in glossary:
                 src = str(g.get("source") or "").strip()
                 tgt = str(g.get("target") or "").strip()
@@ -240,10 +240,22 @@ def render_translation_system_prompt(
                 note = str(g.get("note") or "").strip()
                 if not src:
                     continue
-                rule = f"- {src} => DO NOT TRANSLATE (keep '{tgt or src}')" if dnt else f"- {src} => {tgt}"
-                if note:
-                    rule += f" ({note})"
-                lines.append(rule)
+                if dnt:
+                    rule = f"- {src} => DO NOT TRANSLATE (keep '{tgt or src}')"
+                    if note:
+                        rule += f" ({note})"
+                elif tgt:
+                    rule = f"- {src} => {tgt}"
+                    if note:
+                        rule += f" ({note})"
+                elif note:
+                    rule = f"- {src} (context: {note})"
+                else:
+                    continue
+                glossary_lines.append(rule)
+            if glossary_lines:
+                lines.append("Glossary:")
+                lines.extend(glossary_lines)
         if characters:
             lines.append("Characters and Entities:")
             for e in characters:

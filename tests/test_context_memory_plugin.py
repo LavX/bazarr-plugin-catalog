@@ -1610,6 +1610,31 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
                 term = f"term_{origin}_{attempted_tier}"
                 self.assertEqual(rows[term]["trust_tier"], "candidate")
 
+    def test_render_translation_prompt_never_emits_empty_arrow_for_untranslated_glossary(self):
+        from cm_subtitles import render_translation_system_prompt
+
+        prompt = render_translation_system_prompt(
+            {
+                "glossary": [
+                    {"source": "backmarker", "target": "", "dnt": False, "note": "A slower car being lapped."},
+                    {"source": "empty_only", "target": "", "dnt": False, "note": ""},
+                    {"source": "pit stop", "target": "bokszkiállás", "dnt": False, "note": "Tyre change"},
+                    {"source": "DRS", "target": "", "dnt": True, "note": "Drag Reduction System"},
+                ],
+                "characters": [],
+                "registers": [],
+                "notes": [],
+            },
+            source_lang="en",
+            target_lang="hu",
+            media_type="sports",
+        )
+        self.assertIn("- backmarker (context: A slower car being lapped.)", prompt)
+        self.assertNotIn("- backmarker =>", prompt)
+        self.assertNotIn("empty_only", prompt)
+        self.assertIn("- pit stop => bokszkiállás (Tyre change)", prompt)
+        self.assertIn("- DRS => DO NOT TRANSLATE (keep 'DRS') (Drag Reduction System)", prompt)
+
 
 if __name__ == "__main__":
     unittest.main()

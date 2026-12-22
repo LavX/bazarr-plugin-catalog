@@ -924,15 +924,30 @@ class ContextMemoryStore:
                 if existing_b is None and owner_kind == "local_group":
                     legacy_b = conn.execute(
                         """
-                        SELECT title_key, bound_tmdb_id, bound_tvdb_id, bound_imdb_id
-                        FROM title_bindings
-                        WHERE owner_kind = 'local' AND owner_id = ? AND arr_instance_id = ?;
+                        SELECT tb.title_key, tb.bound_tmdb_id, tb.bound_tvdb_id, tb.bound_imdb_id,
+                               t.title AS legacy_title, t.tmdb_id AS legacy_tmdb_id,
+                               t.tvdb_id AS legacy_tvdb_id, t.imdb_id AS legacy_imdb_id
+                        FROM title_bindings tb
+                        LEFT JOIN titles t ON t.title_key = tb.title_key
+                        WHERE tb.owner_kind = 'local' AND tb.owner_id = ? AND tb.arr_instance_id = ?;
                         """,
                         (owner_id, arr_inst),
                     ).fetchone()
                     if legacy_b is not None:
-                        existing_b = legacy_b
-                        obsolete_legacy_binding = ("local", owner_id, arr_inst)
+                        leg_key = str(legacy_b["title_key"] or "")
+                        leg_title_low = clean_text(legacy_b["legacy_title"] or "", max_chars=200).lower()
+                        req_title_low = title_str.lower()
+                        same_ext = (
+                            (bool(tmdb_id) and tmdb_id == str(legacy_b["legacy_tmdb_id"] or ""))
+                            or (bool(tvdb_id) and tvdb_id == str(legacy_b["legacy_tvdb_id"] or ""))
+                            or (bool(imdb_id) and imdb_id == str(legacy_b["legacy_imdb_id"] or ""))
+                        )
+                        same_title = bool(req_title_low and leg_title_low and req_title_low == leg_title_low)
+                        if leg_key == expected_key or (
+                            leg_key.startswith("local:") and (same_title or same_ext)
+                        ):
+                            existing_b = legacy_b
+                            obsolete_legacy_binding = ("local", owner_id, arr_inst)
                 if existing_b is not None:
                     stored_key = existing_b["title_key"]
                     conflict_reasons: list[str] = []

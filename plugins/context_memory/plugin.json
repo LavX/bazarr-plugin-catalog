@@ -1,6 +1,6 @@
 {
   "author": "LavX",
-  "bundle_sha256": "6c6d6abbcee6b10885322f3c39c2e6bbbbff218d3a091a63f090408dafbee8f2",
+  "bundle_sha256": "0fc39939b61ed5a0291e309ee52b42ffc84b17faf47789ae36da19f329391b00",
   "dependencies": {
     "requirements": []
   },
@@ -12,7 +12,7 @@
     "cm_matching.py": "83b1a55496cdffa9a14e7cef80c7e35da91c2f92ed07f7bf98a14f39995739d3",
     "cm_retrieval.py": "691b20501c2e93c0ed269484c2d8830cdfdaab94d5e1592628ef42d83edb59fe",
     "cm_security.py": "81479cb3e67b2e704b0b0c25664259844f34f8062d5b84c4b3697a37618c3714",
-    "cm_storage.py": "73a62426765dc42e1d54f29fb7237a4bb6d7aada9c2deea22a4b810b01344088",
+    "cm_storage.py": "813ae530c44953dfbb2730fa6432ccf3b941990481b3afaf69bcacb690b00eee",
     "cm_subtitles.py": "f92de6facf55083ab2e50819f28515330e73a1491c2dd848ee47afec210d9f9f",
     "cm_tmdb.py": "bbcc7ed70a44242ccb38d7acedcb6d442d8f4e5fb3f68c98759c03ff74cc78ba",
     "context_memory.py": "dfd9fdb4d0feda4a69d0e9c40b3efc06cd814ed21449d5ebf2f5336f75488a87",

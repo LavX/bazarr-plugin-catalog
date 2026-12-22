@@ -2186,6 +2186,37 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
         self.assertIn("Legacy Group Hero", grp_ents)
         self.assertIsNone(store.get_title_meta("local:source:77"))
 
+        # 4. Mode A regression: unrelated TableSourceItems id=1 ("Dune") and TableSourceGroups id=1 ("Breaking Bad")
+        #    MUST NOT collide, steal entities, or delete the leaf movie!
+        dune_k, _ = store.ensure_title(
+            {"media_type": "source", "id": 1, "owner_id": "1", "title": "Dune"}
+        )
+        self.assertEqual(dune_k, "local:source:1")
+        store.upsert_entity(dune_k, "Paul Atreides", entity_type="person", role="Lead", trust_tier="pinned", origin="user")
+        bb_k, bb_drift = store.ensure_title(
+            {"media_type": "source", "entity": "group", "source_kind": "show", "owner_id": "1", "source_group_id": 1, "title": "Breaking Bad"}
+        )
+        self.assertEqual(bb_k, "local:source_group:1")
+        self.assertFalse(bb_drift["detected"])
+        self.assertEqual(store.get_title_entries("local:source_group:1")["entities"], [])
+        self.assertIsNotNone(store.get_title_meta("local:source:1"))
+        self.assertEqual([e["name"] for e in store.get_title_entries("local:source:1")["entities"]], ["Paul Atreides"])
+
+        # 5. Mode B regression: unrelated external-ID movie at id=2 ("The Matrix", tmdb 603) and show group at id=2
+        #    ("Altered Carbon", tvdb 332331) MUST NOT trigger false drift or return The Matrix!
+        mat_k, _ = store.ensure_title(
+            {"media_type": "source", "id": 2, "owner_id": "2", "title": "The Matrix", "tmdb_id": "603"}
+        )
+        self.assertEqual(mat_k, "movie:tmdb:603")
+        ac_k, ac_drift = store.ensure_title(
+            {"media_type": "source", "entity": "group", "source_kind": "show", "owner_id": "2", "source_group_id": 2, "title": "Altered Carbon", "tvdb_id": "332331"}
+        )
+        self.assertEqual(ac_k, "series:tvdb:332331")
+        self.assertFalse(ac_drift["detected"])
+        with store.read_conn() as conn:
+            mat_row = conn.execute("SELECT drift_flagged FROM titles WHERE title_key = 'movie:tmdb:603';").fetchone()
+        self.assertEqual(int(mat_row["drift_flagged"]), 0)
+
     def test_enrich_forwards_wikidata_qid_to_context_sources(self):
         seen_reqs: list[dict] = []
 

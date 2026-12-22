@@ -1240,6 +1240,20 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             ep_season = int(season or 0)
             ep_number = int(episode or 0)
             ep_tag = f"S{ep_season:02d}E{ep_number:02d}"
+            cur_ent = store.get_title_entries(title_key)
+            known_entity_tokens: set[str] = set()
+            known_entity_full: set[str] = set()
+            for ent in cur_ent.get("entities") or []:
+                if (ent.get("provenance") or {}).get("source_kind") == "cross_episode":
+                    continue
+                ename = str(ent.get("name") or "").strip().lower()
+                if not ename:
+                    continue
+                known_entity_full.add(ename)
+                for tok in ename.split():
+                    if len(tok) >= 3:
+                        known_entity_tokens.add(tok)
+
             ep_entities = harvest_single_episode_entities(
                 source_cues,
                 season=ep_season,
@@ -1247,6 +1261,9 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                 source_sub_sha256=source_sha,
             )
             for item in ep_entities:
+                cname_l = str(item["canonical_name"]).strip().lower()
+                if cname_l in known_entity_full or (" " not in cname_l and cname_l in known_entity_tokens):
+                    continue
                 eid = store.upsert_entity(
                     title_key,
                     item["canonical_name"],
@@ -1267,7 +1284,6 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
 
             if target_lang and normalize_lang(target_lang) != normalize_lang(source_lang):
                 known_names = [item["canonical_name"] for item in ep_entities]
-                cur_ent = store.get_title_entries(title_key)
                 known_names.extend(e["name"] for e in (cur_ent.get("entities") or [])[:60])
                 existing_active_gl = {
                     str(g.get("source_term") or "").strip().lower()
@@ -1284,7 +1300,14 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                     min_pair_hits=2,
                 )
                 for g in ai_gl_hits:
-                    if g["source_term"].lower() in existing_active_gl:
+                    src_l = g["source_term"].strip().lower()
+                    tgt_l = str(g.get("target_term") or "").strip().lower()
+                    if src_l in existing_active_gl:
+                        continue
+                    # Skip redundant identity rules (e.g. Bancroft -> Bancroft) for names already covered by known cast/entities,
+                    # while preserving divergent translations (e.g. Kovacs -> Kovács) as drift alerts.
+                    is_identity = bool(g.get("dnt")) or (tgt_l != "" and tgt_l == src_l)
+                    if is_identity and (src_l in known_entity_full or (" " not in src_l and src_l in known_entity_tokens)):
                         continue
                     gid = store.upsert_glossary_rule(
                         title_key,
@@ -2156,19 +2179,40 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         force = bool(req.get("force", False))
 
         active_tiers = ("pinned", "metadata", "human_sub", "external_structured", "promoted")
+        external_markers = {
+            "external_structured",
+            "external_prose",
+            "external_glossary",
+            "wikidata",
+            "tmdb",
+            "anilist",
+            "thesportsdb",
+            "wikimedia",
+            "wikimedia_cast",
+        }
         cur = store.get_title_entries(title_key)
         active_count = sum(
             1 for e in (cur.get("entities") or []) if e.get("trust_tier") in active_tiers
         ) + sum(
             1 for g in (cur.get("glossary") or []) if g.get("trust_tier") in active_tiers
         )
-        if not force and active_count >= min_active:
+        external_count = sum(
+            1
+            for coll in (cur.get("entities") or [], cur.get("glossary") or [], cur.get("fact_cards") or [])
+            for entry in coll
+            if (
+                str((entry.get("provenance") or {}).get("origin") or "").lower() in external_markers
+                or str((entry.get("provenance") or {}).get("source_kind") or "").lower() in external_markers
+            )
+        )
+        if not force and (active_count >= min_active or external_count >= min_active):
             return {
                 "ok": True,
                 "skipped": True,
                 "reason": "already_enriched",
                 "title_key": title_key,
                 "active_entries": active_count,
+                "external_entries": external_count,
             }
 
         pid = self._discover_sources_plugin_id(ctx)

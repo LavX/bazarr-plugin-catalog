@@ -49,6 +49,14 @@ _STOPWORDS = frozenset({
     "know", "think", "feel", "hear", "see", "say", "speak", "talk", "run", "walk", "stay",
     "hold", "open", "close", "turn", "move", "check", "show", "make", "put", "set", "try",
     "use", "need", "want", "love", "hate", "fear", "join", "fight", "serve", "warn", "stop",
+    "english", "spanish", "french", "german", "italian", "russian", "japanese", "korean",
+    "chinese", "hungarian", "american", "british", "european", "latin", "arabic", "portuguese",
+    "dutch", "polish", "swedish", "greek", "indian", "mexican", "canadian", "australian",
+    "irish", "scottish", "african", "asian",
+    "lieutenant", "sergeant", "inspector", "commander", "general", "colonel", "major",
+    "admiral", "corporal", "private", "president", "senator", "governor", "mayor", "minister",
+    "chief", "boss", "duke", "madam", "mister", "judge", "sheriff", "warden", "marshal",
+    "director", "father", "mother", "brother", "sister", "uncle", "aunt",
 })
 
 # Multi-word or mid-sentence capitalized proper noun pattern for deterministic Season Pre-Scan.

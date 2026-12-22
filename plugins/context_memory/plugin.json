@@ -1,6 +1,6 @@
 {
   "author": "LavX",
-  "bundle_sha256": "32c893e2f92c5c148cb89dc53c73ab528fd3ada81d3ed4b7987e6f73bef74462",
+  "bundle_sha256": "7f48e4421e8b4c77344bb0a380c5f715df8525ba555832d68de13910ac2e5685",
   "dependencies": {
     "requirements": []
   },
@@ -9,13 +9,13 @@
   "entry_class": "ContextMemoryStorePlugin",
   "entry_module": "context_memory",
   "files": {
-    "cm_matching.py": "9b8d5ee78b88ab4575d0053d48b4dbe4ec6372d25dd9a5497e0a0dce85364320",
+    "cm_matching.py": "a196dd17d2d73ca49514bf0e5076106c8b24bc2b31c2bb9e470ebd4fdc05b6fc",
     "cm_retrieval.py": "691b20501c2e93c0ed269484c2d8830cdfdaab94d5e1592628ef42d83edb59fe",
-    "cm_security.py": "81479cb3e67b2e704b0b0c25664259844f34f8062d5b84c4b3697a37618c3714",
-    "cm_storage.py": "5bbf621d9097eac8b07713d0cf365cea544f5e2e4eb00b1d0e4af99bc480de3e",
+    "cm_security.py": "f8c2701320ca1b6187aaa158e144158921253d34f60e97fb0f857420637cc359",
+    "cm_storage.py": "fcd1cb097145bd18b237670263c6115f6b30a83023c111f54856a2e1b469b1c5",
     "cm_subtitles.py": "f92de6facf55083ab2e50819f28515330e73a1491c2dd848ee47afec210d9f9f",
     "cm_tmdb.py": "bbcc7ed70a44242ccb38d7acedcb6d442d8f4e5fb3f68c98759c03ff74cc78ba",
-    "context_memory.py": "34d22805c509713bee23b788677ae48971f39d99e23366994d4bea78ab0562f0",
+    "context_memory.py": "2efcf72108f6b314cbe078bc7cc1dbe37375ff0b6e3099de0c3cc4bd48781900",
     "ui/app.js": "e1f1907358f8a4b6c53cb61c0d4f07a5d10dc4e8a8cc00f19206a111c735c8a0",
     "ui/index.html": "67391aa7e5840ad5221d89787e0119a98a41da88f5511b50d41454fdfa81010b",
     "ui/styles.css": "60ee78202649a8c21ede8d44561b03e2488c032807963e9a2bd9a790be734aaa"

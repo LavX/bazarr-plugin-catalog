@@ -1730,7 +1730,7 @@ class ContextMemoryStore:
                 conn.execute(
                     """
                     UPDATE glossary_rules SET
-                        target_term = CASE WHEN ? != '' THEN ? ELSE target_term END,
+                        target_term = CASE WHEN ? = 1 THEN '' WHEN ? != '' THEN ? ELSE target_term END,
                         dnt = ?,
                         note = CASE WHEN ? != '' THEN ? ELSE note END,
                         trust_tier = ?,
@@ -1744,7 +1744,7 @@ class ContextMemoryStore:
                     WHERE id = ?;
                     """,
                     (
-                        tgt, tgt, 1 if dnt else 0, note_to_store, note_to_store,
+                        1 if dnt else 0, tgt, tgt, 1 if dnt else 0, note_to_store, note_to_store,
                         tier, origin, source_kind, source_kind, model_id, model_id,
                         source_sub_sha256, source_sub_sha256, license_info, license_info,
                         now, existing["id"],
@@ -2160,7 +2160,9 @@ class ContextMemoryStore:
                 "provenance": prov,
             }
             entities.append(item)
-            if e["trust_tier"] == "candidate":
+            if e["trust_tier"] == "candidate" and not (
+                e["source_kind"] == "cross_episode" and len(distinct_eps) < 2
+            ):
                 review_inbox.append({
                     "item_type": "entity",
                     "id": eid,
@@ -2200,7 +2202,9 @@ class ContextMemoryStore:
                 "provenance": prov,
             }
             glossary.append(item)
-            if g["trust_tier"] == "candidate":
+            if g["trust_tier"] == "candidate" and not (
+                g["source_kind"] == "cross_episode" and len(distinct_eps) < 2
+            ):
                 tgt_disp = g["target_term"] or ("(DNT)" if g["dnt"] else "(untranslated)")
                 review_inbox.append({
                     "item_type": "glossary",

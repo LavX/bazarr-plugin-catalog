@@ -2339,6 +2339,29 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
         self.assertIn("wikimedia", seen_calls[1]["options"]["sources"])
         self.assertTrue(seen_calls[1]["options"]["include_wikimedia_prose"])
 
+        # 5. Idempotency also respects quarantined external enrichment entries (e.g. wikimedia_cast / fact_cards)
+        #    so shows where Wikidata has < min_active structured chars do not re-fetch on every episode!
+        wiki_only_media = {"media_type": "series", "title": "Wiki Cast Show", "tvdb_id": 774411}
+        store = self.plugin._get_store(ctx_ok)
+        w_key, _ = store.ensure_title(wiki_only_media)
+        for idx in range(4):
+            store.upsert_entity(
+                w_key,
+                f"Cast Member {idx}",
+                trust_tier="candidate",
+                origin="external_prose",
+                source_kind="wikimedia_cast",
+            )
+        calls_before = len(seen_calls)
+        res_wiki_skip = self.plugin.auto_enrich(
+            {"media": wiki_only_media, "target_lang": "hu", "min_active_entries": 3},
+            ctx_ok,
+        )
+        self.assertTrue(res_wiki_skip["ok"] and res_wiki_skip["skipped"])
+        self.assertEqual(res_wiki_skip["reason"], "already_enriched")
+        self.assertEqual(res_wiki_skip["external_entries"], 4)
+        self.assertEqual(len(seen_calls), calls_before)
+
     def test_cross_episode_memory_loop_quarantines_recurring_entities_and_bilingual_glossary(self):
         from cm_matching import harvest_cross_episode_glossary
 
@@ -2396,6 +2419,11 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
             connections=[{"id": "1", "label": "OpenRouter"}],
         )
         base_media = {"media_type": "series", "title": "Original Show", "tvdb_id": 889901}
+        store = self.plugin._get_store(ctx)
+        os_key, _ = store.ensure_title(base_media)
+        # Seed one known multi-word cast member to verify bare surname dedupe & identity-glossary suppression
+        store.upsert_entity(os_key, "Laurens Bancroft", trust_tier="external_structured", origin="external_structured", source_kind="wikidata")
+
         for ep_num in (1, 2):
             res = self.plugin.translate_with_context(
                 {
@@ -2403,9 +2431,9 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
                     "source_lang": "en",
                     "target_lang": "hu",
                     "source_cues": [
-                        "We reached Starlight Nexus before midnight.",
-                        "Starlight Nexus holds the key.",
-                        "Nobody leaves Starlight Nexus alive.",
+                        "We reached Starlight Nexus before midnight with Bancroft.",
+                        "Starlight Nexus holds the key for Bancroft and English Lieutenant.",
+                        "Nobody leaves Starlight Nexus alive, Bancroft.",
                     ],
                     "source_sub_sha256": f"sha_ep_{ep_num}",
                     "season": 1,
@@ -2417,8 +2445,12 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
             )
             self.assertTrue(res["ok"])
             self.assertGreaterEqual(res["cross_episode_harvested"]["entities"], 1)
+            if ep_num == 1:
+                # Single-episode cross_episode staging items MUST NOT flood Review Inbox before >= 2 episodes!
+                after_ep1 = store.get_title_entries("series:tvdb:889901")
+                ce_inbox_ep1 = [i for i in after_ep1["review_inbox"] if (i.get("provenance") or {}).get("source_kind") == "cross_episode"]
+                self.assertEqual(ce_inbox_ep1, [])
 
-        store = self.plugin._get_store(ctx)
         entries = store.get_title_entries("series:tvdb:889901")
         inbox_ents = [i for i in entries["review_inbox"] if i["item_type"] == "entity" and i["summary"] == "Starlight Nexus"]
         self.assertEqual(len(inbox_ents), 1)
@@ -2426,6 +2458,12 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
         self.assertEqual(inbox_ents[0]["episode_count"], 2)
         self.assertEqual(inbox_ents[0]["payload"]["distinct_episodes"], ["S01E01", "S01E02"])
         self.assertEqual(inbox_ents[0]["provenance"]["source_kind"], "cross_episode")
+        # Known cast surname ("Bancroft") and language/rank stopwords ("English", "Lieutenant") MUST NOT clutter inbox!
+        inbox_summaries = {i["summary"] for i in entries["review_inbox"]}
+        self.assertNotIn("Bancroft", inbox_summaries)
+        self.assertNotIn("Bancroft -> Bancroft", inbox_summaries)
+        self.assertNotIn("English", inbox_summaries)
+        self.assertNotIn("Lieutenant", inbox_summaries)
         # Bilingual AI-translated glossary candidate MUST remain strictly quarantined AND expose episode_count == 2!
         inbox_gl = [g for g in entries["glossary"] if g["source_term"] == "Starlight Nexus"]
         self.assertEqual(len(inbox_gl), 1)
@@ -2441,6 +2479,22 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
         # 3. Replacing S01E02 source subtitle marks its cross-episode candidates stale via (season, episode) provenance
         stale_marked = store.mark_episode_candidates_stale("series:tvdb:889901", 1, 2, "sha_ep_2_replaced")
         self.assertGreaterEqual(stale_marked, 1)
+
+        # 3b. User banning a drifted glossary candidate and then explicitly pinning it as DNT must succeed
+        store.review_item("series:tvdb:889901", "ban", "glossary", inbox_gl[0]["id"])
+        pin_res = store.review_item(
+            "series:tvdb:889901",
+            "add",
+            "glossary",
+            None,
+            {"source_term": "Starlight Nexus", "source_lang": "en", "target_lang": "hu", "dnt": True, "note": "Keep verbatim"},
+        )
+        self.assertTrue(pin_res["ok"])
+        after_pin = [g for g in store.get_title_entries("series:tvdb:889901")["glossary"] if g["source_term"] == "Starlight Nexus"]
+        self.assertEqual(len(after_pin), 1)
+        self.assertEqual(after_pin[0]["trust_tier"], "pinned")
+        self.assertTrue(after_pin[0]["dnt"])
+        self.assertEqual(after_pin[0]["target_term"], "")
 
         # 4. Sports event translation (season=2026, episode=None) MUST NOT trigger TV cross-episode harvesting (no S2026E00)
         sports_res = self.plugin.translate_with_context(

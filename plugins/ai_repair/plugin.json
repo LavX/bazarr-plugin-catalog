@@ -1,6 +1,6 @@
 {
   "author": "LavX",
-  "bundle_sha256": "77d83d9a85e834b0d5bd6a25141c00279c25c706afda8fe7adde41076ebb073c",
+  "bundle_sha256": "db943f1d39ad2e31c450c1148e10c393a030f8149c3dff9ef8cb2397daf7c96e",
   "dependencies": {
     "requirements": [
       {
@@ -17,7 +17,7 @@
   "entry_class": "AiRepairPlugin",
   "entry_module": "ai_repair",
   "files": {
-    "ai_repair.py": "31e53ec3a887f5d64582010c67b71dba8ff4b3d66c83767a024c4bb772237646"
+    "ai_repair.py": "3d8ade54c651eabe8364e61bafd0bec7e8a29f7eca4a21c4327e5aeb126e36f7"
   },
   "id": "ai_repair",
   "kind": "post_processor",
@@ -49,7 +49,7 @@
     "fields": [
       {
         "default": "",
-        "description": "Translator connection to use for repair. Leave blank to follow the AI Subtitle Translator default and failover order.",
+        "description": "Translator connection to use for repair. Leave blank to follow the AI Subtitle Translator default and failover order. Fast non-reasoning models are recommended for long ASR and sports tracks.",
         "key": "connection_id",
         "label": "Connection",
         "type": "options"
@@ -181,7 +181,7 @@
       },
       {
         "default": 25,
-        "description": "Target number of cues per batch (subject to backend model ceilings).",
+        "description": "Target number of cues per batch (subject to backend model ceilings). For dense ASR or sports tracks, 15 to 25 with a fast non-reasoning model gives the most reliable throughput.",
         "key": "chunk_size",
         "label": "Chunk Size",
         "max": 200,
@@ -330,7 +330,7 @@
         "fields": [
           {
             "default": "",
-            "description": "Leave blank to follow the AI Subtitle Translator default and failover order.",
+            "description": "Leave blank to follow the AI Subtitle Translator default and failover order. Fast non-reasoning models are recommended for long ASR and sports tracks.",
             "key": "connection_id",
             "label": "Connection",
             "options_autoload": true,
@@ -525,7 +525,7 @@
         "fields": [
           {
             "default": 25,
-            "description": "Target cues per batch, capped by the backend model output budget.",
+            "description": "Target cues per batch, capped by the backend model output budget. Use 15 to 25 with a fast non-reasoning model for dense ASR or sports tracks.",
             "key": "chunk_size",
             "label": "Chunk Size",
             "max": 200,

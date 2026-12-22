@@ -52,7 +52,9 @@ _STOPWORDS = frozenset({
 })
 
 # Multi-word or mid-sentence capitalized proper noun pattern for deterministic Season Pre-Scan.
-_PROPER_MULTI_RE = re.compile(r"\b([A-Z][a-z]{2,20}(?:\s+[A-Z][a-z]{2,20}){1,2})\b")
+_PROPER_MULTI_RE = re.compile(
+    r"\b([A-Z\u00c0-\u024f][a-z\u00e0-\u024f]{2,20}(?:\s+[A-Z\u00c0-\u024f][a-z\u00e0-\u024f]{2,20}){1,2})\b"
+)
 _PROPER_MID_SENTENCE_RE = re.compile(r"(?<=[a-z,;:])\s+([A-Z][a-z]{2,20})\b")
 _SPEAKER_LABEL_RE = re.compile(r"^\s*([A-Z][A-Za-z]{2,20}):\s+")
 
@@ -324,13 +326,20 @@ def harvest_human_sub_glossary(
             tokens_in_line: set[str] = set()
             for m in _PROPER_MULTI_RE.findall(line):
                 tokens_in_line.add(m)
+                parts = m.split()
+                if len(parts) == 3:
+                    tokens_in_line.add(f"{parts[0]} {parts[1]}")
+                    tokens_in_line.add(f"{parts[1]} {parts[2]}")
             for m in re.findall(r"\b([A-Z\u00c0-\u024f][a-z\u00e0-\u024f]{2,24})\b", line):
                 if m.lower() not in _STOPWORDS:
                     tokens_in_line.add(m)
             for tok in tokens_in_line:
                 cand_counts[tok] += 1
         if cand_counts:
-            best_target, hits = cand_counts.most_common(1)[0]
+            best_target, hits = max(
+                cand_counts.items(),
+                key=lambda kv: (kv[1], len(kv[0].split()), len(kv[0])),
+            )
             ok, _ = validate_no_injection(best_target, strict_name=True)
             if ok and hits >= min_pair_hits and hits / len(matched_target_lines) >= 0.6:
                 harvested.append({
@@ -344,3 +353,147 @@ def harvest_human_sub_glossary(
                     "note": "Harvested from reference subtitle",
                 })
     return harvested
+
+
+def harvest_single_episode_entities(
+    source_cues: list[str],
+    *,
+    season: int = 0,
+    episode: int = 0,
+    source_sub_sha256: str = "",
+    min_mentions: int = 2,
+    max_entities: int = 40,
+) -> list[dict[str, Any]]:
+    """Deterministically mine recurring proper nouns from one episode for cross-episode accumulation.
+
+    Always outputs trust_tier='candidate' and origin='cross_episode' so recurring episode-original
+    names accumulate distinct_episodes across episodes in Review Inbox without auto-promoting.
+    """
+    if not source_cues or (not season and not episode):
+        return []
+    mined = mine_season_prescan_entities(
+        [
+            {
+                "season": int(season or 0),
+                "episode": int(episode or 0),
+                "source_sub_sha256": source_sub_sha256,
+                "cues": list(source_cues),
+            }
+        ],
+        min_episode_count_for_promote=999,
+        min_single_episode_mentions=max(2, int(min_mentions)),
+        max_entities=max_entities,
+    )
+    for item in mined:
+        item["trust_tier"] = "candidate"
+        item["origin"] = "cross_episode"
+    return mined
+
+
+def harvest_cross_episode_glossary(
+    episode_pairs: list[dict[str, Any]],
+    source_lang: str,
+    target_lang: str,
+    *,
+    known_terms: list[str] | None = None,
+    min_episodes: int = 2,
+    min_hits_per_episode: int = 1,
+    origin: str = "cross_episode",
+    max_terms: int = 60,
+) -> list[dict[str, Any]]:
+    """Harvest recurring bilingual term pairs appearing consistently across >= min_episodes distinct episodes.
+
+    Each entry in `episode_pairs` contains:
+        {"season": int, "episode": int, "source_cues": [str], "target_cues": [str]}
+
+    Anti-poisoning invariant:
+    - Output ALWAYS carries trust_tier='candidate' (quarantined in Review Inbox; NEVER auto-promoted).
+    - Requires the same (source_term -> target_term) mapping to recur across >= min_episodes distinct
+      (season, episode) pairs so one-off mistranslations never pollute Review Inbox.
+    """
+    src_l = normalize_lang(source_lang)
+    tgt_l = normalize_lang(target_lang)
+    if not tgt_l or not episode_pairs or (src_l and src_l == tgt_l):
+        return []
+
+    term_pool: list[str] = []
+    seen_pool: set[str] = set()
+    for t in known_terms or []:
+        c = clean_text(t, max_chars=50)
+        if c and c.lower() not in seen_pool:
+            seen_pool.add(c.lower())
+            term_pool.append(c)
+
+    mined_src = mine_season_prescan_entities(
+        [
+            {
+                "season": int(ep.get("season") or 0),
+                "episode": int(ep.get("episode") or 0),
+                "cues": list(ep.get("source_cues") or []),
+            }
+            for ep in episode_pairs
+        ],
+        min_episode_count_for_promote=max(2, int(min_episodes)),
+        min_single_episode_mentions=2,
+        max_entities=max_terms,
+    )
+    for item in mined_src:
+        c = clean_text(item["canonical_name"], max_chars=50)
+        if c and c.lower() not in seen_pool:
+            seen_pool.add(c.lower())
+            term_pool.append(c)
+
+    if not term_pool:
+        return []
+
+    pair_episodes: dict[tuple[str, str], set[str]] = defaultdict(set)
+    pair_surface: dict[tuple[str, str], tuple[str, str, bool]] = {}
+
+    for ep in episode_pairs:
+        s_num = int(ep.get("season") or 0)
+        e_num = int(ep.get("episode") or 0)
+        if s_num == 0 and e_num == 0:
+            continue
+        ep_tag = f"S{s_num:02d}E{e_num:02d}"
+        s_cues = list(ep.get("source_cues") or [])
+        t_cues = list(ep.get("target_cues") or [])
+        if not s_cues or not t_cues:
+            continue
+        ep_hits = harvest_human_sub_glossary(
+            term_pool,
+            s_cues,
+            t_cues,
+            src_l,
+            tgt_l,
+            min_pair_hits=max(1, int(min_hits_per_episode)),
+        )
+        for h in ep_hits:
+            k = (h["source_term"].lower(), h["target_term"].lower())
+            pair_episodes[k].add(ep_tag)
+            if k not in pair_surface:
+                pair_surface[k] = (h["source_term"], h["target_term"], bool(h["dnt"]))
+
+    out: list[dict[str, Any]] = []
+    seen_src: set[str] = set()
+    ranked = sorted(pair_episodes.items(), key=lambda kv: (-len(kv[1]), kv[0][0]))
+    for (src_low, _tgt_low), eps in ranked:
+        if len(eps) < max(2, int(min_episodes)) or src_low in seen_src:
+            continue
+        seen_src.add(src_low)
+        src_disp, tgt_disp, is_dnt = pair_surface[(src_low, _tgt_low)]
+        ep_list = sorted(eps)
+        preview_eps = ", ".join(ep_list[:4]) + ("..." if len(ep_list) > 4 else "")
+        out.append({
+            "source_lang": src_l,
+            "target_lang": tgt_l,
+            "source_term": src_disp,
+            "target_term": tgt_disp,
+            "dnt": is_dnt,
+            "trust_tier": "candidate",
+            "origin": origin,
+            "distinct_episodes": ep_list,
+            "note": f"Seen in {len(ep_list)} episodes ({preview_eps})",
+        })
+        if len(out) >= max_terms:
+            break
+    return out

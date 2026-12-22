@@ -1597,6 +1597,130 @@ class WorkflowPluginTests(unittest.TestCase):
         self.assertEqual(len(seen_legacy_fb), 1)
         self.assertEqual(base64.b64decode(res_legacy["content_b64"]), srt_fb_out)
 
+    def test_context_enrich_step_validation_availability_and_execution(self):
+        # 1. Schema validation & default capability target
+        wf = {
+            "id": "enrich_transcribe_translate",
+            "name": "Enrich, Transcribe, and Translate",
+            "enabled": True,
+            "modes": ["manual"],
+            "match": {
+                "media_types": ["episode", "movie", "sports", "source"],
+                "target_languages": ["*"],
+                "requires_existing_subtitle": False,
+            },
+            "steps": [
+                {
+                    "id": "enrich",
+                    "label": "Enrich Context Memory",
+                    "kind": "context_enrich",
+                    "target": {},
+                    "params": {"min_active_entries": 3, "sources": ["wikidata", "tmdb"]},
+                    "on_error": "skip",
+                },
+                {
+                    "id": "transcribe",
+                    "label": "Transcribe audio",
+                    "kind": "transcriber",
+                    "target": {"plugin_id": "auto"},
+                    "params": {},
+                    "on_error": "fail",
+                },
+                {
+                    "id": "translate",
+                    "label": "Translate subtitle",
+                    "kind": "translator",
+                    "target": {"engine": "default"},
+                    "params": {"target_language": "$target_lang", "use_context_memory": True},
+                    "on_error": "fail",
+                },
+            ],
+        }
+        val = self.plugin.validate(_cfg([wf]))
+        self.assertTrue(val["valid"], val)
+
+        # 2. Availability helper reports active vs absent context_memory.v1 cleanly
+        step_norm = self.schema.validate_workflows_list([wf])[0][0]["steps"][0]
+        self.assertEqual(step_norm["target"]["capability"], "context_memory.v1")
+        ok_avail, msg_avail = self.executor.resolve_step_availability(
+            step_norm,
+            {"plugins": [{"id": "context_memory", "kind": "extension", "provides": ["context_memory.v1"]}]},
+        )
+        self.assertTrue(ok_avail)
+        self.assertEqual(msg_avail, "context_memory:context_memory")
+        ok_miss, _ = self.executor.resolve_step_availability(step_norm, {"plugins": []})
+        self.assertFalse(ok_miss)
+
+        # 3. Full execution: context_enrich invokes auto_enrich, preserves subtitle state for transcribe -> translate
+        seen_ops: list[tuple[str, dict]] = []
+        srt_in = b"1\n00:00:01,000 --> 00:00:03,000\nHello Kovacs.\n"
+        srt_out = b"1\n00:00:01,000 --> 00:00:03,000\nSzia Kovacs.\n"
+
+        def _plug_ok(payload):
+            op = payload.get("op")
+            if op == "list" and payload.get("provides") == "context_memory.v1":
+                return {"plugins": [{"id": "context_memory", "kind": "extension", "provides": ["context_memory.v1"]}]}
+            if op == "catalog":
+                return {"plugins": [{"id": "context_memory", "kind": "extension", "provides": ["context_memory.v1"]}]}
+            if op == "call":
+                req_inner = payload.get("request") or {}
+                seen_ops.append((str(req_inner.get("op")), req_inner))
+                if req_inner.get("op") == "auto_enrich":
+                    return {"ok": True, "skipped": False, "added": {"entities": 5}}
+                if req_inner.get("op") == "translate_with_context":
+                    return {"ok": True, "content_b64": base64.b64encode(srt_out).decode("ascii"), "format": "srt"}
+            raise AssertionError(f"Unexpected host.plugins.v1 call: {payload}")
+
+        def _sub_ok(payload):
+            if payload.get("op") == "transcribe":
+                return {"content_b64": base64.b64encode(srt_in).decode("ascii"), "format": "srt", "language": "en"}
+            raise AssertionError(f"Unexpected host.subtitles.v1 call: {payload}")
+
+        run_req = {
+            "config": _cfg([wf]),
+            "workflow_id": "enrich_transcribe_translate",
+            "target": {"media_type": "episode", "id": 3},
+            "target_language": "hu",
+            "write": False,
+        }
+        ctx_ok = _FakeCtx(
+            handlers={
+                "host.media.v1": lambda _p: {"media": {"media_type": "episode", "id": 3, "title": "Altered Carbon"}, "subtitles": []},
+                "host.plugins.v1": _plug_ok,
+                "host.subtitles.v1": _sub_ok,
+            }
+        )
+        res_ok = asyncio.run(self.plugin.run(run_req, ctx_ok))
+        self.assertEqual([op for op, _ in seen_ops], ["auto_enrich", "translate_with_context"])
+        self.assertEqual(seen_ops[0][1]["min_active_entries"], 3)
+        self.assertEqual(seen_ops[0][1]["sources"], ["wikidata", "tmdb"])
+        self.assertEqual([s["status"] for s in res_ok["step_trace"]], ["ok", "ok", "ok"])
+        self.assertEqual(base64.b64decode(res_ok["content_b64"]), srt_out)
+
+        # 4. Missing context_memory plugin with on_error='skip' skips cleanly and completes transcribe -> standard translate
+        def _plug_none(payload):
+            if payload.get("op") in ("list", "catalog"):
+                return {"plugins": []}
+            raise AssertionError(f"Unexpected host.plugins.v1 call: {payload}")
+
+        def _sub_fb(payload):
+            if payload.get("op") == "transcribe":
+                return {"content_b64": base64.b64encode(srt_in).decode("ascii"), "format": "srt", "language": "en"}
+            if payload.get("op") == "translate":
+                return {"content_b64": base64.b64encode(srt_out).decode("ascii"), "format": "srt"}
+            raise AssertionError(f"Unexpected host.subtitles.v1 call: {payload}")
+
+        ctx_skip = _FakeCtx(
+            handlers={
+                "host.media.v1": lambda _p: {"media": {"media_type": "episode", "id": 3, "title": "Altered Carbon"}, "subtitles": []},
+                "host.plugins.v1": _plug_none,
+                "host.subtitles.v1": _sub_fb,
+            }
+        )
+        res_skip = asyncio.run(self.plugin.run(run_req, ctx_skip))
+        self.assertEqual([s["status"] for s in res_skip["step_trace"]], ["skipped", "ok", "ok"])
+        self.assertEqual(base64.b64decode(res_skip["content_b64"]), srt_out)
+
 
 if __name__ == "__main__":
     unittest.main()

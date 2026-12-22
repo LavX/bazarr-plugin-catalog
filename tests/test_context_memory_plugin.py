@@ -2277,6 +2277,155 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
         self.assertEqual(enqueued_jobs[0]["request"]["wikidata_qid"], "Q2222")
         self.assertTrue(enqueued_jobs[0]["request"]["confirm_fuzzy"])
 
+    def test_auto_enrich_idempotency_force_and_fail_open(self):
+        seen_calls: list[dict] = []
+
+        class _AutoCtx(_FakeCtx):
+            def __init__(self, data_dir, *, sources_installed: bool = True):
+                super().__init__(data_dir)
+                self._sources_installed = sources_installed
+
+            def host_call_sync(self, capability: str, payload=None, *, timeout=None, cancellable=True):
+                if capability == "host.plugins.v1":
+                    op = (payload or {}).get("op")
+                    if op == "list":
+                        if not self._sources_installed:
+                            return {"plugins": []}
+                        return {"plugins": [{"id": "context_sources", "enabled": True, "kind_api": "bazarr.extension.v1"}]}
+                    if op == "call":
+                        req_in = dict((payload or {}).get("request") or {})
+                        seen_calls.append(req_in)
+                        return {
+                            "ok": True,
+                            "sources_used": ["wikidata"],
+                            "entities": [
+                                {"name": "Takeshi Kovacs", "entity_type": "person", "trust_tier": "external_structured"},
+                                {"name": "Kristin Ortega", "entity_type": "person", "trust_tier": "external_structured"},
+                                {"name": "Laurens Bancroft", "entity_type": "person", "trust_tier": "external_structured"},
+                            ],
+                            "glossary": [],
+                            "fact_cards": [],
+                        }
+                return super().host_call_sync(capability, payload, timeout=timeout, cancellable=cancellable)
+
+        media = {"media_type": "series", "title": "Altered Carbon", "tvdb_id": 332331}
+
+        # 1. Fail-open when context_sources is absent
+        res_absent = self.plugin.auto_enrich({"media": media, "target_lang": "hu"}, _AutoCtx(self.data_dir, sources_installed=False))
+        self.assertTrue(res_absent["ok"] and res_absent["skipped"])
+        self.assertEqual(res_absent["reason"], "context_sources_unavailable")
+        self.assertEqual(seen_calls, [])
+
+        # 2. First call enriches empty title
+        ctx_ok = _AutoCtx(self.data_dir, sources_installed=True)
+        res_first = self.plugin.auto_enrich({"media": media, "target_lang": "hu", "min_active_entries": 3}, ctx_ok)
+        self.assertTrue(res_first["ok"] and not res_first["skipped"])
+        self.assertEqual(len(seen_calls), 1)
+        self.assertEqual(seen_calls[0]["options"]["sources"], ["wikidata", "tmdb"])
+
+        # 3. Second call skips immediately (idempotent: already >= 3 active entries)
+        res_second = self.plugin.auto_enrich({"media": media, "target_lang": "hu", "min_active_entries": 3}, ctx_ok)
+        self.assertTrue(res_second["ok"] and res_second["skipped"])
+        self.assertEqual(res_second["reason"], "already_enriched")
+        self.assertEqual(len(seen_calls), 1)
+
+        # 4. force=True overrides idempotency guard
+        res_force = self.plugin.auto_enrich({"media": media, "target_lang": "hu", "force": True}, ctx_ok)
+        self.assertTrue(res_force["ok"] and not res_force["skipped"])
+        self.assertEqual(len(seen_calls), 2)
+
+    def test_cross_episode_memory_loop_quarantines_recurring_entities_and_bilingual_glossary(self):
+        from cm_matching import harvest_cross_episode_glossary
+
+        # 1. Cross-episode bilingual glossary harvester requires >= 2 distinct episodes and stays quarantined
+        ep_pairs = [
+            {
+                "season": 1,
+                "episode": 1,
+                "source_cues": [
+                    "The Envoy Corps trained Kovacs in the Virtual.",
+                    "Every Envoy Corps member knows the rule.",
+                    "Only OnceWord appeared in episode one.",
+                ],
+                "target_cues": [
+                    "A Küldött Hadtest kiképezte Kovacsot a Virtuálisban.",
+                    "Minden Küldött Hadtest tag ismeri a szabályt.",
+                    "Csak EgyszerSzó jelent meg az első részben.",
+                ],
+            },
+            {
+                "season": 1,
+                "episode": 2,
+                "source_cues": [
+                    "The Envoy Corps still haunts the protectorate.",
+                    "Envoy Corps tactics are unmistakable.",
+                ],
+                "target_cues": [
+                    "A Küldött Hadtest még mindig kísérti a protektorátust.",
+                    "A Küldött Hadtest taktikája összetéveszthetetlen.",
+                ],
+            },
+        ]
+        ce_gl = harvest_cross_episode_glossary(ep_pairs, "en", "hu", known_terms=["Envoy Corps", "OnceWord"], min_episodes=2)
+        ce_by_src = {g["source_term"]: g for g in ce_gl}
+        self.assertIn("Envoy Corps", ce_by_src)
+        self.assertNotIn("OnceWord", ce_by_src)
+        ec = ce_by_src["Envoy Corps"]
+        self.assertEqual(ec["target_term"], "Küldött Hadtest")
+        self.assertEqual(ec["trust_tier"], "candidate")
+        self.assertEqual(ec["distinct_episodes"], ["S01E01", "S01E02"])
+        self.assertIn("Seen in 2 episodes", ec["note"])
+
+        # 2. translate_with_context across S01E01 and S01E02 accumulates distinct_episodes in quarantined Review Inbox
+        def _fake_transform(payload):
+            lines = list(payload.get("lines") or [])
+            return {
+                "lines": [ln.replace("Starlight Nexus", "Csillagfény Nexus") for ln in lines],
+                "model": "test-llm",
+                "connection_id": "1",
+            }
+
+        ctx = _FakeCtx(
+            self.data_dir,
+            transform_handler=_fake_transform,
+            connections=[{"id": "1", "label": "OpenRouter"}],
+        )
+        base_media = {"media_type": "series", "title": "Original Show", "tvdb_id": 889901}
+        for ep_num in (1, 2):
+            res = self.plugin.translate_with_context(
+                {
+                    "media": {**base_media, "season": 1, "episode": ep_num},
+                    "source_lang": "en",
+                    "target_lang": "hu",
+                    "source_cues": [
+                        "We reached Starlight Nexus before midnight.",
+                        "Starlight Nexus holds the key.",
+                        "Nobody leaves Starlight Nexus alive.",
+                    ],
+                    "season": 1,
+                    "episode": ep_num,
+                    "write": False,
+                    "sync": True,
+                },
+                ctx,
+            )
+            self.assertTrue(res["ok"])
+            self.assertGreaterEqual(res["cross_episode_harvested"]["entities"], 1)
+
+        store = self.plugin._get_store(ctx)
+        entries = store.get_title_entries("series:tvdb:889901")
+        inbox_ents = [i for i in entries["review_inbox"] if i["item_type"] == "entity" and i["summary"] == "Starlight Nexus"]
+        self.assertEqual(len(inbox_ents), 1)
+        self.assertEqual(inbox_ents[0]["trust_tier"], "candidate")
+        self.assertEqual(inbox_ents[0]["episode_count"], 2)
+        self.assertEqual(inbox_ents[0]["payload"]["distinct_episodes"], ["S01E01", "S01E02"])
+        self.assertEqual(inbox_ents[0]["provenance"]["source_kind"], "cross_episode")
+        # Bilingual AI-translated glossary candidate MUST remain strictly quarantined as candidate!
+        inbox_gl = [g for g in entries["glossary"] if g["source_term"] == "Starlight Nexus"]
+        self.assertEqual(len(inbox_gl), 1)
+        self.assertEqual(inbox_gl[0]["trust_tier"], "candidate")
+        self.assertEqual(inbox_gl[0]["target_term"], "Csillagfény Nexus")
+
 
 if __name__ == "__main__":
     unittest.main()

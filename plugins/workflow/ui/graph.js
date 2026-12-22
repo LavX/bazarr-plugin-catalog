@@ -25,6 +25,7 @@
     sliders: "M4 6h16M4 12h16M4 18h16M9 4v4M15 10v4M11 16v4",
     scan: "M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M7 12h10",
     sparkle: "M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3zm6.5 12.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2z",
+    database: "M4 6c0 1.66 3.58 3 8 3s8-1.34 8-3-3.58-3-8-3-8 1.34-8 3zm0 0v6c0 1.66 3.58 3 8 3s8-1.34 8-3V6m-16 6v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6",
     translate: "M4 5h10M9 3v2m0 0c-.8 4.2-3 7.4-5.5 9.3M5.5 8.5c1.3 2 3.1 3.7 5.2 4.9M12.5 20l3.7-10 3.8 10m-6.3-3h5.1",
     plus: "M12 5v14M5 12h14",
     minus: "M5 12h14",
@@ -178,6 +179,14 @@
       items: [
         {
           type: "step",
+          template: "context_enrich",
+          label: "Enrich Context Memory",
+          desc: "Populate cast, rosters, and glossary",
+          icon: "database",
+          color: "var(--cat-ai)",
+        },
+        {
+          type: "step",
           template: "ai_repair",
           label: "AI repair",
           desc: "Clean text and timing",
@@ -304,6 +313,16 @@
         on_error: "fail",
       };
     }
+    if (template === "context_enrich") {
+      return {
+        id: uniqueSlug("enrich", used),
+        label: "Enrich Context Memory",
+        kind: "context_enrich",
+        target: { capability: "context_memory.v1" },
+        params: { min_active_entries: 3, force: false },
+        on_error: "skip",
+      };
+    }
     if (template === "ai_repair") {
       return {
         id: uniqueSlug("repair", used),
@@ -362,6 +381,9 @@
     if (step.kind === "translator") {
       return { kindLabel: "Translator", icon: "translate", color: "var(--cat-ai)" };
     }
+    if (step.kind === "context_enrich") {
+      return { kindLabel: "Context Memory", icon: "database", color: "var(--cat-ai)" };
+    }
     if (step.kind === "builtin_tool") {
       const tool = (step.target && step.target.tool) || "mods";
       if (tool === "sync") return { kindLabel: "Sync tool", icon: "sync", color: "var(--cat-transform)" };
@@ -395,6 +417,10 @@
       if (params.target_language && params.target_language !== "$target_lang") {
         parts.push("to " + params.target_language);
       }
+    } else if (step.kind === "context_enrich") {
+      const srcs = Array.isArray(params.sources) && params.sources.length ? params.sources : null;
+      parts.push(srcs ? srcs.slice(0, 2).join(", ") : "Auto sources");
+      if (params.force) parts.push("force");
     } else if (step.kind === "transcriber") {
       parts.push(target.plugin_id && target.plugin_id !== "auto" ? target.plugin_id : "Auto transcriber");
     } else if (step.kind === "builtin_tool") {

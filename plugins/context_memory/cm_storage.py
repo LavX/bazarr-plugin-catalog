@@ -1688,9 +1688,9 @@ class ContextMemoryStore:
             clean_note = ""
 
         tier = trust_tier if trust_tier in VALID_TRUST_TIERS else "candidate"
-        # Hard anti-poisoning gate: AI-translated, LLM-suggested, and external glossary candidates
+        # Hard anti-poisoning gate: AI-translated, LLM-suggested, cross-episode, and external glossary candidates
         # can NEVER bypass candidate quarantine at the storage layer.
-        if origin in ("ai_translated", "llm_suggest", "external_glossary") and tier not in ("candidate", "banned"):
+        if origin in ("ai_translated", "llm_suggest", "external_glossary", "cross_episode") and tier not in ("candidate", "banned"):
             tier = "candidate"
         # Unverified external_structured target overrides stay quarantined unless pinned/metadata/human_sub.
         if origin == "external_structured" and tgt and not dnt and tier not in ("candidate", "pinned", "banned"):
@@ -2114,6 +2114,7 @@ class ContextMemoryStore:
                 "stale": bool(e["stale"]),
                 "source_sub_sha256": e["source_sub_sha256"] or None,
             }
+            distinct_eps = json.loads(e["distinct_episodes_json"] or "[]")
             item = {
                 "id": eid,
                 "name": e["canonical_name"],
@@ -2125,7 +2126,8 @@ class ContextMemoryStore:
                 "prominence": e["prominence"],
                 "trust_tier": e["trust_tier"],
                 "season": int(e["season"] or 0) if "season" in e.keys() else 0,
-                "distinct_episodes": json.loads(e["distinct_episodes_json"] or "[]"),
+                "distinct_episodes": distinct_eps,
+                "episode_count": len(distinct_eps),
                 "aliases": aliases_by_ent.get(eid, []),
                 "provenance": prov,
             }
@@ -2137,6 +2139,7 @@ class ContextMemoryStore:
                     "summary": e["canonical_name"],
                     "payload": item,
                     "trust_tier": e["trust_tier"],
+                    "episode_count": len(distinct_eps),
                     "provenance": prov,
                 })
 

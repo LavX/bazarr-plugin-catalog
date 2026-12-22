@@ -35,7 +35,14 @@ LAYOUT_NODE_ID_RE = re.compile(r"\A[a-z][a-z0-9_:-]{0,63}\Z")
 ALLOWED_MEDIA_TYPES = tuple(sorted(ALLOWED_MEDIA_SET))
 ALLOWED_MODES = frozenset({"manual", "provider"})
 ALLOWED_TRI = frozenset({"any", "only", "exclude"})
-ALLOWED_STEP_KINDS = frozenset({"transcriber", "post_processor", "translator", "builtin_tool", "provider_search"})
+ALLOWED_STEP_KINDS = frozenset({
+    "transcriber",
+    "post_processor",
+    "translator",
+    "builtin_tool",
+    "provider_search",
+    "context_enrich",
+})
 ALLOWED_BUILTIN_TOOLS = frozenset({"sync", "mods", "extract", "ocr"})
 ALLOWED_ON_ERROR = frozenset({"fail", "skip", "fallback"})
 ALLOWED_SCOPES = frozenset({"missing_subtitles", "existing_subtitles", "all_matching"})
@@ -231,6 +238,15 @@ def _validate_step_target(kind: str, raw: Any, label: str, errors: list[str]) ->
     elif kind == "translator":
         if "engine" not in target and "engine_id" not in target and "connection_id" not in target:
             target["engine"] = "default"
+    elif kind == "context_enrich":
+        pid = target.get("plugin_id")
+        cap = target.get("capability")
+        if pid is None and cap is None:
+            target["capability"] = "context_memory.v1"
+        if cap is not None and (not isinstance(cap, str) or not CAPABILITY_RE.match(cap)):
+            errors.append(f"{label}.capability must look like name.v1.")
+        if pid is not None and not isinstance(pid, str):
+            errors.append(f"{label}.plugin_id must be a string.")
     elif kind == "provider_search":
         if "providers" in target:
             _check_str_list(target["providers"], f"{label}.providers", errors, lower=True)

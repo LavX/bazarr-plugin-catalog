@@ -316,6 +316,43 @@ class AiRepairContextMemoryTests(unittest.TestCase):
         self.assertNotIn("Meth -> Meth", section)
         self.assertIn("- sleeve", section)
 
+    def test_ai_repair_throughput_advisory_and_manifest_hints(self):
+        src = (ROOT / "plugins" / "ai_repair" / "ai_repair.py").read_text(encoding="utf-8")
+        import ast as _ast
+
+        tree = _ast.parse(src)
+        ns: dict[str, object] = {}
+        wanted = {"SLOW_BATCH_ADVISORY_SECONDS", "SLOW_BATCH_MIN_BATCHES", "_build_throughput_advisory"}
+        for node in tree.body:
+            if isinstance(node, _ast.Assign):
+                names = [t.id for t in node.targets if isinstance(t, _ast.Name)]
+                if any(n in wanted for n in names):
+                    exec(compile(_ast.Module(body=[node], type_ignores=[]), "ai_repair.py", "exec"), ns)
+            elif isinstance(node, _ast.FunctionDef) and node.name in wanted:
+                exec(compile(_ast.Module(body=[node], type_ignores=[]), "ai_repair.py", "exec"), ns)
+        adv_fn = ns["_build_throughput_advisory"]
+
+        # Partial fallback triggers concise actionable advisory
+        adv_partial = adv_fn(elapsed_seconds=12.0, batch_count=2, had_partial_fallback=True)
+        self.assertIsNotNone(adv_partial)
+        self.assertIn("non-reasoning", adv_partial)
+
+        # Slow multi-batch throughput (>= 15s/batch across >= 3 batches) triggers advisory
+        adv_slow = adv_fn(elapsed_seconds=60.0, batch_count=3, had_partial_fallback=False)
+        self.assertIsNotNone(adv_slow)
+        self.assertIn("20.0s/batch", adv_slow)
+        self.assertIn("non-reasoning", adv_slow)
+
+        # Normal fast runs or tiny 1-2 batch runs emit no advisory
+        self.assertIsNone(adv_fn(elapsed_seconds=15.0, batch_count=5, had_partial_fallback=False))
+        self.assertIsNone(adv_fn(elapsed_seconds=40.0, batch_count=2, had_partial_fallback=False))
+
+        # Manifest hints mention non-reasoning models without hardcoding model slugs
+        manifest = json.loads((ROOT / "plugins" / "ai_repair" / "plugin.json").read_text(encoding="utf-8"))
+        fields_by_key = {f["key"]: f for f in manifest["settings"]["fields"]}
+        self.assertIn("non-reasoning", fields_by_key["chunk_size"]["description"])
+        self.assertIn("non-reasoning", fields_by_key["connection_id"]["description"])
+
 
 if __name__ == "__main__":
     unittest.main()

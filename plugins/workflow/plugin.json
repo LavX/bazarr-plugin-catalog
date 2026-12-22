@@ -1,6 +1,6 @@
 {
   "author": "LavX",
-  "bundle_sha256": "475b0b850f2a5350f845d9129658d2a6db2a0bc027b12ce0badc2d24b87afd2d",
+  "bundle_sha256": "133b3b54a369a677f12e573cb6e384f113025f066e754acc5fa906ca891eb98c",
   "dependencies": {
     "requirements": []
   },
@@ -10,15 +10,15 @@
   "entry_module": "workflow",
   "files": {
     "ui/app.js": "2911f67421abf7804eac5f0c62c1ec7c8c14f35511e3e0f001a06ea6a93402ab",
-    "ui/graph.js": "a88ebcd86ea34d8ce97acab69a636d414804a3a5fdd0aafafbdb1d75ac796906",
+    "ui/graph.js": "01ea956c66c5d9ba86b396a2b8ca2204cc5730543ee81ed863f917c0cd5d93bf",
     "ui/index.html": "8e9804692f7e02021750e0ecb82d26a2d65370a4c42d83cb684bb04ec2c51e43",
-    "ui/inspector.js": "2741fc6d289e85c10f139648194d9a650f7558b45940d0ba42d402f6f90f6ddb",
+    "ui/inspector.js": "986f9aa487cef6b97475ffd1c3d6bcf45f3c5f0accaf203001f803bcd9ed24e7",
     "ui/styles.css": "b659975e93a52aad4e88ba6b25f2964c7cd400a0ddbb3ec9eba6b1bdeae99345",
     "workflow.py": "de29edb28b034a8db34222f501fa7fc8c267722f1c11228293374e4b9b1fa0ad",
     "workflow_lib/__init__.py": "d0172475a3ad71a2b026be26b8b71427c50b3aee37a29c9630d88bf2afdc6d0c",
-    "workflow_lib/executor.py": "de6d9610d4b55b2bb4de598534fea148326ec85acacb762b06e5e77edfd01d60",
+    "workflow_lib/executor.py": "9ecabb2406fcfba3ced9eab01e6177f3bcea9d8be2e2db92ea5695358be67090",
     "workflow_lib/presets.py": "db16e1432da9a91a0cf0408bc60fbfca468a6f736b66ffdbd9c4f2a105c2bf15",
-    "workflow_lib/schema.py": "c8cce773bdfd8ed9cefad8f3d78f7d9af9f6212f5fed88aafca64b49ce8343fa",
+    "workflow_lib/schema.py": "0654504fd8178100a61fef88337c40eab41561e3d030e0c9367c87bc9c7547ba",
     "workflow_lib/state.py": "9ff1bcc5072a75511809ba919c5ed89a42b2c10e18f328d9c94d6593843d066f"
   },
   "id": "workflow",

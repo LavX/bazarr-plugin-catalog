@@ -1758,7 +1758,8 @@ def fetch_thesportsdb(
                     "license_info": "TheSportsDB API",
                 })
         except RateLimitedError:
-            raise
+            tsdb_warnings.append("thesportsdb_players_rate_limited")
+            break
         except Exception:
             continue
 

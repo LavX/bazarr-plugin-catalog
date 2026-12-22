@@ -1081,6 +1081,32 @@ A történet 1956-ban játszódik Budapesten, amikor egy csapat fiatal elhatáro
         # Case-sensitive uppercase 3-char acronym STILL matches when uppercase in raw_event.
         self.assertTrue(_team_matches_event_title({"strTeam": "Minnesota Wild", "strTeamShort": "MIN"}, "NHL SJS vs MIN Game 4"))
 
+        # HTTP 429 during lookup_all_players.php breaks immediately, emits warning, and preserves teams + venues.
+        rl_calls: list[str] = []
+
+        def transport_player_429(method, scheme, host, port, path, headers, body, timeout):
+            del method, scheme, host, port, headers, body, timeout
+            if "search_all_teams.php" in path:
+                return 200, {}, json.dumps(teams_payload).encode()
+            if "lookup_all_players.php" in path:
+                rl_calls.append(path)
+                return 429, {"Retry-After": "10"}, b"rate limited"
+            if "lookupleague.php" in path:
+                return 200, {}, json.dumps({"leagues": []}).encode()
+            return 404, {}, b"{}"
+
+        rl_plugin = self.mod.ContextSourcesPluginImpl(http_client=HardenedHttpClient(transport=transport_player_429))
+        rl_bundle = rl_plugin.fetch_bundle(
+            {"media_type": "sports_event", "title": "NHL", "event_title": "NHL 2025 San Jose Sharks vs Minnesota Wild"},
+            "hu",
+            {"sources": ["thesportsdb"], "source_lang": "en"},
+        )
+        self.assertEqual(len(rl_calls), 1)
+        self.assertIn("thesportsdb_players_rate_limited", rl_bundle["warnings"])
+        rl_names = {e["name"] for e in rl_bundle["entities"]}
+        self.assertIn("San Jose Sharks", rl_names)
+        self.assertIn("Minnesota Wild", rl_names)
+
     def test_sdk_loopback_conformance(self):
         from bazarr_plugin_sdk.testing import LoopbackHost
 

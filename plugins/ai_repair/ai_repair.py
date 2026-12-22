@@ -733,7 +733,7 @@ async def _query_optional_context_memory(
     target: Mapping[str, Any] | None,
     language: str,
     cues: Sequence[str] | None = None,
-    token_budget: int = 550,
+    token_budget: int = 750,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Discover and query optional context_memory.v1 via host.plugins.v1; degrade silently if unavailable."""
     try:
@@ -1184,7 +1184,7 @@ class AiRepairPlugin(PostProcessorPlugin):
                     target=target_obj,
                     language=language,
                     cues=orig_texts,
-                    token_budget=550,
+                    token_budget=750,
                 )
                 if cm_pack is not None:
                     cm_section, cm_count = _format_context_memory_section(cm_pack)

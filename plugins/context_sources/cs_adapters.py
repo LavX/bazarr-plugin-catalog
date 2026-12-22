@@ -1580,9 +1580,15 @@ _SPORTS_RELEASE_TAIL_RE = re.compile(
     re.IGNORECASE,
 )
 _SPORTS_SEASON_TOKEN_RE = re.compile(
-    r"\b(?:S\d{2,4}E\d+|Round\s+\d+|Matchday\s+\d+|Week\s+\d+|Game\s+\d+|(?:19|20)\d{2}(?:[-–]\d{2,4})?)\b",
+    r"\b(?:S\d{2,4}E\d+|Round\s+\d+|Matchday\s+\d+|Week\s+\d+|Game\s+\d+|"
+    r"(?:19|20)\d{2}[.\-/]\d{1,2}[.\-/]\d{1,2}|(?:19|20)\d{2}(?:[-\u2013]\d{2,4})?)\b",
     re.IGNORECASE,
 )
+_SPORTS_NON_TEAM_SESSION_WORDS = frozenset({
+    "qualifying", "practice", "race", "sprint", "live", "highlights",
+    "replay", "preview", "pregame", "postgame", "warmup", "warm-up",
+    "shootout", "ceremony", "press conference", "post-race", "pre-race",
+})
 
 
 def _extract_matchup_teams(raw_event: str, league_title: str = "") -> list[str]:
@@ -1612,11 +1618,13 @@ def _extract_matchup_teams(raw_event: str, league_title: str = "") -> list[str]:
     for side in (left_raw, right_raw):
         s = _SPORTS_SEASON_TOKEN_RE.sub(" ", side)
         if league_low:
-            s = re.sub(rf"^\s*{re.escape(league_title.strip())}\b[:\-\s]*", "", s, flags=re.IGNORECASE)
-        s = re.sub(r"[\s\-–—:|/]+$", "", re.sub(r"^[\s\-–—:|/]+", "", s))
+            s = re.sub(rf"^\s*{re.escape(league_title.strip())}\b[:\-\s.]*", "", s, flags=re.IGNORECASE)
+        s = re.sub(r"[\s.\-\u2013\u2014:|/]+$", "", re.sub(r"^[\s.\-\u2013\u2014:|/]+", "", s))
         s = _clean_sports_term(s)
         if not s or len(s) < 2:
             continue
+        if s.lower() in _SPORTS_NON_TEAM_SESSION_WORDS:
+            return []
         if len(re.findall(r"[A-Za-z\u00c0-\u024f]", s)) < 2:
             continue
         if league_low and s.lower() == league_low:
@@ -1624,7 +1632,7 @@ def _extract_matchup_teams(raw_event: str, league_title: str = "") -> list[str]:
         if s.lower() not in seen:
             seen.add(s.lower())
             out.append(s)
-    return out[:2]
+    return out[:2] if len(out) == 2 else []
 
 
 _SPORTS_GENERIC_TEAM_WORDS = frozenset({
@@ -1779,7 +1787,7 @@ def fetch_thesportsdb(
                     (c for c in cands if league_sport in str(c.get("strSport") or "").lower()),
                     None,
                 )
-            if picked is None:
+            if picked is None and not league_id and not league_sport:
                 m_low = m_name.lower()
                 picked = next(
                     (c for c in cands if _clean_sports_term(c.get("strTeam")).lower() == m_low),
@@ -2145,9 +2153,9 @@ def parse_wikimedia_roster_players(
     # 2. Football / Soccer {{Fs player}} / {{Football squad player}} templates.
     for m in _WIKI_FS_PLAYER_TPL_RE.finditer(text):
         params = _parse_tpl_params(m.group(1))
-        pname = params.get("name") or params.get("3") or ""
+        pname = params.get("name") or params.get("4") or params.get("3") or ""
         if pname:
-            _add(pname, params.get("pos") or params.get("2") or "")
+            _add(pname, params.get("pos") or params.get("3" if params.get("4") else "2") or "")
 
     # 3. NFL / MLB positional player templates ({{NFLplayer|15|Patrick Mahomes}}, {{MLBplayer|45|[[Gerrit Cole]]}}).
     for m in _WIKI_POS_ARG_PLAYER_TPL_RE.finditer(text):

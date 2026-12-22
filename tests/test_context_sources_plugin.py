@@ -1184,8 +1184,16 @@ A történet 1956-ban játszódik Budapesten, amikor egy csapat fiatal elhatáro
             _extract_matchup_teams("Premier League: Arsenal v. Chelsea", "Premier League"),
             ["Arsenal", "Chelsea"],
         )
+        # Dated release titles strip full YYYY.MM.DD cleanly, and non-matchup 'at' sessions are rejected.
+        self.assertEqual(
+            _extract_matchup_teams("NHL 2026.03.15 San Jose Sharks vs. Minnesota Wild - 1080p WEBDL", "NHL"),
+            ["San Jose Sharks", "Minnesota Wild"],
+        )
+        self.assertEqual(_extract_matchup_teams("Formula 1 2026 - Qualifying at Silverstone", "Formula 1"), [])
+        self.assertEqual(_extract_matchup_teams("Formula 1 2026 - Race at Monaco", "Formula 1"), [])
+        self.assertEqual(_extract_matchup_teams("UFC 300 - Live at T-Mobile Arena", "UFC"), [])
 
-        # 2. Multi-sport Wikipedia roster parser (NHL, NBA, NFL, MLB, Soccer) + HTML comment exclusion
+        # 2. Multi-sport Wikipedia roster parser (NHL, NBA, NFL, MLB, Soccer including 4-arg positional) + HTML comment exclusion
         nhl_wt = (
             "{{Ice hockey team roster}}\n"
             "<!-- {{Ice hockey team player | first = Traded | last = Ghost | pos = C }} -->\n"
@@ -1205,10 +1213,11 @@ A történet 1956-ban játszódik Budapesten, amikor egy csapat fiatal elhatáro
         soccer_wt = (
             "{{Fs player|no=5|pos=MF|nat=ENG|name=[[Jude Bellingham]]}}\n"
             "{{Fs player|no=2|pos=DF|nat=ESP|name=[[Raúl Asencio (footballer, born 2003)|Raúl Asencio]]}}\n"
+            "{{Fs player|7|ENG|FW|[[Bukayo Saka]]}}\n"
         )
         self.assertEqual(
             [p["name"] for p in parse_wikimedia_roster_players(soccer_wt, "Real Madrid")],
-            ["Jude Bellingham", "Raúl Asencio"],
+            ["Jude Bellingham", "Raúl Asencio", "Bukayo Saka"],
         )
 
         nfl_wt = (
@@ -1288,6 +1297,60 @@ A történet 1956-ban játszódik Budapesten, amikor egy csapat fiatal elhatáro
         self.assertIn("wikimedia_roster", bundle["sources_used"])
         self.assertNotIn("Traded Ghost", by_name)
         self.assertNotIn("Coach Ignored", by_name)
+
+        # 4. Disabled sources MUST NOT fire outbound requests to api.wikimedia.org.
+        disabled_paths: list[str] = []
+
+        def disabled_transport(method, scheme, host, port, path, headers, body, timeout):
+            del method, scheme, port, headers, body, timeout
+            disabled_paths.append(f"{host}{path}")
+            return 200, {}, b"{}"
+
+        disabled_plugin = self.mod.ContextSourcesPluginImpl(http_client=HardenedHttpClient(transport=disabled_transport))
+        disabled_bundle = disabled_plugin.fetch_bundle(
+            {"media_type": "sports_event", "title": "NHL", "sport": "Ice Hockey", "event_title": "NHL - San Jose Sharks vs Minnesota Wild"},
+            "hu",
+            {"sources": ["thesportsdb", "wikidata", "wikimedia"], "season": 2026},
+            config={"enable_thesportsdb": False, "enable_wikidata": False, "enable_wikimedia": False},
+        )
+        self.assertEqual(disabled_paths, [])
+        self.assertEqual(disabled_bundle["entities"], [])
+
+        # 5. Cross-sport searchteams.php mismatch is rejected, AND partial 1-team TSDB match still fetches 2nd team roster via Wikipedia.
+        def partial_transport(method, scheme, host, port, path, headers, body, timeout):
+            del method, scheme, port, headers, body, timeout
+            if host == "www.thesportsdb.com":
+                if "search_all_teams.php" in path:
+                    return 200, {}, json.dumps({
+                        "teams": [
+                            {"idTeam": "100", "idLeague": "4380", "strLeague": "NHL", "strSport": "Ice Hockey", "strTeam": "Anaheim Ducks"},
+                        ]
+                    }).encode()
+                if "searchteams.php" in path:
+                    # Wrong sport / wrong league returned by TheSportsDB for Minnesota Wild
+                    return 200, {}, json.dumps({
+                        "teams": [
+                            {"idTeam": "999", "idLeague": "9999", "strLeague": "NFL", "strSport": "American Football", "strTeam": "Wrong Football Team"},
+                        ]
+                    }).encode()
+                if "lookup_all_players.php" in path:
+                    return 200, {}, json.dumps({"player": []}).encode()
+                return 200, {}, json.dumps({"leagues": [], "events": []}).encode()
+            if host == "api.wikimedia.org" and "Template%3AMinnesota_Wild_roster" in path:
+                return 200, {}, json.dumps({
+                    "source": "{{Ice hockey team player | first = Kirill | last = Kaprizov | pos = LW }}\n"
+                }).encode()
+            return 404, {}, b"{}"
+
+        partial_plugin = self.mod.ContextSourcesPluginImpl(http_client=HardenedHttpClient(transport=partial_transport))
+        partial_bundle = partial_plugin.fetch_bundle(
+            {"media_type": "sports_event", "title": "NHL", "sport": "Ice Hockey", "event_title": "NHL - Anaheim Ducks vs Minnesota Wild"},
+            "hu",
+            {"sources": ["thesportsdb"], "season": 2026},
+        )
+        p_names = {e["name"] for e in partial_bundle["entities"]}
+        self.assertNotIn("Wrong Football Team", p_names)
+        self.assertIn("Kirill Kaprizov", p_names)
 
     def test_sdk_loopback_conformance(self):
         from bazarr_plugin_sdk.testing import LoopbackHost

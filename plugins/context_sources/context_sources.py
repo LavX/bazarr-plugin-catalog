@@ -382,7 +382,9 @@ class ContextSourcesPluginImpl(ExtensionPlugin):
 
         # 1. Wikidata (also feeds deterministic Wikipedia sitelinks and AniList P8729 ID).
         need_wikidata = ("wikidata" in requested_set and cfg["enable_wikidata"]) or (
-            "wikimedia" in requested_set and not opts.get("sitelink_title")
+            "wikimedia" in requested_set
+            and (cfg["enable_wikimedia"] or opts.get("include_wikimedia_prose", False))
+            and not opts.get("sitelink_title")
         )
         if need_wikidata:
             try:
@@ -466,12 +468,26 @@ class ContextSourcesPluginImpl(ExtensionPlugin):
                 all_warnings.append(f"thesportsdb_error:{exc}")
 
         # 1c. Free Wikipedia full-roster fallback for matchup events when free-tier TheSportsDB caps players at <= 10.
-        if is_sports and raw_event_title and (
-            "thesportsdb" in requested_set or "wikimedia" in requested_set or "wikidata" in requested_set
-        ):
-            candidate_teams = tsdb_matched_teams or _extract_matchup_teams(
-                raw_event_title, str(media_identity.get("title") or "")
-            )
+        roster_source_enabled = (
+            ("thesportsdb" in requested_set and cfg["enable_thesportsdb"])
+            or ("wikimedia" in requested_set and (cfg["enable_wikimedia"] or opts.get("include_wikimedia_prose", False)))
+            or ("wikidata" in requested_set and cfg["enable_wikidata"])
+        )
+        if is_sports and raw_event_title and roster_source_enabled:
+            candidate_teams = list(tsdb_matched_teams[:2])
+            if len(candidate_teams) < 2:
+                seen_ct = {t.lower() for t in candidate_teams}
+                for m_team in _extract_matchup_teams(
+                    raw_event_title, str(media_identity.get("title") or "")
+                ):
+                    if m_team.lower() not in seen_ct and not any(
+                        m_team.lower() in existing or existing in m_team.lower()
+                        for existing in seen_ct
+                    ):
+                        candidate_teams.append(m_team)
+                        seen_ct.add(m_team.lower())
+                        if len(candidate_teams) >= 2:
+                            break
             teams_needing_rosters = [
                 t for t in candidate_teams[:2] if tsdb_player_counts.get(t, 0) <= 10
             ]

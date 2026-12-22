@@ -1,6 +1,6 @@
 {
   "author": "LavX",
-  "bundle_sha256": "71257ec4bfde08ce00726229e0f85b4e3d4bfb48ef8d8ffc6e8493fc7dd57a3e",
+  "bundle_sha256": "fc1072a6bfa6c05bcec62f415516302339f589486d350cde887b992024fe95fe",
   "dependencies": {
     "requirements": []
   },
@@ -18,8 +18,8 @@
   "entry_class": "ContextSourcesPluginImpl",
   "entry_module": "context_sources",
   "files": {
-    "context_sources.py": "a550e11ae02c03810a7808bccaba088d295ca5f74a0dd7b74b0fab5c7387ee7a",
-    "cs_adapters.py": "965ab6403735187cec78428cf3c8ee450ddcdff5c6bee864a7bb2abe78a495e3",
+    "context_sources.py": "15ace45232ac05efdee2460fc08aeda59264dfd466cbbdffdf6918ec0df0e056",
+    "cs_adapters.py": "ff08b1089efe43b54d185cabb619eb9c1f7e6aa95c87e1fa634fafdfb43a0aa6",
     "cs_http.py": "0846bf37fe0f831ce25653613edccb36334e85d68a086acd13e29a5bac65d597"
   },
   "id": "context_sources",

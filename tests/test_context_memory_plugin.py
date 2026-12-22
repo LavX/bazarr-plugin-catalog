@@ -2198,6 +2198,32 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
         self.assertEqual(seen_reqs[0]["options"]["wikidata_qid"], "Q2222")
         self.assertTrue(seen_reqs[0]["options"]["confirm_fuzzy"])
 
+        # Async enqueue_enrich must ALSO preserve wikidata_qid in the queued job request!
+        enqueued_jobs: list[dict] = []
+
+        class _EnqueueCtx(_FakeCtx):
+            def host_call_sync(self, capability: str, payload=None, *, timeout=None, cancellable=True):
+                if capability == "host.jobs.v1" and (payload or {}).get("op") == "enqueue":
+                    enqueued_jobs.append(payload)
+                    return {"job_id": 88}
+                return super().host_call_sync(capability, payload, timeout=timeout, cancellable=cancellable)
+
+        q_ctx = _EnqueueCtx(self.data_dir)
+        q_out = self.plugin.enqueue_enrich(
+            {
+                "media": {"media_type": "series", "title": "Dark"},
+                "sources": ["wikidata"],
+                "target_lang": "hu",
+                "wikidata_qid": "Q2222",
+                "confirm_fuzzy": True,
+            },
+            q_ctx,
+        )
+        self.assertTrue(q_out["ok"] and q_out["queued"])
+        self.assertEqual(len(enqueued_jobs), 1)
+        self.assertEqual(enqueued_jobs[0]["request"]["wikidata_qid"], "Q2222")
+        self.assertTrue(enqueued_jobs[0]["request"]["confirm_fuzzy"])
+
 
 if __name__ == "__main__":
     unittest.main()

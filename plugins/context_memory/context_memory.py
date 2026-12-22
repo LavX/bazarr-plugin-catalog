@@ -1837,7 +1837,7 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             "distill_prose": bool(req.get("distill_prose", False)),
             "config": dict(req.get("config") or {}),
         }
-        for opt_key in ("season", "anilist_id", "source_lang"):
+        for opt_key in ("season", "anilist_id", "wikidata_qid", "source_lang"):
             if req.get(opt_key) is not None:
                 job_req[opt_key] = req[opt_key]
 

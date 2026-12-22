@@ -30,11 +30,16 @@ from cs_adapters import (  # noqa: E402
     fetch_embeddings,
     fetch_external_glossary,
     fetch_thesportsdb,
+    fetch_thesportsdb_individual_matchup,
     fetch_tmdb_raw,
     fetch_wikidata,
     fetch_wikidata_sports,
+    fetch_wikimedia_combat_card,
     fetch_wikimedia_prose,
+    fetch_wikimedia_season_grid,
     fetch_wikimedia_sports_rosters,
+    is_individual_or_combat_sport,
+    resolve_wikidata_individual_athletes,
 )
 from cs_http import (  # noqa: E402
     ALLOWED_ORIGINS,
@@ -467,56 +472,148 @@ class ContextSourcesPluginImpl(ExtensionPlugin):
             except SourceHttpError as exc:
                 all_warnings.append(f"thesportsdb_error:{exc}")
 
-        # 1c. Free Wikipedia full-roster fallback for matchup events when free-tier TheSportsDB caps players at <= 10.
+        # 1c. Universal free sports roster, season grid, combat card, and individual matchup fallback
+        #     on existing allowed origins (api.wikimedia.org, www.wikidata.org, www.thesportsdb.com).
         roster_source_enabled = (
             ("thesportsdb" in requested_set and cfg["enable_thesportsdb"])
             or ("wikimedia" in requested_set and (cfg["enable_wikimedia"] or opts.get("include_wikimedia_prose", False)))
             or ("wikidata" in requested_set and cfg["enable_wikidata"])
         )
-        if is_sports and raw_event_title and roster_source_enabled:
-            candidate_teams = list(tsdb_matched_teams[:2])
-            if len(candidate_teams) < 2:
-                seen_ct = {t.lower() for t in candidate_teams}
-                for m_team in _extract_matchup_teams(
-                    raw_event_title, str(media_identity.get("title") or "")
-                ):
-                    if m_team.lower() not in seen_ct and not any(
-                        m_team.lower() in existing or existing in m_team.lower()
-                        for existing in seen_ct
+        if is_sports and roster_source_enabled:
+            sport_str = str(media_identity.get("sport") or media_identity.get("title") or "")
+            league_title_str = str(media_identity.get("title") or "").strip()
+            existing_names = {str(e.get("name") or "").strip().lower() for e in all_entities}
+            added_wm_entities = 0
+            found_matchup_rosters = False
+
+            def _merge_entities(items: list[dict[str, Any]], *, count_wm: bool = True) -> int:
+                nonlocal added_wm_entities
+                added_here = 0
+                for pe in items or ():
+                    pname_low = str(pe.get("name") or "").strip().lower()
+                    if pname_low and pname_low not in existing_names:
+                        existing_names.add(pname_low)
+                        all_entities.append(pe)
+                        added_here += 1
+                        if count_wm:
+                            added_wm_entities += 1
+                return added_here
+
+            # 1c-i. Combat sports event cards FIRST (UFC / Bellator / PFL / Boxing / Wrestling) so fighter surnames
+            #       never trigger team-club lookups.
+            is_indiv_or_combat = is_individual_or_combat_sport(sport_str, league_title_str, raw_event_title)
+            if raw_event_title:
+                extracted_sides = _extract_matchup_teams(raw_event_title, league_title_str)
+                if is_indiv_or_combat:
+                    try:
+                        combat_res = fetch_wikimedia_combat_card(
+                            client,
+                            raw_event_title,
+                            season=season,
+                            sport=sport_str,
+                        )
+                        if combat_res.get("found"):
+                            _merge_entities(combat_res.get("entities") or [])
+                            found_matchup_rosters = True
+                        all_warnings.extend(combat_res.get("warnings") or [])
+                    except RateLimitedError as exc:
+                        all_warnings.append(f"wikimedia_roster_rate_limited:{exc.retry_after}")
+                    except SourceHttpError as exc:
+                        all_warnings.append(f"wikimedia_roster_error:{exc}")
+
+                # 1c-ii. Team-vs-team matchup rosters (skipped for combat/individual sports).
+                if not is_indiv_or_combat:
+                    candidate_teams = list(tsdb_matched_teams[:2])
+                    if len(candidate_teams) < 2:
+                        seen_ct = {t.lower() for t in candidate_teams}
+                        for m_team in extracted_sides:
+                            if m_team.lower() not in seen_ct and not any(
+                                m_team.lower() in existing or existing in m_team.lower()
+                                for existing in seen_ct
+                            ):
+                                candidate_teams.append(m_team)
+                                seen_ct.add(m_team.lower())
+                                if len(candidate_teams) >= 2:
+                                    break
+                    teams_needing_rosters = [
+                        t for t in candidate_teams[:2] if tsdb_player_counts.get(t, 0) <= 10
+                    ]
+                    if teams_needing_rosters:
+                        try:
+                            wm_rosters = fetch_wikimedia_sports_rosters(
+                                client,
+                                teams_needing_rosters,
+                                season=season,
+                                sport=sport_str,
+                                preferred_lang=target_lang or source_lang,
+                            )
+                            if wm_rosters.get("found"):
+                                _merge_entities(wm_rosters.get("entities") or [])
+                                found_matchup_rosters = True
+                            all_warnings.extend(wm_rosters.get("warnings") or [])
+                        except RateLimitedError as exc:
+                            all_warnings.append(f"wikimedia_roster_rate_limited:{exc.retry_after}")
+                        except SourceHttpError as exc:
+                            all_warnings.append(f"wikimedia_roster_error:{exc}")
+
+                # 1c-iii. Individual 1-on-1 matchups (Tennis, Boxing, MMA, Darts) via TheSportsDB + Wikidata fallback.
+                if extracted_sides and not tsdb_matched_teams and not found_matchup_rosters:
+                    ind_ents: list[dict[str, Any]] = []
+                    if "thesportsdb" in requested_set and cfg["enable_thesportsdb"]:
+                        tsdb_key_ind = str(sec.get("thesportsdb_api_key") or "").strip()
+                        ind_ents = fetch_thesportsdb_individual_matchup(
+                            client,
+                            extracted_sides,
+                            api_key=tsdb_key_ind,
+                            sport=sport_str,
+                            season=season,
+                        )
+                        if ind_ents:
+                            _merge_entities(ind_ents, count_wm=False)
+                            if "thesportsdb" not in sources_used:
+                                sources_used.append("thesportsdb")
+                                licenses.add("TheSportsDB API")
+                            found_matchup_rosters = True
+                    if len(ind_ents) < len(extracted_sides) and (
+                        "wikidata" in requested_set and cfg["enable_wikidata"]
                     ):
-                        candidate_teams.append(m_team)
-                        seen_ct.add(m_team.lower())
-                        if len(candidate_teams) >= 2:
-                            break
-            teams_needing_rosters = [
-                t for t in candidate_teams[:2] if tsdb_player_counts.get(t, 0) <= 10
-            ]
-            if teams_needing_rosters:
+                        wd_ind = resolve_wikidata_individual_athletes(
+                            client,
+                            extracted_sides,
+                            sport=sport_str,
+                            season=season,
+                        )
+                        if wd_ind:
+                            _merge_entities(wd_ind, count_wm=False)
+                            if "wikidata" not in sources_used:
+                                sources_used.append("wikidata")
+                                licenses.add("CC0 1.0")
+                            found_matchup_rosters = True
+
+            # 1c-iv. Season-level championship grid (Motorsport F1/F2/F3/F4/MotoGP/IndyCar/WEC/WRC, Cycling, Tournaments)
+            #        when this is not a resolved team matchup and fewer than 10 athletes were gathered so far.
+            athlete_count = sum(1 for e in all_entities if e.get("entity_type") == "athlete")
+            if league_title_str and not found_matchup_rosters and not tsdb_matched_teams and athlete_count < 10:
                 try:
-                    wm_rosters = fetch_wikimedia_sports_rosters(
+                    grid_res = fetch_wikimedia_season_grid(
                         client,
-                        teams_needing_rosters,
+                        league_title_str,
                         season=season,
-                        sport=str(media_identity.get("sport") or media_identity.get("title") or ""),
+                        sport=sport_str,
+                        sitelink_en=str(sitelinks.get("en") or ""),
                     )
-                    if wm_rosters.get("found"):
-                        existing_names = {str(e.get("name") or "").strip().lower() for e in all_entities}
-                        added_wm_players = 0
-                        for pe in wm_rosters.get("entities") or []:
-                            pname_low = str(pe.get("name") or "").strip().lower()
-                            if pname_low and pname_low not in existing_names:
-                                existing_names.add(pname_low)
-                                all_entities.append(pe)
-                                added_wm_players += 1
-                        if added_wm_players > 0:
-                            licenses.add("CC BY-SA 4.0")
-                            if "wikimedia_roster" not in sources_used:
-                                sources_used.append("wikimedia_roster")
-                    all_warnings.extend(wm_rosters.get("warnings") or [])
+                    if grid_res.get("found"):
+                        _merge_entities(grid_res.get("entities") or [])
+                    all_warnings.extend(grid_res.get("warnings") or [])
                 except RateLimitedError as exc:
                     all_warnings.append(f"wikimedia_roster_rate_limited:{exc.retry_after}")
                 except SourceHttpError as exc:
                     all_warnings.append(f"wikimedia_roster_error:{exc}")
+
+            if added_wm_entities > 0:
+                licenses.add("CC BY-SA 4.0")
+                if "wikimedia_roster" not in sources_used:
+                    sources_used.append("wikimedia_roster")
 
         # 2. AniList GraphQL (anime characters + native/romaji/non-spoiler aliases + season bindings).
         if "anilist" in requested_set and cfg["enable_anilist"]:

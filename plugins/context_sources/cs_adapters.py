@@ -1327,10 +1327,16 @@ def fetch_wikidata_sports(
         return {"source": "wikidata", "found": False, "entities": [], "glossary": [], "sitelinks": {}, "external_bindings": [], "warnings": [f"wikidata_http_{resp.status}"]}
 
     hits = (resp.json() or {}).get("search") or []
-    if not hits:
-        return {"source": "wikidata", "found": False, "entities": [], "glossary": [], "sitelinks": {}, "external_bindings": [], "warnings": ["wikidata_sports_not_found"]}
-
-    root_qid = str(hits[0].get("id") or "").strip()
+    root_qid = str(hits[0].get("id") or "").strip() if hits else ""
+    if not root_qid:
+        # Fallback to token-order-independent Wikidata CirrusSearch for colloquial league names (e.g. "Formula 4 Italy").
+        wd_resolved = resolve_wikidata_sports_entity(
+            client,
+            query_title,
+            kind="league",
+            sport=str(media_identity.get("sport") or ""),
+        )
+        root_qid = str((wd_resolved or {}).get("qid") or "").strip()
     if not root_qid:
         return {"source": "wikidata", "found": False, "entities": [], "glossary": [], "sitelinks": {}, "external_bindings": [], "warnings": ["wikidata_sports_not_found"]}
 
@@ -2007,281 +2013,23 @@ def fetch_thesportsdb(
 
 
 # ---------------------------------------------------------------------------
-# 6b. Free Wikipedia Sports Roster Fallback (api.wikimedia.org:443)
+# 6b. Universal Free Sports Roster, Season Grid & Combat Card Helpers
 # ---------------------------------------------------------------------------
 
-_WIKI_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
-_WIKI_REDIRECT_RE = re.compile(r"^\s*#REDIRECT\s*\[\[([^|\[\]#]+)", re.IGNORECASE)
-_WIKI_ROSTER_STOP_RE = re.compile(
-    r"(?:==+\s*(?:coaching|head\s+coach|assistant\s+coach|staff|management|front\s+office|"
-    r"practice\s+squad|injured\s+reserve|reserve|out\s+on\s+loan|other\s+players|"
-    r"hall\s+of\s+fame|retired\s+numbers|team\s+captains|former\s+players|see\s+also|references)\b|"
-    r"\|\s*(?:Practice\s*Squad|Reserve\s*Lists?|Injured\s*Reserve|Coaching\s*Staff|Head\s*Coach)\s*=)",
-    re.IGNORECASE,
+from cs_sports_rosters import (  # noqa: E402, F401
+    _fetch_wikimedia_en_source,
+    fetch_thesportsdb_individual_matchup,
+    fetch_wikimedia_combat_card,
+    fetch_wikimedia_page_source,
+    fetch_wikimedia_season_grid,
+    fetch_wikimedia_sports_rosters,
+    is_individual_or_combat_sport,
+    parse_wikimedia_combat_card,
+    parse_wikimedia_roster_players,
+    parse_wikimedia_season_grid,
+    resolve_wikidata_individual_athletes,
+    resolve_wikidata_sports_entity,
 )
-_WIKI_FIRST_LAST_TPL_RE = re.compile(
-    r"\{\{\s*(?:Ice hockey team player|player2|NBA player|WNBA player|MLB roster player)\b([^{}]*(?:\{\{[^{}]*\}\}[^{}]*)*)\}\}",
-    re.IGNORECASE,
-)
-_WIKI_FS_PLAYER_TPL_RE = re.compile(
-    r"\{\{\s*(?:Fs2?\s+player|Football\s+squad2?\s+player)\b([^{}]*(?:\{\{[^{}]*\}\}[^{}]*)*)\}\}",
-    re.IGNORECASE,
-)
-_WIKI_POS_ARG_PLAYER_TPL_RE = re.compile(
-    r"\{\{\s*(?:NFL\s*player|MLB\s*player)\s*\|([^{}]*(?:\{\{[^{}]*\}\}[^{}]*)*)\}\}",
-    re.IGNORECASE,
-)
-_WIKI_ROSTER_TRANSCLUDE_RE = re.compile(r"\{\{\s*([^{}|]+?\broster)\s*(?:\|[^{}]*)?\}\}", re.IGNORECASE)
-_WIKI_SQUAD_SECTION_RE = re.compile(
-    r"==+\s*(?:Current\s+squad|First[- ]team\s+squad|Current\s+roster|Roster|Players)\s*==+",
-    re.IGNORECASE,
-)
-
-
-def _strip_wiki_inline(raw: str) -> str:
-    s = re.sub(r"<ref[^>]*>.*?</ref>", "", str(raw or ""), flags=re.IGNORECASE | re.DOTALL)
-    s = re.sub(r"<ref[^/]*/>", "", s, flags=re.IGNORECASE)
-    s = s.replace("&nbsp;", " ")
-    s = re.sub(r"<[^>]+>", " ", s)
-    s = re.sub(r"\[\[[^|\[\]]+\|([^\[\]]+)\]\]", r"\1", s)
-    s = re.sub(r"\[\[([^\[\]]+)\]\]", r"\1", s)
-    s = re.sub(r"\{\{[^{}]*\}\}", "", s)
-    s = s.replace("'''", "").replace("''", "")
-    return _WS_RE.sub(" ", s).strip()
-
-
-def _parse_tpl_params(body: str) -> dict[str, str]:
-    """Parse flat pipe-separated MediaWiki template params into lowercase keys + positional '1','2'."""
-    out: dict[str, str] = {}
-    pos_idx = 0
-    # Split on '|' outside [[...]] and {{...}}
-    parts: list[str] = []
-    buf: list[str] = []
-    depth_sq = 0
-    depth_cu = 0
-    i = 0
-    n = len(body)
-    while i < n:
-        two = body[i : i + 2]
-        if two == "[[":
-            depth_sq += 1
-            buf.append(two)
-            i += 2
-            continue
-        if two == "]]" and depth_sq > 0:
-            depth_sq -= 1
-            buf.append(two)
-            i += 2
-            continue
-        if two == "{{":
-            depth_cu += 1
-            buf.append(two)
-            i += 2
-            continue
-        if two == "}}" and depth_cu > 0:
-            depth_cu -= 1
-            buf.append(two)
-            i += 2
-            continue
-        ch = body[i]
-        if ch == "|" and depth_sq == 0 and depth_cu == 0:
-            parts.append("".join(buf))
-            buf = []
-            i += 1
-            continue
-        buf.append(ch)
-        i += 1
-    parts.append("".join(buf))
-
-    for part in parts:
-        seg = part.strip()
-        if not seg:
-            continue
-        if "=" in seg:
-            k, v = seg.split("=", 1)
-            k_norm = k.strip().lower()
-            if k_norm and "{" not in k_norm and "[" not in k_norm:
-                out[k_norm] = v.strip()
-                continue
-        pos_idx += 1
-        out[str(pos_idx)] = seg
-    return out
-
-
-def parse_wikimedia_roster_players(
-    wikitext: str,
-    team_name: str,
-    *,
-    season: int | None = None,
-    max_players: int = 35,
-) -> list[dict[str, Any]]:
-    """Extract active player entities from Wikipedia sports roster/squad wikitext templates."""
-    if not wikitext or not team_name:
-        return []
-    # Strip HTML comments first so commented-out inactive/traded players are never included.
-    text = _WIKI_COMMENT_RE.sub("", wikitext)
-    stop_m = _WIKI_ROSTER_STOP_RE.search(text)
-    if stop_m:
-        text = text[: stop_m.start()]
-
-    current_year = datetime.now(timezone.utc).year
-    roster_season = current_year
-    del season  # Wikipedia live roster templates always represent the current active squad.
-
-    extracted: list[tuple[str, str]] = []
-    seen_names: set[str] = set()
-
-    def _add(raw_name: str, raw_pos: str = "") -> None:
-        clean_n = _clean_sports_term(_strip_wiki_inline(raw_name))
-        if not clean_n or len(re.findall(r"[A-Za-z\u00c0-\u024f]", clean_n)) < 3:
-            return
-        if clean_n.lower() in seen_names or clean_n.lower() == team_name.lower():
-            return
-        seen_names.add(clean_n.lower())
-        clean_p = _clean_sports_term(_strip_wiki_inline(raw_pos))
-        extracted.append((clean_n, clean_p))
-
-    # 1. NHL / NBA / WNBA structured first+last templates.
-    for m in _WIKI_FIRST_LAST_TPL_RE.finditer(text):
-        params = _parse_tpl_params(m.group(1))
-        first = _strip_wiki_inline(params.get("first") or "")
-        last = _strip_wiki_inline(params.get("last") or "")
-        full = f"{first} {last}".strip() if (first or last) else _strip_wiki_inline(params.get("name") or "")
-        if full:
-            _add(full, params.get("pos") or params.get("position") or "")
-
-    # 2. Football / Soccer {{Fs player}} / {{Football squad player}} templates.
-    for m in _WIKI_FS_PLAYER_TPL_RE.finditer(text):
-        params = _parse_tpl_params(m.group(1))
-        pname = params.get("name") or params.get("4") or params.get("3") or ""
-        if pname:
-            _add(pname, params.get("pos") or params.get("3" if params.get("4") else "2") or "")
-
-    # 3. NFL / MLB positional player templates ({{NFLplayer|15|Patrick Mahomes}}, {{MLBplayer|45|[[Gerrit Cole]]}}).
-    for m in _WIKI_POS_ARG_PLAYER_TPL_RE.finditer(text):
-        params = _parse_tpl_params(m.group(1))
-        pname = params.get("2") or params.get("name") or ""
-        if pname:
-            _add(pname, params.get("pos") or "")
-
-    entities: list[dict[str, Any]] = []
-    for idx, (pname, pos) in enumerate(extracted[:max_players]):
-        role_str = f"{pos}, {team_name}" if pos else team_name
-        entities.append({
-            "name": pname,
-            "entity_type": "athlete",
-            "gender": "",
-            "role": role_str[:80],
-            "short_desc": "",
-            "prominence": max(20.0, round(35.0 - idx * 0.4, 2)),
-            "season": roster_season,
-            "trust_tier": "external_structured",
-            "aliases": [],
-            "source_kind": "wikimedia_roster",
-            "license_info": "CC BY-SA 4.0",
-        })
-    return entities
-
-
-def _fetch_wikimedia_en_source(client: HardenedHttpClient, page_title: str) -> str:
-    """Fetch English Wikipedia wikitext on api.wikimedia.org:443, following at most 1 #REDIRECT."""
-    title = str(page_title or "").strip()
-    if not title:
-        return ""
-    for _ in range(2):
-        enc = urllib.parse.quote(title.replace(" ", "_"), safe="")
-        resp = client.get_json(
-            f"https://api.wikimedia.org/core/v1/wikipedia/en/page/{enc}",
-            allow_same_host_redirect=True,
-        )
-        if resp.status != 200 or not resp.body:
-            return ""
-        src = str((resp.json() or {}).get("source") or "")
-        redir = _WIKI_REDIRECT_RE.match(src)
-        if redir:
-            target = redir.group(1).strip()
-            if target and target.lower() != title.lower():
-                title = target
-                continue
-        return src
-    return ""
-
-
-def fetch_wikimedia_sports_rosters(
-    client: HardenedHttpClient,
-    team_names: list[str],
-    *,
-    season: int | None = None,
-    sport: str = "",
-    max_players_per_team: int = 35,
-) -> dict[str, Any]:
-    """Fetch free full team rosters from api.wikimedia.org:443 for up to 2 matchup teams."""
-    entities: list[dict[str, Any]] = []
-    seen_athletes: set[str] = set()
-    teams_resolved: list[str] = []
-    warnings: list[str] = []
-    sport_low = str(sport or "").strip().lower()
-    is_football = any(k in sport_low for k in ("soccer", "football", "premier", "liga", "bundesliga", "serie a", "ligue 1", "champions"))
-
-    for raw_team in [t for t in team_names if str(t or "").strip()][:2]:
-        team = _clean_sports_term(raw_team)
-        if not team:
-            continue
-        try:
-            players: list[dict[str, Any]] = []
-            # 1. Direct Template:<Team> roster (NHL, NBA, NFL, MLB, MLS, WNBA) - 1 small request.
-            tpl_src = _fetch_wikimedia_en_source(client, f"Template:{team} roster")
-            if tpl_src:
-                players = parse_wikimedia_roster_players(
-                    tpl_src, team, season=season, max_players=max_players_per_team
-                )
-            # 2. Fallback to team page (follows #REDIRECT, e.g. Real Madrid -> Real Madrid CF, or Arsenal F.C.).
-            if not players:
-                page_candidates = [team]
-                if is_football and not team.lower().endswith(("f.c.", "fc", "cf", "c.f.")):
-                    page_candidates.append(f"{team} F.C.")
-                for p_title in page_candidates:
-                    page_src = _fetch_wikimedia_en_source(client, p_title)
-                    if not page_src:
-                        continue
-                    # Follow transcluded {{... roster}} template if referenced on the page.
-                    tr_m = _WIKI_ROSTER_TRANSCLUDE_RE.search(page_src)
-                    if tr_m:
-                        sub_tpl = _fetch_wikimedia_en_source(client, f"Template:{tr_m.group(1).strip()}")
-                        if sub_tpl:
-                            players = parse_wikimedia_roster_players(
-                                sub_tpl, team, season=season, max_players=max_players_per_team
-                            )
-                            if players:
-                                break
-                    # Otherwise slice from Current squad / First-team squad / Players section.
-                    sec_m = _WIKI_SQUAD_SECTION_RE.search(page_src)
-                    chunk = page_src[sec_m.start() : sec_m.start() + 30000] if sec_m else page_src[:30000]
-                    players = parse_wikimedia_roster_players(
-                        chunk, team, season=season, max_players=max_players_per_team
-                    )
-                    if players:
-                        break
-            if players:
-                teams_resolved.append(team)
-                for p in players:
-                    p_low = p["name"].lower()
-                    if p_low not in seen_athletes:
-                        seen_athletes.add(p_low)
-                        entities.append(p)
-        except RateLimitedError:
-            warnings.append("wikimedia_roster_rate_limited")
-            break
-        except Exception:
-            continue
-
-    return {
-        "source": "wikimedia_roster",
-        "found": bool(entities),
-        "entities": entities,
-        "teams_resolved": teams_resolved,
-        "warnings": warnings,
-    }
 
 
 # ---------------------------------------------------------------------------

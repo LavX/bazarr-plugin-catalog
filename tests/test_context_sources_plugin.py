@@ -1352,6 +1352,129 @@ A történet 1956-ban játszódik Budapesten, amikor egy csapat fiatal elhatáro
         self.assertNotIn("Wrong Football Team", p_names)
         self.assertIn("Kirill Kaprizov", p_names)
 
+    def test_universal_sports_engine_motorsport_grid_combat_card_niche_clubs_and_individual(self):
+        from cs_adapters import (
+            parse_wikimedia_combat_card,
+            parse_wikimedia_roster_players,
+            parse_wikimedia_season_grid,
+        )
+        from cs_http import HardenedHttpClient
+
+        # 1. Motorsport season grid wikitable with rowspan teams and flagicon/ref annotations (e.g. Italian F4)
+        f4_wt = (
+            "== Teams and drivers ==\n"
+            "{|\n|\n"
+            '{| class="wikitable"\n'
+            "! Team\n! {{Tooltip|No.|Car number}}\n! Driver\n! Class\n"
+            "|-\n"
+            "| rowspan=2 | {{flagicon|ITA}} [[Prema Racing]]\n"
+            "| 1\n"
+            "| {{flagicon|ESP}} Christian Costoya<ref>{{Cite web|title=Test}}</ref>\n"
+            "| Rookie\n"
+            "|-\n"
+            "| 2\n"
+            "| {{flagicon|UKR}} [[Oleksandr Bondarev]]{{efn|Note}}\n"
+            "| \n"
+            "|-\n"
+            "| {{flagicon|NLD}} [[Van Amersfoort Racing]]\n"
+            "| 3\n"
+            "| {{flagicon|ITA}} [[Maksimilian Popov]]\n"
+            "| \n"
+            "|}\n|}\n"
+            "== Calendar ==\n"
+        )
+        f4_ents = parse_wikimedia_season_grid(f4_wt, "Italian F4 Championship", season=2026)
+        f4_by_name = {e["name"]: e for e in f4_ents}
+        self.assertEqual(f4_by_name["Prema Racing"]["entity_type"], "team")
+        self.assertEqual(f4_by_name["Van Amersfoort Racing"]["entity_type"], "team")
+        self.assertEqual(f4_by_name["Christian Costoya"]["role"], "Prema Racing")
+        self.assertEqual(f4_by_name["Oleksandr Bondarev"]["role"], "Prema Racing")
+        self.assertEqual(f4_by_name["Maksimilian Popov"]["role"], "Van Amersfoort Racing")
+        self.assertEqual(f4_by_name["Christian Costoya"]["season"], 2026)
+
+        # 2. Combat sports card ({{MMAevent bout}})
+        ufc_wt = (
+            "== Results ==\n"
+            "{{MMAevent bout\n|Light Heavyweight\n|[[Alex Pereira]] (c)\n|def.\n|[[Jamahal Hill]]\n|KO\n}}\n"
+            "{{MMAevent bout\n|Lightweight\n|[[Max Holloway]]\n|def.\n|[[Justin Gaethje]] (c)\n|KO\n}}\n"
+        )
+        ufc_ents = parse_wikimedia_combat_card(ufc_wt, "UFC 300", season=2024)
+        self.assertEqual(
+            [e["name"] for e in ufc_ents],
+            ["Alex Pereira", "Jamahal Hill", "Max Holloway", "Justin Gaethje"],
+        )
+        self.assertEqual(ufc_ents[0]["role"], "Light Heavyweight, UFC 300")
+
+        # 3. Local-language plain wikitable squad (e.g. Hungarian NB II club)
+        hu_table = (
+            "=== Játékoskeret ===\n"
+            '{| class="wikitable"\n'
+            "! Mezszám !! Poszt !! Név\n"
+            "|-\n| 1 || Kapus || [[Márk Helembai]]\n"
+            "|-\n| 9 || Csatár || [[András Simon]]\n"
+            "|}\n=== Szakmai stáb ===\n"
+            '{| class="wikitable"\n! Poszt !! Név\n|-\n| Vezetőedző || [[Ignored Coach]]\n|}\n'
+        )
+        hu_ents = parse_wikimedia_roster_players(hu_table, "Kozármisleny")
+        self.assertEqual([e["name"] for e in hu_ents], ["Márk Helembai", "András Simon"])
+        self.assertEqual(hu_ents[0]["role"], "Kapus, Kozármisleny")
+
+        # 4. End-to-end: colloquial "Formula 4 Italy" -> Wikidata CirrusSearch -> 2026 Italian F4 grid
+        def f4_transport(method, scheme, host, port, path, headers, body, timeout):
+            del method, scheme, port, headers, body, timeout
+            if host == "www.wikidata.org":
+                if "action=wbsearchentities" in path:
+                    return 200, {}, json.dumps({"search": []}).encode()
+                if "action=query" in path and "list=search" in path:
+                    return 200, {}, json.dumps({"query": {"search": [{"title": "Q138836226"}]}}).encode()
+                if "action=wbgetentities" in path and "Q138836226" in path:
+                    return 200, {}, json.dumps({
+                        "entities": {
+                            "Q138836226": {
+                                "labels": {"en": {"value": "2026 Italian F4 Championship"}},
+                                "descriptions": {"en": {"value": "formula 4 motor racing championship"}},
+                                "claims": {},
+                                "sitelinks": {"enwiki": {"title": "2026 Italian F4 Championship"}},
+                            }
+                        }
+                    }).encode()
+            if host == "api.wikimedia.org" and "2026_Italian_F4_Championship" in path:
+                return 200, {}, json.dumps({"source": f4_wt}).encode()
+            return 404, {}, b"{}"
+
+        f4_plugin = self.mod.ContextSourcesPluginImpl(http_client=HardenedHttpClient(transport=f4_transport))
+        f4_bundle = f4_plugin.fetch_bundle(
+            {"media_type": "sports", "entity": "league", "title": "Formula 4 Italy", "sport": "Motorsport"},
+            "en",
+            {"sources": ["wikidata", "thesportsdb"], "season": 2026},
+        )
+        f4_names = {e["name"] for e in f4_bundle["entities"]}
+        self.assertIn("Prema Racing", f4_names)
+        self.assertIn("Christian Costoya", f4_names)
+        self.assertIn("wikimedia_roster", f4_bundle["sources_used"])
+
+        # 5. End-to-end: UFC 300 combat card runs BEFORE team lookups (no club pollution), and 1v1 Tennis resolves via Wikidata
+        seen_combat_paths: list[str] = []
+
+        def combat_transport(method, scheme, host, port, path, headers, body, timeout):
+            del method, scheme, port, headers, body, timeout
+            seen_combat_paths.append(f"{host}{path}")
+            if host == "api.wikimedia.org" and path.endswith("/UFC_300"):
+                return 200, {}, json.dumps({"source": ufc_wt}).encode()
+            return 404, {}, b"{}"
+
+        combat_plugin = self.mod.ContextSourcesPluginImpl(http_client=HardenedHttpClient(transport=combat_transport))
+        combat_bundle = combat_plugin.fetch_bundle(
+            {"media_type": "sports_event", "title": "UFC", "sport": "Fighting", "event_title": "UFC 300 - Pereira vs Hill"},
+            "en",
+            {"sources": ["wikidata", "thesportsdb"], "season": 2024},
+        )
+        self.assertEqual(
+            [e["name"] for e in combat_bundle["entities"] if e["entity_type"] == "athlete"],
+            ["Alex Pereira", "Jamahal Hill", "Max Holloway", "Justin Gaethje"],
+        )
+        self.assertFalse(any("Template%3APereira" in p for p in seen_combat_paths))
+
     def test_sdk_loopback_conformance(self):
         from bazarr_plugin_sdk.testing import LoopbackHost
 

@@ -12,6 +12,13 @@ from cs_http import HardenedHttpClient, RateLimitedError, ResponseTooLargeError,
 
 BUNDLE_SCHEMA = "bazarr.context_facts.v1"
 
+_VALID_WIKI_LANG_RE = re.compile(r"^[a-z]{2,3}(?:-[a-z0-9]{2,8})?$")
+_NON_LANG_WIKI_PROJECTS = frozenset({
+    "commons", "meta", "species", "wikidata", "mediawiki", "incubator",
+    "simple", "outreach", "foundation", "sources", "strategy", "quality",
+    "test", "test2",
+})
+
 # Wikidata property IDs for exact deterministic ID lookup (zero title ambiguity, zero SPARQL).
 WD_PROP_IMDB = "P345"
 WD_PROP_TMDB_MOVIE = "P4947"
@@ -252,8 +259,8 @@ def fetch_wikidata(
     sitelinks: dict[str, str] = {}
     for wiki_key, info in sitelinks_raw.items():
         if isinstance(info, dict) and wiki_key.endswith("wiki") and info.get("title"):
-            lang_code = wiki_key[:-4]
-            if lang_code in {src_wd, tgt_wd, "en"}:
+            lang_code = wiki_key[:-4].replace("_", "-").lower()
+            if _VALID_WIKI_LANG_RE.match(lang_code) and lang_code not in _NON_LANG_WIKI_PROJECTS:
                 sitelinks[lang_code] = str(info["title"])
 
     external_bindings: list[dict[str, Any]] = [
@@ -306,6 +313,8 @@ def fetch_wikidata(
                 bo_resp = client.get_json(f"https://www.wikidata.org/w/api.php?{bo_q}")
                 if bo_resp.status == 200:
                     bo_map = bo_resp.json().get("entities") or {}
+            except RateLimitedError:
+                raise
             except ResponseTooLargeError:
                 for b_qid in based_on_qids:
                     try:
@@ -318,6 +327,8 @@ def fetch_wikidata(
                         one_resp = client.get_json(f"https://www.wikidata.org/w/api.php?{one_q}")
                         if one_resp.status == 200:
                             bo_map.update(one_resp.json().get("entities") or {})
+                    except RateLimitedError:
+                        raise
                     except (ResponseTooLargeError, SourceHttpError):
                         continue
             except SourceHttpError:
@@ -369,6 +380,8 @@ def fetch_wikidata(
                 lbl_resp = client.get_json(f"https://www.wikidata.org/w/api.php?{lbl_q}")
                 if lbl_resp.status == 200:
                     linked_map.update(lbl_resp.json().get("entities") or {})
+            except RateLimitedError:
+                raise
             except (ResponseTooLargeError, SourceHttpError):
                 continue
 
@@ -387,6 +400,8 @@ def fetch_wikidata(
                 cl_resp = client.get_json(f"https://www.wikidata.org/w/api.php?{cl_q}")
                 if cl_resp.status == 200:
                     person_claims_map.update(cl_resp.json().get("entities") or {})
+            except RateLimitedError:
+                raise
             except ResponseTooLargeError:
                 for pq in p_chunk:
                     try:
@@ -399,6 +414,8 @@ def fetch_wikidata(
                         one_cl_resp = client.get_json(f"https://www.wikidata.org/w/api.php?{one_cl_q}")
                         if one_cl_resp.status == 200:
                             person_claims_map.update(one_cl_resp.json().get("entities") or {})
+                    except RateLimitedError:
+                        raise
                     except (ResponseTooLargeError, SourceHttpError):
                         continue
             except SourceHttpError:
@@ -707,15 +724,24 @@ _CAST_AS_SPLIT_RE = re.compile(
     r"\b(?:as|als|como|dans le r[oô]le de|en tant que|mint|jako)\s+",
     re.IGNORECASE,
 )
-_ACTOR_NAME_PARTICLES = frozenset({"de", "del", "della", "da", "di", "van", "von", "der", "la", "le", "du", "y", "e", "ifj.", "id."})
+_ACTOR_NAME_PARTICLES = frozenset({
+    "de", "del", "della", "da", "di", "van", "von", "der", "la", "le", "du",
+    "y", "e", "ifj.", "id.", "jr.", "sr.", "st.", "dr.",
+})
+_CAST_LABEL_LEFT_DENY = frozenset({
+    "main cast", "starring", "created by", "narrator", "director", "producer",
+    "voices", "voice cast", "supporting cast", "recurring cast", "guest cast",
+    "rendező", "rendezo", "főszerepben", "foszerepben", "író", "iro",
+    "forgatókönyv", "forgatokonyv", "zene", "operatőr", "operator", "producer",
+})
 
 
 def _looks_like_actor_name(text: str) -> bool:
-    """Return True when right side of 'Character: Actor' is a 2-4 word capitalized actor name (not prose)."""
-    clean = text.strip(" .,:;-\u2013\u2014()[]\"'")
+    """Return True when text is a 2-4 word capitalized actor name (allowing initials and known particles)."""
+    clean = text.strip(" ,:;-\u2013\u2014()[]\"'")
     if not clean or len(clean) > 50 or any(ch.isdigit() for ch in clean):
         return False
-    if any(p in clean for p in (".", "!", "?", ";", "/")):
+    if any(p in clean for p in ("!", "?", ";", "/", ",")):
         return False
     words = clean.split()
     if not (2 <= len(words) <= 4):
@@ -724,6 +750,11 @@ def _looks_like_actor_name(text: str) -> bool:
     for w in words:
         w_low = w.lower()
         if w_low in _ACTOR_NAME_PARTICLES:
+            continue
+        if "." in w:
+            if not (len(w) == 2 and w[0].isupper() and w[1] == "."):
+                return False
+            cap_count += 1
             continue
         if not w[0].isupper():
             return False
@@ -856,17 +887,26 @@ def parse_wikimedia_cast_entities(
                 parts = re.split(r"(?:,\s+|:\s+|;\s+|\s+[\-\u2013\u2014]\s+)", after_as_clean, maxsplit=1)
                 raw_char_block = parts[0].strip()
                 raw_role = parts[1].strip() if len(parts) > 1 else ""
-            elif ":" in plain_no_parens:
-                # Multilingual 'Character: Actor' format (e.g. Hungarian Wikipedia: '* Misi: Varju Kálmán').
+            elif ":" in plain_no_parens and lang in ("fr", "it", "hu"):
                 left_side, right_side = plain_no_parens.split(":", 1)
                 left_clean = left_side.strip(" .,:;-\u2013\u2014()[]\"'")
                 right_clean = right_side.strip()
-                if not left_clean or any(ch.isdigit() for ch in left_clean):
+                if not left_clean or not right_clean or left_clean.lower() in _CAST_LABEL_LEFT_DENY:
                     continue
-                actor_part = re.split(r"(?:,\s+|;\s+|\s+[\-\u2013\u2014]\s+)", right_clean, maxsplit=1)[0].strip()
-                if not _looks_like_actor_name(actor_part):
-                    continue
-                raw_char_block = left_clean
+                if lang in ("fr", "it"):
+                    # French/Italian Wikipedia cast bullets use 'Actor : Character, role'.
+                    if not _looks_like_actor_name(left_clean):
+                        continue
+                    parts = re.split(r"(?:,\s+|;\s+|\s+[\-\u2013\u2014]\s+)", right_clean, maxsplit=1)
+                    raw_char_block = parts[0].strip()
+                    raw_role = parts[1].strip() if len(parts) > 1 else ""
+                else:
+                    # Hungarian Wikipedia cast bullets use 'Character: Actor'.
+                    if any(ch.isdigit() for ch in left_clean):
+                        continue
+                    if not _looks_like_actor_name(right_clean):
+                        continue
+                    raw_char_block = left_clean
             else:
                 continue
 

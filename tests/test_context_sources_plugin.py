@@ -918,6 +918,7 @@ A történet 1956-ban játszódik Budapesten, amikor egy csapat fiatal elhatáro
 == Distribution ==
 * Omar Sy dans le rôle de Assane Diop, gentleman cambrioleur
 * Ludivine Sagnier en tant que Claire Laurent
+* [[Álvaro Morte]] : Sergio Marquina, dit « le Professeur »
 
 == Équipe technique ==
 * Réalisateur dans le rôle de Ignorer
@@ -925,8 +926,93 @@ A történet 1956-ban játszódik Budapesten, amikor egy csapat fiatal elhatáro
         fr_ents = {e["name"]: e for e in parse_wikimedia_cast_entities(fr_wiki, wiki_lang="fr")}
         self.assertIn("Assane Diop", fr_ents)
         self.assertIn("Claire Laurent", fr_ents)
+        self.assertIn("Sergio Marquina", fr_ents)
+        self.assertNotIn("Álvaro Morte", fr_ents)
         self.assertEqual(fr_ents["Assane Diop"]["aliases"][0]["lang"], "fr")
         self.assertNotIn("Ignorer", fr_ents)
+
+        # 3. English colon cast labels MUST NOT produce fake characters, and Hungarian 'ifj.' actors work.
+        en_colon_wiki = """
+== Cast ==
+* Main Cast: [[Joel Kinnaman]], [[Martha Higareda]]
+* Created by: [[Laeta Kalogridis]]
+* Narrator: [[Morgan Freeman]]
+"""
+        self.assertEqual(parse_wikimedia_cast_entities(en_colon_wiki, wiki_lang="en"), [])
+
+        hu_ifj_wiki = """
+=== Szereplők ===
+* Misi: [[ifj. Vidnyánszky Attila]]
+* Főszerepben: [[Varju Kálmán]]
+"""
+        hu_ifj_ents = {e["name"]: e for e in parse_wikimedia_cast_entities(hu_ifj_wiki, wiki_lang="hu")}
+        self.assertIn("Misi", hu_ifj_ents)
+        self.assertNotIn("Főszerepben", hu_ifj_ents)
+
+        # 4. huwiki sitelink preserved even when source_lang="en" & target_lang="en", and HTTP 429 propagates RateLimitedError.
+        from cs_adapters import fetch_wikidata
+        from cs_http import RateLimitedError
+
+        wd_calls: list[str] = []
+
+        def transport_hu_sitelink_only(method, scheme, host, port, path, headers, body, timeout):
+            del method, scheme, host, port, headers, body, timeout
+            wd_calls.append(path)
+            if "list=search" in path:
+                return 200, {}, json.dumps({"query": {"search": [{"title": "Q500001"}]}}).encode()
+            if "ids=Q500001" in path:
+                return 200, {}, json.dumps({
+                    "entities": {
+                        "Q500001": {
+                            "id": "Q500001",
+                            "sitelinks": {
+                                "huwiki": {"title": "Szabadság – Különjárat"},
+                                "commonswiki": {"title": "Category:Ignore"},
+                            },
+                            "claims": {},
+                        }
+                    }
+                }).encode()
+            return 404, {}, b"{}"
+
+        wd_only = fetch_wikidata(
+            HardenedHttpClient(transport=transport_hu_sitelink_only),
+            {"media_type": "movie", "imdb_id": "tt2818916"},
+            source_lang="en",
+            target_lang="en",
+        )
+        self.assertEqual(wd_only["sitelinks"], {"hu": "Szabadság – Különjárat"})
+
+        rate_calls: list[str] = []
+
+        def transport_429_on_linked(method, scheme, host, port, path, headers, body, timeout):
+            del method, scheme, host, port, headers, body, timeout
+            rate_calls.append(path)
+            if "list=search" in path:
+                return 200, {}, json.dumps({"query": {"search": [{"title": "Q500001"}]}}).encode()
+            if "ids=Q500001" in path:
+                return 200, {}, json.dumps({
+                    "entities": {
+                        "Q500001": {
+                            "id": "Q500001",
+                            "sitelinks": {},
+                            "claims": {
+                                "P674": [{"mainsnak": {"datavalue": {"value": {"id": f"Q10{i}"}}}} for i in range(20)],
+                            },
+                        }
+                    }
+                }).encode()
+            return 429, {"Retry-After": "12"}, b"rate limited"
+
+        with self.assertRaises(RateLimitedError):
+            fetch_wikidata(
+                HardenedHttpClient(transport=transport_429_on_linked),
+                {"media_type": "movie", "imdb_id": "tt2818916"},
+                source_lang="en",
+                target_lang="en",
+            )
+        # Must stop on the first 429 instead of continuing to fire remaining chunks!
+        self.assertEqual(len(rate_calls), 3)
 
     def test_sdk_loopback_conformance(self):
         from bazarr_plugin_sdk.testing import LoopbackHost

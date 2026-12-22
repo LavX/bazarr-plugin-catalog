@@ -73,6 +73,7 @@ _LOWER_CLASS = "a-z" + _LATIN_EXT_LOWER
 _PROPER_MULTI_RE = re.compile(
     rf"\b([{_UPPER_CLASS}][{_LOWER_CLASS}]{{2,20}}(?:\s+[{_UPPER_CLASS}][{_LOWER_CLASS}]{{2,20}}){{1,2}})\b"
 )
+_PROPER_SINGLE_RE = re.compile(rf"\b([{_UPPER_CLASS}][{_LOWER_CLASS}]{{2,24}})\b")
 _PROPER_MID_SENTENCE_RE = re.compile(
     rf"(?<=[{_LOWER_CLASS},;:])\s+([{_UPPER_CLASS}][{_LOWER_CLASS}]{{2,20}})\b"
 )
@@ -350,7 +351,7 @@ def harvest_human_sub_glossary(
                 if len(parts) == 3:
                     tokens_in_line.add(f"{parts[0]} {parts[1]}")
                     tokens_in_line.add(f"{parts[1]} {parts[2]}")
-            for m in re.findall(r"\b([A-Z\u00c0-\u024f][a-z\u00e0-\u024f]{2,24})\b", line):
+            for m in _PROPER_SINGLE_RE.findall(line):
                 if m.lower() not in _STOPWORDS:
                     tokens_in_line.add(m)
             for tok in tokens_in_line:

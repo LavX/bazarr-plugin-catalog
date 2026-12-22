@@ -1771,6 +1771,7 @@ class ContextMemoryStore:
             if scope_season is not None
             else (parse_season_int(season) if (season and not episode) else 0)
         )
+        store_tgt = "" if dnt else tgt
         now = _now_iso()
         with self.write_tx() as conn:
             existing = conn.execute(
@@ -1786,9 +1787,9 @@ class ContextMemoryStore:
                     return int(existing["id"])
                 note_to_store = clean_note
                 if source_kind == "cross_episode":
-                    same_mapping = (
-                        str(existing["target_term"] or "").strip().lower() == tgt.strip().lower()
-                        and bool(existing["dnt"]) == bool(dnt)
+                    same_mapping = (bool(existing["dnt"]) == bool(dnt)) and (
+                        bool(dnt)
+                        or str(existing["target_term"] or "").strip().lower() == store_tgt.strip().lower()
                     )
                     if same_mapping:
                         ep_tags = set(re.findall(r"S\d{2}E\d{2}", str(existing["note"] or "")))
@@ -1826,7 +1827,7 @@ class ContextMemoryStore:
                     WHERE id = ?;
                     """,
                     (
-                        1 if dnt else 0, tgt, tgt, 1 if dnt else 0, note_to_store, note_to_store,
+                        1 if dnt else 0, store_tgt, store_tgt, 1 if dnt else 0, note_to_store, note_to_store,
                         tier, origin, source_kind, source_kind, model_id, model_id,
                         source_sub_sha256, source_sub_sha256, license_info, license_info,
                         now, existing["id"],
@@ -1844,7 +1845,7 @@ class ContextMemoryStore:
                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?);
                         """,
                         (
-                            title_key, entity_id, s_lang, t_lang, src, tgt, 1 if dnt else 0,
+                            title_key, entity_id, s_lang, t_lang, src, store_tgt, 1 if dnt else 0,
                             clean_note, tier, row_season, origin, source_kind, model_id, source_sub_sha256,
                             license_info, now, now,
                         ),

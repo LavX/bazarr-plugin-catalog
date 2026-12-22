@@ -211,13 +211,14 @@ def align_cues_by_timestamp(
     """
     if not src_spans or not tgt_spans:
         return [], []
+    s_sorted = sorted(src_spans, key=lambda x: (x[0], x[1]))
     t_sorted = sorted(tgt_spans, key=lambda x: (x[0], x[1]))
     aligned_src: list[str] = []
     aligned_tgt: list[str] = []
     t_cursor = 0
     n_tgt = len(t_sorted)
 
-    for s_start, s_end, s_text in src_spans:
+    for s_start, s_end, s_text in s_sorted:
         s_mid = (s_start + s_end) // 2
         while t_cursor < n_tgt and t_sorted[t_cursor][1] < s_start - max_midpoint_diff_ms:
             t_cursor += 1

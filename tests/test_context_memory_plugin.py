@@ -2549,10 +2549,33 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
         )
         self.assertEqual(len(fr_gl), 1)
         self.assertEqual(fr_gl[0]["target_term"], "Corps Émissaire")
+        # Single-word lowercase accented target words ("écoute") must NEVER match as proper nouns either
+        fr_single_gl = harvest_human_sub_glossary(
+            ["Nexus"],
+            ["The Nexus is open.", "The Nexus is closed."],
+            ["Il écoute ici.", "Elle écoute là."],
+            "en",
+            "fr",
+            min_pair_hits=2,
+        )
+        self.assertEqual(fr_single_gl, [])
 
-        # 2. Mismatched cross-episode bilingual translations must NOT accumulate false multi-episode corroboration
+        # 1b. DNT cross-episode glossary candidates must preserve episode_count across 3+ episodes
         store = self.plugin._get_store(_FakeCtx(self.data_dir))
         tk, _ = store.ensure_title({"media_type": "series", "title": "Drift Test", "tvdb_id": 991122})
+        for ep_i in (1, 2, 3):
+            store.upsert_glossary_rule(
+                tk, "Envoy", "hu", target_term="Envoy", source_lang="en", dnt=True,
+                note=f"Cross-episode candidate (S01E0{ep_i})", trust_tier="candidate", origin="ai_translated",
+                source_kind="cross_episode", source_sub_sha256=f"dnt_sha_{ep_i}", season=1, episode=ep_i, scope_season=0,
+            )
+        envoy_rows = [g for g in store.get_title_entries(tk)["glossary"] if g["source_term"] == "Envoy"]
+        self.assertEqual(len(envoy_rows), 1)
+        self.assertEqual(envoy_rows[0]["episode_count"], 3)
+        self.assertEqual(envoy_rows[0]["distinct_episodes"], ["S01E01", "S01E02", "S01E03"])
+        self.assertTrue(any(i["summary"].startswith("Envoy") for i in store.get_title_entries(tk)["review_inbox"]))
+
+        # 2. Mismatched cross-episode bilingual translations must NOT accumulate false multi-episode corroboration
         store.upsert_glossary_rule(
             tk, "Starlight Nexus", "hu", target_term="Alpha Base", source_lang="en",
             note="Cross-episode candidate (S01E01)", trust_tier="candidate", origin="ai_translated",
@@ -2568,7 +2591,15 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
         self.assertEqual(gl_rows[0]["target_term"], "Beta Base")
         self.assertEqual(gl_rows[0]["episode_count"], 1)
         self.assertEqual(gl_rows[0]["distinct_episodes"], ["S01E02"])
-        self.assertEqual(store.get_title_entries(tk)["review_inbox"], [])
+        self.assertFalse(any(i["summary"].startswith("Starlight Nexus") for i in store.get_title_entries(tk)["review_inbox"]))
+
+        # 2b. Out-of-order ASS source spans still align cleanly with target spans
+        oo_src, oo_tgt = align_cues_by_timestamp(
+            [(20000, 22000, "Late sign"), (1000, 3000, "Early line")],
+            [(1000, 3000, "Korai sor"), (20000, 22000, "Késői felirat")],
+        )
+        self.assertEqual(oo_src, ["Early line", "Late sign"])
+        self.assertEqual(oo_tgt, ["Korai sor", "Késői felirat"])
 
         # 3. Replacing S01E02 subtitle in translate_with_context (extract_candidates=False) invalidates prior S01E02 evidence
         def _fake_tr(payload):

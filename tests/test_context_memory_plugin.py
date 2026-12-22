@@ -2064,31 +2064,40 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
         self.assertLess(elapsed_ms, 150.0, f"2000 cues x 100 entities took {elapsed_ms:.1f} ms (expected < 150 ms)")
 
     def test_explicit_league_unlink_persists_across_ensure_title_and_queued_job_does_not_clobber_done(self):
-        store = self.storage.ContextMemoryStore(self.db_path)
+        store = self.plugin._get_store(self.ctx)
         league_key, _ = store.ensure_title(
-            {"media_type": "sports", "title": "Formula 1", "sport": "Motorsport", "league_id": 7}
+            {
+                "media_type": "sports",
+                "entity": "league",
+                "title": "Formula 1",
+                "sport": "Motorsport",
+                "league_id": 7,
+                "id": 7,
+            }
         )
         ev_media = {
             "media_type": "sports_event",
+            "id": 42,
+            "sports_event_id": 42,
             "title": "F1 2026 Monaco GP",
             "sport": "Motorsport",
             "auto_parent_title_key": league_key,
             "league_title": "Formula 1",
         }
         ev_key, _ = store.ensure_title(ev_media)
-        self.assertEqual(store.get_title(ev_key)["parent_title_key"], league_key)
+        self.assertEqual(store.get_title_meta(ev_key)["parent_title_key"], league_key)
 
         # Explicit unlink must persist even after subsequent ensure_title metadata refreshes.
         unlink_res = store.link_league(ev_key, None)
         self.assertTrue(unlink_res["ok"])
         self.assertIsNone(unlink_res["parent_title_key"])
         store.ensure_title(ev_media)
-        self.assertEqual(store.get_title(ev_key)["parent_title_key"], "")
+        self.assertEqual(store.get_title_meta(ev_key)["parent_title_key"], "")
 
         # Explicit re-link clears parent_unlinked and restores inheritance.
         relink_res = store.link_league(ev_key, league_key)
         self.assertTrue(relink_res["ok"])
-        self.assertEqual(store.get_title(ev_key)["parent_title_key"], league_key)
+        self.assertEqual(store.get_title_meta(ev_key)["parent_title_key"], league_key)
 
         # Late queued registration after fast worker completion attaches job_id without clobbering status/summary.
         store.save_job_result(

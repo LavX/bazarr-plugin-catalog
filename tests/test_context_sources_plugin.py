@@ -1507,6 +1507,93 @@ A történet 1956-ban játszódik Budapesten, amikor egy csapat fiatal elhatáro
         )
         self.assertFalse(any("Template%3APereira" in p for p in seen_combat_paths))
 
+    def test_wikidata_sports_entity_prefers_exact_club_over_women_and_rejects_unrelated(self):
+        from cs_adapters import fetch_wikidata
+        from cs_http import HardenedHttpClient
+        from cs_sports_rosters import resolve_wikidata_sports_entity
+
+        def club_transport(method, scheme, host, port, path, headers, body, timeout):
+            del method, scheme, port, headers, body, timeout
+            if host == "www.wikidata.org":
+                if "action=query" in path and "list=search" in path:
+                    # Women's team appears FIRST in CirrusSearch results, men's exact club second!
+                    return 200, {}, json.dumps({
+                        "query": {"search": [{"title": "Q2864292"}, {"title": "Q9617"}]}
+                    }).encode()
+                if "action=wbgetentities" in path:
+                    return 200, {}, json.dumps({
+                        "entities": {
+                            "Q2864292": {
+                                "labels": {"en": {"value": "Arsenal Women F.C."}},
+                                "aliases": {"en": [{"value": "Arsenal Ladies"}]},
+                                "descriptions": {"en": {"value": "English women's association football club"}},
+                                "sitelinks": {"enwiki": {"title": "Arsenal W.F.C."}},
+                            },
+                            "Q9617": {
+                                "labels": {"en": {"value": "Arsenal F.C."}},
+                                "aliases": {"en": [{"value": "Arsenal"}]},
+                                "descriptions": {"en": {"value": "association football club in London, England"}},
+                                "sitelinks": {"enwiki": {"title": "Arsenal F.C."}},
+                            },
+                        }
+                    }).encode()
+            return 404, {}, b"{}"
+
+        picked = resolve_wikidata_sports_entity(
+            HardenedHttpClient(transport=club_transport),
+            "Arsenal",
+            kind="club",
+            sport="Football",
+        )
+        self.assertIsNotNone(picked)
+        self.assertEqual(picked["qid"], "Q9617")
+
+        # When the query explicitly asks for women, Arsenal Women F.C. wins.
+        picked_women = resolve_wikidata_sports_entity(
+            HardenedHttpClient(transport=club_transport),
+            "Arsenal Women",
+            kind="club",
+            sport="Football",
+        )
+        self.assertIsNotNone(picked_women)
+        self.assertEqual(picked_women["qid"], "Q2864292")
+
+        # Unrelated fuzzy hit with zero token overlap must return None.
+        picked_none = resolve_wikidata_sports_entity(
+            HardenedHttpClient(transport=club_transport),
+            "Nonexistent Club XYZ",
+            kind="club",
+            sport="Football",
+        )
+        self.assertIsNone(picked_none)
+
+        # Explicit wikidata_qid bypasses fuzzy search and resolves the confirmed QID directly.
+        def explicit_qid_transport(method, scheme, host, port, path, headers, body, timeout):
+            del method, scheme, port, headers, body, timeout
+            if host == "www.wikidata.org" and "action=wbgetentities" in path and "ids=Q2222" in path:
+                return 200, {}, json.dumps({
+                    "entities": {
+                        "Q2222": {
+                            "labels": {"en": {"value": "Dark Matter"}, "hu": {"value": "Sötét anyag"}},
+                            "aliases": {},
+                            "claims": {},
+                            "sitelinks": {"enwiki": {"title": "Dark Matter (2024 TV series)"}},
+                        }
+                    }
+                }).encode()
+            return 404, {}, b"{}"
+
+        res_explicit = fetch_wikidata(
+            HardenedHttpClient(transport=explicit_qid_transport),
+            {"media_type": "series", "title": "Dark"},
+            source_lang="en",
+            target_lang="hu",
+            wikidata_qid="Q2222",
+        )
+        self.assertTrue(res_explicit["found"])
+        self.assertEqual(res_explicit["qid"], "Q2222")
+        self.assertEqual(res_explicit["sitelinks"]["en"], "Dark Matter (2024 TV series)")
+
     def test_sdk_loopback_conformance(self):
         from bazarr_plugin_sdk.testing import LoopbackHost
 

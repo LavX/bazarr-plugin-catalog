@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import re
+import unicodedata
 import urllib.parse
 from typing import Any
 
@@ -366,6 +367,39 @@ def _extract_sitelinks(entity: dict[str, Any]) -> dict[str, str]:
     return out
 
 
+_SUBTEAM_QUALIFIERS = (
+    "women",
+    "woman",
+    "ladies",
+    "lady",
+    "feminino",
+    "femenino",
+    "feminin",
+    "frauen",
+    "noi",
+    "youth",
+    "junior",
+    "academy",
+    "reserve",
+    "reserves",
+    "u17",
+    "u18",
+    "u19",
+    "u20",
+    "u21",
+    "u23",
+    "ii",
+    "b team",
+    "2nd team",
+)
+
+
+def _norm_entity_label(text: str) -> str:
+    raw = unicodedata.normalize("NFKD", str(text or "")).encode("ascii", "ignore").decode("ascii")
+    raw = re.sub(r"[^a-z0-9]+", " ", raw.lower()).strip()
+    return _WS_RE.sub(" ", raw)
+
+
 def resolve_wikidata_sports_entity(
     client: HardenedHttpClient,
     query: str,
@@ -414,7 +448,7 @@ def resolve_wikidata_sports_entity(
     ent_qs = urllib.parse.urlencode({
         "action": "wbgetentities",
         "ids": "|".join(candidate_qids[:5]),
-        "props": "labels|descriptions|sitelinks",
+        "props": "labels|aliases|descriptions|sitelinks",
         "languages": "en",
         "format": "json",
     })
@@ -423,8 +457,30 @@ def resolve_wikidata_sports_entity(
         return None
     ents = (e_resp.json() or {}).get("entities") or {}
 
+    q_norm = _norm_entity_label(q_clean)
+    q_tokens = {w for w in q_norm.split() if len(w) >= 3}
+    q_wants_subteam = any(
+        re.search(rf"\b{re.escape(qual)}\b", q_norm) for qual in _SUBTEAM_QUALIFIERS
+    )
+    club_suffixes = (
+        f"{q_norm} fc",
+        f"{q_norm} sc",
+        f"{q_norm} se",
+        f"{q_norm} ac",
+        f"{q_norm} cf",
+        f"{q_norm} afc",
+        f"{q_norm} fk",
+        f"{q_norm} sk",
+        f"{q_norm} hc",
+        f"{q_norm} bc",
+        f"fc {q_norm}",
+        f"sc {q_norm}",
+        f"ac {q_norm}",
+        f"hc {q_norm}",
+    )
+
     best: dict[str, Any] | None = None
-    best_score = -1
+    best_rank: tuple[int, int] = (-10**9, -10**9)
     sport_toks = {w for w in re.findall(r"[a-z]+", sport_clean.lower()) if len(w) >= 3}
     for qid in candidate_qids[:5]:
         ent = ents.get(qid) or {}
@@ -437,15 +493,54 @@ def resolve_wikidata_sports_entity(
         sitelinks = _extract_sitelinks(ent)
         if not sitelinks:
             continue
+
+        alias_vals = [
+            str(a.get("value") or "").strip()
+            for a in ((ent.get("aliases") or {}).get("en") or [])
+            if isinstance(a, dict) and str(a.get("value") or "").strip()
+        ]
+        cand_norms = [
+            _norm_entity_label(v)
+            for v in (lbl, *alias_vals, sitelinks.get("en", ""))
+            if v
+        ]
+        cand_norms = [c for c in cand_norms if c]
+        lbl_norm = _norm_entity_label(lbl)
+        cand_tokens = {tok for cn in cand_norms for tok in cn.split() if len(tok) >= 3}
+
+        if q_tokens:
+            if not (q_tokens & cand_tokens) and not any(q_norm in cn for cn in cand_norms):
+                continue
+        elif q_norm and not any(q_norm in cn for cn in cand_norms):
+            continue
+
         score = 1
+        if q_norm and any(cn == q_norm for cn in cand_norms):
+            score += 25
+        elif kind == "club" and q_norm and any(cn in club_suffixes for cn in cand_norms):
+            score += 22
+        elif q_tokens and q_tokens.issubset(cand_tokens):
+            score += 10
+
+        if not q_wants_subteam:
+            desc_norm = _norm_entity_label(desc)
+            if any(
+                re.search(rf"\b{re.escape(qual)}\b", lbl_norm)
+                or re.search(rf"\b{re.escape(qual)}\b", desc_norm)
+                for qual in _SUBTEAM_QUALIFIERS
+            ):
+                score -= 15
+
         if "en" in sitelinks:
             score += 2
         if sport_toks and any(st in desc for st in sport_toks):
             score += 3
         if kind == "club" and any(w in desc for w in ("football club", "hockey team", "basketball team", "sports club", "ice hockey")):
             score += 2
-        if score > best_score:
-            best_score = score
+
+        rank_key = (score, -min(len(lbl_norm or q_norm), 120))
+        if rank_key > best_rank:
+            best_rank = rank_key
             best = {"qid": qid, "label": lbl, "description": desc, "sitelinks": sitelinks}
     return best
 

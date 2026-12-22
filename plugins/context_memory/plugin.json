@@ -1,6 +1,6 @@
 {
   "author": "LavX",
-  "bundle_sha256": "9cd030bf30dbd6c58d2b9803b9330a59f677dcd449fde257b4c176f21b45b611",
+  "bundle_sha256": "af39a71261d8fc3911d4c7188ee05d519d8ff9f52ca06a07dd6cf1aef38942a3",
   "dependencies": {
     "requirements": []
   },
@@ -12,11 +12,11 @@
     "cm_matching.py": "83b1a55496cdffa9a14e7cef80c7e35da91c2f92ed07f7bf98a14f39995739d3",
     "cm_retrieval.py": "691b20501c2e93c0ed269484c2d8830cdfdaab94d5e1592628ef42d83edb59fe",
     "cm_security.py": "81479cb3e67b2e704b0b0c25664259844f34f8062d5b84c4b3697a37618c3714",
-    "cm_storage.py": "6d7b48e3c077c683f873ee8bbbd5851c31cafcb5b9e7651fccd047a70604c152",
+    "cm_storage.py": "bd364cd5615f618485d90e6783cc26cc230d8604405039bd18e7b3485c2b1e86",
     "cm_subtitles.py": "f92de6facf55083ab2e50819f28515330e73a1491c2dd848ee47afec210d9f9f",
     "cm_tmdb.py": "bbcc7ed70a44242ccb38d7acedcb6d442d8f4e5fb3f68c98759c03ff74cc78ba",
-    "context_memory.py": "c8b9f88592e01756098416e593ab1d12435f70782193311330afc37f02f05e1e",
-    "ui/app.js": "fa11ae4dd15da085b75855694a723f2f1695847f7008b8b07cdc2665c25f641d",
+    "context_memory.py": "d29a39fda66613f22bcde66270deff6c4c0c876b9d1ac503dbfd3c087a53de28",
+    "ui/app.js": "5bc5fa4ca40078211000e39f9c00dc01c155b124d3794dbfb19f6b49ff7e9592",
     "ui/index.html": "67391aa7e5840ad5221d89787e0119a98a41da88f5511b50d41454fdfa81010b",
     "ui/styles.css": "60ee78202649a8c21ede8d44561b03e2488c032807963e9a2bd9a790be734aaa"
   },

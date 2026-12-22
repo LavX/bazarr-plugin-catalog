@@ -402,6 +402,7 @@ class ContextSourcesPluginImpl(ExtensionPlugin):
                         source_lang=source_lang,
                         target_lang=target_lang,
                         confirm_fuzzy=bool(opts.get("confirm_fuzzy", False)),
+                        wikidata_qid=str(opts.get("wikidata_qid") or media_identity.get("wikidata_qid") or "").strip(),
                     )
                 )
                 if wd.get("fuzzy_candidates"):

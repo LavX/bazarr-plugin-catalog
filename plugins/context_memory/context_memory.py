@@ -2071,6 +2071,8 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             fetch_options["season"] = req["season"]
         if req.get("anilist_id") is not None:
             fetch_options["anilist_id"] = req["anilist_id"]
+        if req.get("wikidata_qid"):
+            fetch_options["wikidata_qid"] = str(req["wikidata_qid"]).strip()
         if req.get("source_lang"):
             fetch_options["source_lang"] = req["source_lang"]
 

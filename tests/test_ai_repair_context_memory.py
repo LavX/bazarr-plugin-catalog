@@ -286,6 +286,36 @@ class AiRepairContextMemoryTests(unittest.TestCase):
         self.assertFalse(eval_fn("Unexpected upstream error", ["Repaired", ""], 2)[0])
         self.assertFalse(eval_fn("1 of 10 batches failed", ["", "   "], 2)[0])
 
+    def test_format_context_memory_section_preserves_same_language_correction_arrow(self):
+        src = (ROOT / "plugins" / "ai_repair" / "ai_repair.py").read_text(encoding="utf-8")
+        import ast as _ast
+        from collections.abc import Mapping as _Mapping
+
+        tree = _ast.parse(src)
+        ns: dict[str, object] = {"Mapping": _Mapping, "Any": object}
+        for node in tree.body:
+            if isinstance(node, _ast.FunctionDef) and node.name == "_format_context_memory_section":
+                exec(compile(_ast.Module(body=[node], type_ignores=[]), "ai_repair.py", "exec"), ns)
+                break
+        fmt_fn = ns["_format_context_memory_section"]
+
+        section, count = fmt_fn(
+            {
+                "characters": [{"name": "Takeshi Kovacs", "type": "person"}],
+                "glossary": [
+                    {"source": "Kovech", "target": "Kovacs", "dnt": False, "note": "Canonical correction"},
+                    {"source": "Meth", "target": "Meth", "dnt": True, "note": "Canonical spelling"},
+                    {"source": "sleeve", "target": "", "dnt": False, "note": ""},
+                ],
+                "notes": [],
+            }
+        )
+        self.assertEqual(count, 4)
+        self.assertIn("- Kovech -> Kovacs (Canonical correction)", section)
+        self.assertIn("- Meth (Canonical spelling)", section)
+        self.assertNotIn("Meth -> Meth", section)
+        self.assertIn("- sleeve", section)
+
 
 if __name__ == "__main__":
     unittest.main()

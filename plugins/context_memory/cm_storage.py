@@ -909,6 +909,7 @@ class ContextMemoryStore:
         }
 
         with self.write_tx() as conn:
+            migrate_from_local_key = ""
             if binding is not None:
                 owner_kind, owner_id, arr_inst = binding
                 existing_b = conn.execute(
@@ -944,6 +945,8 @@ class ContextMemoryStore:
                             (reason_text, now, stored_key),
                         )
                         return stored_key, drift
+                    if stored_key != expected_key and stored_key.startswith("local:"):
+                        migrate_from_local_key = stored_key
 
             existing_t = conn.execute(
                 "SELECT title_key, parent_title_key, parent_unlinked, drift_flagged, drift_detail FROM titles WHERE title_key = ?;",
@@ -1036,6 +1039,9 @@ class ContextMemoryStore:
                         (league_title, league_title, sport_str, sport_str, now, auto_parent_key),
                     )
 
+            if migrate_from_local_key:
+                self._merge_legacy_local_title(conn, migrate_from_local_key, expected_key, now)
+
             if binding is not None:
                 owner_kind, owner_id, arr_inst = binding
                 conn.execute(
@@ -1055,6 +1061,163 @@ class ContextMemoryStore:
                 )
 
         return expected_key, drift
+
+    def _merge_legacy_local_title(
+        self,
+        conn: sqlite3.Connection,
+        old_key: str,
+        new_key: str,
+        now: str,
+    ) -> None:
+        """Migrate stored memory rows from a legacy local:* title_key into new_key without losing data."""
+        if not old_key or old_key == new_key:
+            return
+        old_t = conn.execute("SELECT * FROM titles WHERE title_key = ?;", (old_key,)).fetchone()
+        if old_t is None:
+            return
+
+        # Carry over any non-empty title metadata when new_key has blank fields.
+        conn.execute(
+            """
+            UPDATE titles SET
+                title = CASE WHEN title = '' AND ? != '' THEN ? ELSE title END,
+                original_title = CASE WHEN original_title = '' AND ? != '' THEN ? ELSE original_title END,
+                year = COALESCE(year, ?),
+                original_lang = CASE WHEN original_lang = '' AND ? != '' THEN ? ELSE original_lang END,
+                overview = CASE WHEN overview = '' AND ? != '' THEN ? ELSE overview END,
+                parent_title_key = CASE WHEN parent_title_key = '' AND parent_unlinked = 0 AND ? != '' AND ? != ? THEN ? ELSE parent_title_key END,
+                sport = CASE WHEN sport = '' AND ? != '' THEN ? ELSE sport END,
+                updated_at = ?
+            WHERE title_key = ?;
+            """,
+            (
+                old_t["title"], old_t["title"],
+                old_t["original_title"], old_t["original_title"],
+                old_t["year"],
+                old_t["original_lang"], old_t["original_lang"],
+                old_t["overview"], old_t["overview"],
+                old_t["parent_title_key"], old_t["parent_title_key"], new_key, old_t["parent_title_key"],
+                old_t["sport"], old_t["sport"],
+                now, new_key,
+            ),
+        )
+
+        # Entities + aliases (re-pointing glossary_rules.entity_id when merging duplicates).
+        for oe in conn.execute("SELECT * FROM entities WHERE title_key = ?;", (old_key,)).fetchall():
+            existing_e = conn.execute(
+                """
+                SELECT id, trust_tier, gender, role, short_desc, prominence
+                FROM entities
+                WHERE title_key = ? AND canonical_name = ? COLLATE NOCASE AND season = ?;
+                """,
+                (new_key, oe["canonical_name"], oe["season"]),
+            ).fetchone()
+            if existing_e is None:
+                conn.execute("UPDATE entities SET title_key = ?, updated_at = ? WHERE id = ?;", (new_key, now, oe["id"]))
+                conn.execute("UPDATE entity_aliases SET title_key = ? WHERE entity_id = ?;", (new_key, oe["id"]))
+            else:
+                target_eid = int(existing_e["id"])
+                if trust_rank(oe["trust_tier"]) > trust_rank(existing_e["trust_tier"]):
+                    conn.execute(
+                        "UPDATE entities SET trust_tier = ?, updated_at = ? WHERE id = ?;",
+                        (oe["trust_tier"], now, target_eid),
+                    )
+                conn.execute(
+                    """
+                    UPDATE entities SET
+                        gender = CASE WHEN gender = '' AND ? != '' THEN ? ELSE gender END,
+                        role = CASE WHEN role = '' AND ? != '' THEN ? ELSE role END,
+                        short_desc = CASE WHEN short_desc = '' AND ? != '' THEN ? ELSE short_desc END,
+                        prominence = MAX(prominence, ?),
+                        updated_at = ?
+                    WHERE id = ?;
+                    """,
+                    (
+                        oe["gender"], oe["gender"],
+                        oe["role"], oe["role"],
+                        oe["short_desc"], oe["short_desc"],
+                        float(oe["prominence"] or 0.0),
+                        now, target_eid,
+                    ),
+                )
+                conn.execute(
+                    "UPDATE OR IGNORE entity_aliases SET entity_id = ?, title_key = ? WHERE entity_id = ?;",
+                    (target_eid, new_key, oe["id"]),
+                )
+                conn.execute("DELETE FROM entity_aliases WHERE entity_id = ?;", (oe["id"],))
+                conn.execute("UPDATE glossary_rules SET entity_id = ? WHERE entity_id = ?;", (target_eid, oe["id"]))
+                conn.execute("DELETE FROM entities WHERE id = ?;", (oe["id"],))
+
+        # Glossary rules.
+        for og in conn.execute("SELECT * FROM glossary_rules WHERE title_key = ?;", (old_key,)).fetchall():
+            existing_g = conn.execute(
+                """
+                SELECT id, trust_tier FROM glossary_rules
+                WHERE title_key = ? AND source_lang = ? AND target_lang = ?
+                  AND source_term = ? COLLATE NOCASE AND season = ?;
+                """,
+                (new_key, og["source_lang"], og["target_lang"], og["source_term"], og["season"]),
+            ).fetchone()
+            if existing_g is None:
+                conn.execute("UPDATE glossary_rules SET title_key = ?, updated_at = ? WHERE id = ?;", (new_key, now, og["id"]))
+            elif trust_rank(og["trust_tier"]) > trust_rank(existing_g["trust_tier"]):
+                conn.execute("DELETE FROM glossary_rules WHERE id = ?;", (existing_g["id"],))
+                conn.execute("UPDATE glossary_rules SET title_key = ?, updated_at = ? WHERE id = ?;", (new_key, now, og["id"]))
+            else:
+                conn.execute("DELETE FROM glossary_rules WHERE id = ?;", (og["id"],))
+
+        # Register rules.
+        for oreg in conn.execute("SELECT * FROM register_rules WHERE title_key = ?;", (old_key,)).fetchall():
+            existing_r = conn.execute(
+                """
+                SELECT id, trust_tier FROM register_rules
+                WHERE title_key = ? AND from_entity = ? COLLATE NOCASE
+                  AND to_entity = ? COLLATE NOCASE AND target_lang = ? AND season = ?;
+                """,
+                (new_key, oreg["from_entity"], oreg["to_entity"], oreg["target_lang"], oreg["season"]),
+            ).fetchone()
+            if existing_r is None:
+                conn.execute("UPDATE register_rules SET title_key = ?, updated_at = ? WHERE id = ?;", (new_key, now, oreg["id"]))
+            elif trust_rank(oreg["trust_tier"]) > trust_rank(existing_r["trust_tier"]):
+                conn.execute("DELETE FROM register_rules WHERE id = ?;", (existing_r["id"],))
+                conn.execute("UPDATE register_rules SET title_key = ?, updated_at = ? WHERE id = ?;", (new_key, now, oreg["id"]))
+            else:
+                conn.execute("DELETE FROM register_rules WHERE id = ?;", (oreg["id"],))
+
+        # Fact cards, vectors, and FTS indexes.
+        for of in conn.execute("SELECT * FROM fact_cards WHERE title_key = ?;", (old_key,)).fetchall():
+            existing_f = conn.execute(
+                "SELECT id, trust_tier FROM fact_cards WHERE title_key = ? AND summary_fingerprint = ?;",
+                (new_key, of["summary_fingerprint"]),
+            ).fetchone()
+            if existing_f is None:
+                conn.execute("UPDATE fact_cards SET title_key = ?, updated_at = ? WHERE id = ?;", (new_key, now, of["id"]))
+                conn.execute("UPDATE fact_vectors SET title_key = ?, updated_at = ? WHERE card_id = ?;", (new_key, now, of["id"]))
+                self._upsert_fts(conn, new_key, int(of["id"]), of["summary"], json.loads(of["subject_entities_json"] or "[]"))
+            elif trust_rank(of["trust_tier"]) > trust_rank(existing_f["trust_tier"]):
+                conn.execute("DELETE FROM fact_cards_fts_u61 WHERE card_id = ?;", (existing_f["id"],))
+                conn.execute("DELETE FROM fact_cards_fts_tri WHERE card_id = ?;", (existing_f["id"],))
+                conn.execute("DELETE FROM fact_cards WHERE id = ?;", (existing_f["id"],))
+                conn.execute("UPDATE fact_cards SET title_key = ?, updated_at = ? WHERE id = ?;", (new_key, now, of["id"]))
+                conn.execute("UPDATE fact_vectors SET title_key = ?, updated_at = ? WHERE card_id = ?;", (new_key, now, of["id"]))
+                self._upsert_fts(conn, new_key, int(of["id"]), of["summary"], json.loads(of["subject_entities_json"] or "[]"))
+            else:
+                conn.execute("DELETE FROM fact_cards_fts_u61 WHERE card_id = ?;", (of["id"],))
+                conn.execute("DELETE FROM fact_cards_fts_tri WHERE card_id = ?;", (of["id"],))
+                conn.execute("DELETE FROM fact_cards WHERE id = ?;", (of["id"],))
+
+        # External bindings, provenance, job results, child parent links, and title bindings.
+        conn.execute(
+            "UPDATE OR IGNORE external_bindings SET title_key = ?, updated_at = ? WHERE title_key = ?;",
+            (new_key, now, old_key),
+        )
+        conn.execute("DELETE FROM external_bindings WHERE title_key = ?;", (old_key,))
+        conn.execute("UPDATE provenance SET title_key = ? WHERE title_key = ?;", (new_key, old_key))
+        conn.execute("UPDATE job_results SET title_key = ? WHERE title_key = ?;", (new_key, old_key))
+        conn.execute("UPDATE titles SET parent_title_key = ?, updated_at = ? WHERE parent_title_key = ?;", (new_key, now, old_key))
+        conn.execute("UPDATE title_bindings SET title_key = ?, updated_at = ? WHERE title_key = ?;", (new_key, now, old_key))
+        self._delete_fts_for_title(conn, old_key)
+        conn.execute("DELETE FROM titles WHERE title_key = ?;", (old_key,))
 
     def resolve_drift(self, media: dict[str, Any], resolution: str) -> dict[str, Any]:
         """Resolve a detected external-ID drift by either 'rebind' or 'reset'."""

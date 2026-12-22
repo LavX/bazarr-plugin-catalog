@@ -163,6 +163,7 @@ def fetch_wikidata(
     target_lang: str = "",
     max_linked_entities: int = 30,
     confirm_fuzzy: bool = False,
+    wikidata_qid: str = "",
 ) -> dict[str, Any]:
     """Resolve Wikidata QID via CirrusSearch haswbstatement and fetch labels/aliases/sitelinks on www.wikidata.org:443."""
     is_tv = _is_tv_media(media)
@@ -178,24 +179,26 @@ def fetch_wikidata(
     if tvdb_id and tvdb_id != "0" and is_tv:
         probes.append((WD_PROP_TVDB_TV, tvdb_id))
 
-    qid = ""
+    explicit_qid = str(wikidata_qid or media.get("wikidata_qid") or "").strip().upper()
+    qid = explicit_qid if re.fullmatch(r"Q\d+", explicit_qid) else ""
     qid_verified = True
     wd_fuzzy_candidates: list[dict[str, Any]] = []
-    for prop, val in probes:
-        query = urllib.parse.urlencode({
-            "action": "query",
-            "list": "search",
-            "srsearch": f"haswbstatement:{prop}={val}",
-            "srlimit": "1",
-            "format": "json",
-        })
-        resp = client.get_json(f"https://www.wikidata.org/w/api.php?{query}")
-        if resp.status != 200:
-            continue
-        hits = ((resp.json().get("query") or {}).get("search") or [])
-        if hits and isinstance(hits[0].get("title"), str) and hits[0]["title"].startswith("Q"):
-            qid = hits[0]["title"]
-            break
+    if not qid:
+        for prop, val in probes:
+            query = urllib.parse.urlencode({
+                "action": "query",
+                "list": "search",
+                "srsearch": f"haswbstatement:{prop}={val}",
+                "srlimit": "1",
+                "format": "json",
+            })
+            resp = client.get_json(f"https://www.wikidata.org/w/api.php?{query}")
+            if resp.status != 200:
+                continue
+            hits = ((resp.json().get("query") or {}).get("search") or [])
+            if hits and isinstance(hits[0].get("title"), str) and hits[0]["title"].startswith("Q"):
+                qid = hits[0]["title"]
+                break
 
     if not qid:
         # Fallback to title search via wbsearchentities when media has no external IDs (e.g. local sources).

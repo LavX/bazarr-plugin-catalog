@@ -1527,20 +1527,36 @@
       (function (cand) {
         var row = make("div", "list-row");
         var main = make("div", "row-main");
-        var label = cand.title_english || cand.title_romaji || cand.title_native || ("ID " + cand.anilist_id);
+        var isWikidata = cand.source === "wikidata" || (cand.external_id && !cand.anilist_id);
+        var label;
+        var meta = [];
+        var actions = make("div", "row-actions");
+        if (isWikidata) {
+          var qid = String(cand.external_id || "").trim();
+          label = cand.title || qid;
+          if (cand.description) meta.push(String(cand.description));
+          if (qid) meta.push("Wikidata " + qid);
+          actions.appendChild(
+            makeButton("Use " + (qid || "match"), "btn-primary", function () {
+              wrap.classList.add("hidden");
+              runEnrich({ wikidataQid: qid, confirmFuzzy: true });
+            })
+          );
+        } else {
+          label = cand.title_english || cand.title_romaji || cand.title_native || ("ID " + cand.anilist_id);
+          meta = [cand.format || "", cand.year ? String(cand.year) : "", cand.episodes ? cand.episodes + " eps" : ""].filter(Boolean);
+          actions.appendChild(
+            makeButton("Use ID " + cand.anilist_id, "btn-primary", function () {
+              el("enrich-anilist-id").value = String(cand.anilist_id);
+              wrap.classList.add("hidden");
+              runEnrich({ anilistId: cand.anilist_id, confirmFuzzy: true });
+            })
+          );
+        }
         main.appendChild(make("div", "row-primary", label));
-        var meta = [cand.format || "", cand.year ? String(cand.year) : "", cand.episodes ? cand.episodes + " eps" : ""].filter(Boolean);
         if (meta.length) {
           main.appendChild(make("div", "row-secondary", meta.join(", ")));
         }
-        var actions = make("div", "row-actions");
-        actions.appendChild(
-          makeButton("Use ID " + cand.anilist_id, "btn-primary", function () {
-            el("enrich-anilist-id").value = String(cand.anilist_id);
-            wrap.classList.add("hidden");
-            runEnrich(cand.anilist_id, true);
-          })
-        );
         row.appendChild(main);
         row.appendChild(actions);
         list.appendChild(row);
@@ -1604,7 +1620,7 @@
   function showEnrichOutcome(res) {
     if (res && Array.isArray(res.fuzzy_candidates) && res.fuzzy_candidates.length) {
       renderFuzzyCandidates(res.fuzzy_candidates);
-      showFeedback("Confirm an AniList match below to continue.", "warning");
+      showFeedback("Confirm a match below to continue.", "warning");
       return;
     }
     renderFuzzyCandidates([]);
@@ -1711,7 +1727,11 @@
     showFeedback("Enrichment job #" + jobId + " is still running in the Jobs drawer.", "warning");
   }
 
-  async function runEnrich(explicitAnilistId, confirmFuzzy) {
+  async function runEnrich(opts) {
+    var options = opts && typeof opts === "object" ? opts : {};
+    var explicitAnilistId = options.anilistId || null;
+    var explicitWikidataQid = options.wikidataQid ? String(options.wikidataQid).trim() : "";
+    var confirmFuzzy = Boolean(options.confirmFuzzy);
     var isSportsAny = isSportsLeagueTarget() || isSportsEventTarget();
     var sources = [];
     if (el("src-wikidata") && el("src-wikidata").checked) sources.push("wikidata");
@@ -1729,10 +1749,13 @@
       sources: sources,
       target_lang: el("enrich-lang").value.trim(),
       include_wikimedia_prose: Boolean(el("src-wikimedia") && el("src-wikimedia").checked),
-      confirm_fuzzy: Boolean(confirmFuzzy),
+      confirm_fuzzy: confirmFuzzy,
     };
     if (rawId) {
       payload.anilist_id = rawId;
+    }
+    if (explicitWikidataQid) {
+      payload.wikidata_qid = explicitWikidataQid;
     }
     if (state.selectedScope > 0) {
       payload.season = state.selectedScope;
@@ -2061,7 +2084,7 @@
     });
 
     el("btn-enrich").addEventListener("click", function () {
-      runEnrich(null, false);
+      runEnrich({});
     });
 
     if (el("btn-suggest-glossary")) {

@@ -2119,6 +2119,85 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
         self.assertEqual(got["job_id"], 99)
         self.assertEqual(got["summary"].get("added_entities"), 5)
 
+    def test_legacy_local_source_binding_migrates_memories_to_source_group_key(self):
+        store = self.plugin._get_store(self.ctx)
+        # 1. Existing DB has memories stored under legacy local:source:5 and local:source:6
+        legacy_m1 = {"media_type": "source", "id": 5, "owner_kind": "source", "owner_id": "5", "title": "Mini Series"}
+        legacy_m2 = {"media_type": "source", "id": 6, "owner_kind": "source", "owner_id": "6", "title": "Mini Series"}
+        k1, _ = store.ensure_title(legacy_m1)
+        k2, _ = store.ensure_title(legacy_m2)
+        self.assertEqual(k1, "local:source:5")
+        self.assertEqual(k2, "local:source:6")
+        store.upsert_entity(k1, "Takeshi Kovacs", entity_type="person", role="Envoy", trust_tier="pinned", origin="user", aliases=[{"lang": "en", "surface_form": "Tak"}])
+        store.upsert_glossary_rule(k1, "sleeve", "hu", source_lang="en", target_term="burok", trust_tier="pinned", origin="user")
+        store.upsert_register_rule(k1, "Kovacs", "Ortega", "hu", "informal_tu", trust_tier="pinned", origin="user")
+        store.upsert_fact_card(k1, "Kovacs is resleeved on Earth.", subject_entities=["Takeshi Kovacs"], trust_tier="pinned", origin="user")
+
+        # Seed a duplicate entity with lower trust tier + unique entity on source:6
+        store.upsert_entity(k2, "Takeshi Kovacs", entity_type="person", role="Candidate role", trust_tier="candidate", origin="external_prose", aliases=[{"lang": "en", "surface_form": "Kovacs"}])
+        store.upsert_entity(k2, "Kristin Ortega", entity_type="person", role="Detective", trust_tier="pinned", origin="user")
+
+        # 2. Both sources now resolve to shared local:source_group:42 -> all memories migrate cleanly without data loss
+        grouped_m1 = {**legacy_m1, "source_kind": "episode", "source_group_id": 42}
+        grouped_m2 = {**legacy_m2, "source_kind": "episode", "source_group_id": 42}
+        new_k1, drift1 = store.ensure_title(grouped_m1)
+        new_k2, drift2 = store.ensure_title(grouped_m2)
+        self.assertEqual(new_k1, "local:source_group:42")
+        self.assertEqual(new_k2, "local:source_group:42")
+        self.assertFalse(drift1["detected"])
+        self.assertFalse(drift2["detected"])
+
+        entries = store.get_title_entries("local:source_group:42")
+        ent_by_name = {e["name"]: e for e in entries["entities"]}
+        self.assertIn("Takeshi Kovacs", ent_by_name)
+        self.assertIn("Kristin Ortega", ent_by_name)
+        self.assertEqual(ent_by_name["Takeshi Kovacs"]["trust_tier"], "pinned")
+        self.assertEqual(ent_by_name["Takeshi Kovacs"]["role"], "Envoy")
+        alias_forms = {a["surface_form"] for a in ent_by_name["Takeshi Kovacs"]["aliases"]}
+        self.assertIn("Tak", alias_forms)
+        self.assertIn("Kovacs", alias_forms)
+        self.assertEqual(len(entries["glossary"]), 1)
+        self.assertEqual(entries["glossary"][0]["target_term"], "burok")
+        self.assertEqual(len(entries["registers"]), 1)
+        self.assertEqual(len(entries["fact_cards"]), 1)
+        # Legacy orphaned title rows are cleaned up
+        self.assertIsNone(store.get_title_meta("local:source:5"))
+        self.assertIsNone(store.get_title_meta("local:source:6"))
+
+    def test_enrich_forwards_wikidata_qid_to_context_sources(self):
+        seen_reqs: list[dict] = []
+
+        def fake_plugin_call(pid, op, req, timeout=None):
+            del pid, op, timeout
+            seen_reqs.append(req)
+            return {"ok": True, "sources_used": ["wikidata"], "entities": [], "glossary": [], "fact_cards": []}
+
+        class _EnrichCtx(_FakeCtx):
+            def host_call_sync(self, capability: str, payload=None, *, timeout=None, cancellable=True):
+                if capability == "host.plugins.v1":
+                    op = (payload or {}).get("op")
+                    if op == "list":
+                        return {"plugins": [{"id": "context_sources", "enabled": True, "kind_api": "bazarr.extension.v1"}]}
+                    if op == "call":
+                        return fake_plugin_call(payload.get("plugin_id"), payload.get("method"), payload.get("request"))
+                return super().host_call_sync(capability, payload, timeout=timeout, cancellable=cancellable)
+
+        e_ctx = _EnrichCtx(self.data_dir)
+        out = self.plugin.enrich(
+            {
+                "media": {"media_type": "series", "title": "Dark"},
+                "sources": ["wikidata"],
+                "target_lang": "hu",
+                "wikidata_qid": "Q2222",
+                "confirm_fuzzy": True,
+            },
+            e_ctx,
+        )
+        self.assertTrue(out["ok"])
+        self.assertEqual(len(seen_reqs), 1)
+        self.assertEqual(seen_reqs[0]["options"]["wikidata_qid"], "Q2222")
+        self.assertTrue(seen_reqs[0]["options"]["confirm_fuzzy"])
+
 
 if __name__ == "__main__":
     unittest.main()

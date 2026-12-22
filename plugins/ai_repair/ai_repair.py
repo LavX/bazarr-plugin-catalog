@@ -700,8 +700,10 @@ def _format_context_memory_section(context_pack: Mapping[str, Any] | None) -> tu
             src = str(g.get("source") or "").strip()
             if not src:
                 continue
+            tgt = str(g.get("target") or "").strip()
             note = str(g.get("note") or "").strip()
-            lines.append(f"- {src}" + (f" ({note})" if note else ""))
+            label = f"{src} -> {tgt}" if (tgt and tgt.lower() != src.lower()) else src
+            lines.append(f"- {label}" + (f" ({note})" if note else ""))
             count += 1
     if notes:
         lines.append("Title context notes:")

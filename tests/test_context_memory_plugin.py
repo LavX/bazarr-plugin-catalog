@@ -2329,10 +2329,15 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
         self.assertEqual(res_second["reason"], "already_enriched")
         self.assertEqual(len(seen_calls), 1)
 
-        # 4. force=True overrides idempotency guard
-        res_force = self.plugin.auto_enrich({"media": media, "target_lang": "hu", "force": True}, ctx_ok)
+        # 4. force=True overrides idempotency guard and include_wikimedia_prose=True auto-adds wikimedia source
+        res_force = self.plugin.auto_enrich(
+            {"media": media, "target_lang": "hu", "force": True, "include_wikimedia_prose": True},
+            ctx_ok,
+        )
         self.assertTrue(res_force["ok"] and not res_force["skipped"])
         self.assertEqual(len(seen_calls), 2)
+        self.assertIn("wikimedia", seen_calls[1]["options"]["sources"])
+        self.assertTrue(seen_calls[1]["options"]["include_wikimedia_prose"])
 
     def test_cross_episode_memory_loop_quarantines_recurring_entities_and_bilingual_glossary(self):
         from cm_matching import harvest_cross_episode_glossary
@@ -2402,6 +2407,7 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
                         "Starlight Nexus holds the key.",
                         "Nobody leaves Starlight Nexus alive.",
                     ],
+                    "source_sub_sha256": f"sha_ep_{ep_num}",
                     "season": 1,
                     "episode": ep_num,
                     "write": False,
@@ -2420,11 +2426,43 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
         self.assertEqual(inbox_ents[0]["episode_count"], 2)
         self.assertEqual(inbox_ents[0]["payload"]["distinct_episodes"], ["S01E01", "S01E02"])
         self.assertEqual(inbox_ents[0]["provenance"]["source_kind"], "cross_episode")
-        # Bilingual AI-translated glossary candidate MUST remain strictly quarantined as candidate!
+        # Bilingual AI-translated glossary candidate MUST remain strictly quarantined AND expose episode_count == 2!
         inbox_gl = [g for g in entries["glossary"] if g["source_term"] == "Starlight Nexus"]
         self.assertEqual(len(inbox_gl), 1)
         self.assertEqual(inbox_gl[0]["trust_tier"], "candidate")
         self.assertEqual(inbox_gl[0]["target_term"], "Csillagfény Nexus")
+        self.assertEqual(inbox_gl[0]["episode_count"], 2)
+        self.assertEqual(inbox_gl[0]["distinct_episodes"], ["S01E01", "S01E02"])
+        self.assertIn("Seen in 2 episodes", inbox_gl[0]["note"] or "")
+        inbox_gl_ri = [i for i in entries["review_inbox"] if i["item_type"] == "glossary" and i["id"] == inbox_gl[0]["id"]]
+        self.assertEqual(len(inbox_gl_ri), 1)
+        self.assertEqual(inbox_gl_ri[0]["episode_count"], 2)
+
+        # 3. Replacing S01E02 source subtitle marks its cross-episode candidates stale via (season, episode) provenance
+        stale_marked = store.mark_episode_candidates_stale("series:tvdb:889901", 1, 2, "sha_ep_2_replaced")
+        self.assertGreaterEqual(stale_marked, 1)
+
+        # 4. Sports event translation (season=2026, episode=None) MUST NOT trigger TV cross-episode harvesting (no S2026E00)
+        sports_res = self.plugin.translate_with_context(
+            {
+                "media": {"media_type": "sports_event", "title": "Formula 1 2026 Monaco GP", "id": 501, "season": 2026},
+                "source_lang": "en",
+                "target_lang": "hu",
+                "source_cues": [
+                    "Max Verstappen leads into Casino Square.",
+                    "Max Verstappen sets purple sector at Casino Square.",
+                    "Casino Square is tricky for Max Verstappen.",
+                ],
+                "season": 2026,
+                "write": False,
+                "sync": True,
+            },
+            ctx,
+        )
+        self.assertTrue(sports_res["ok"])
+        self.assertEqual(sports_res["cross_episode_harvested"], {"entities": 0, "glossary": 0})
+        sports_entries = store.get_title_entries(sports_res["title_key"])
+        self.assertEqual(sports_entries["review_inbox"], [])
 
 
 if __name__ == "__main__":

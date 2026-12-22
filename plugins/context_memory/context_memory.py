@@ -1227,14 +1227,23 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             )
 
         cross_episode_harvested = {"entities": 0, "glossary": 0}
-        if bool(req.get("harvest_cross_episode", cfg.get("enable_cross_episode_harvest", True))) and (
-            season or episode
-        ):
-            ep_tag = f"S{int(season or 0):02d}E{int(episode or 0):02d}"
+        media_type_norm = str(media.get("media_type") or "").strip().lower()
+        source_kind_norm = str(media.get("source_kind") or "").strip().lower()
+        is_sports_media = (
+            media_type_norm in ("sports", "sports_event")
+            or source_kind_norm in ("league", "sports_event")
+            or title_key.startswith("sports:")
+        )
+        is_movie_media = media_type_norm == "movie" or title_key.startswith("movie:")
+        is_episodic_tv = (not is_sports_media) and (not is_movie_media) and bool(episode)
+        if bool(req.get("harvest_cross_episode", cfg.get("enable_cross_episode_harvest", True))) and is_episodic_tv:
+            ep_season = int(season or 0)
+            ep_number = int(episode or 0)
+            ep_tag = f"S{ep_season:02d}E{ep_number:02d}"
             ep_entities = harvest_single_episode_entities(
                 source_cues,
-                season=int(season or 0),
-                episode=int(episode or 0),
+                season=ep_season,
+                episode=ep_number,
                 source_sub_sha256=source_sha,
             )
             for item in ep_entities:
@@ -1249,6 +1258,9 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                     distinct_episodes=item["distinct_episodes"],
                     aliases=item["aliases"],
                     source_sub_sha256=source_sha,
+                    season=ep_season,
+                    episode=ep_number,
+                    scope_season=0,
                 )
                 if eid is not None:
                     cross_episode_harvested["entities"] += 1
@@ -1287,6 +1299,9 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                         source_kind="cross_episode",
                         model_id=used_model,
                         source_sub_sha256=source_sha,
+                        season=ep_season,
+                        episode=ep_number,
+                        scope_season=0,
                     )
                     if gid is not None:
                         cross_episode_harvested["glossary"] += 1
@@ -2176,13 +2191,16 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             sources = [str(s).strip().lower() for s in raw_sources if str(s).strip()]
         else:
             sources = ["wikidata", "thesportsdb"] if is_sports else ["wikidata", "tmdb"]
+        include_wikimedia = bool(req.get("include_wikimedia_prose", False))
+        if include_wikimedia and "wikimedia" not in sources:
+            sources.append("wikimedia")
 
         enrich_req: dict[str, Any] = {
             "media": media,
             "title_key": title_key,
             "sources": sources,
             "target_lang": str(req.get("target_lang") or req.get("target_language") or ""),
-            "include_wikimedia_prose": bool(req.get("include_wikimedia_prose", False)),
+            "include_wikimedia_prose": include_wikimedia,
             "confirm_fuzzy": bool(req.get("confirm_fuzzy", False)),
         }
         if req.get("season") is not None:
@@ -2290,10 +2308,13 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
 
         default_sources = ["wikidata", "thesportsdb"] if is_sports else ["wikidata", "anilist"]
         requested_sources = [str(s).strip().lower() for s in (req.get("sources") or default_sources) if str(s).strip()]
+        include_wikimedia = bool(req.get("include_wikimedia_prose", False))
+        if include_wikimedia and "wikimedia" not in requested_sources:
+            requested_sources.append("wikimedia")
         target_lang = str(req.get("target_lang") or req.get("target_language") or "")
         fetch_options: dict[str, Any] = {
             "sources": requested_sources,
-            "include_wikimedia_prose": bool(req.get("include_wikimedia_prose", False) or "wikimedia" in requested_sources),
+            "include_wikimedia_prose": bool(include_wikimedia or "wikimedia" in requested_sources),
             "confirm_fuzzy": bool(req.get("confirm_fuzzy", False)),
         }
         if req.get("season") is not None:

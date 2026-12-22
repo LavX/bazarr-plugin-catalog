@@ -1,6 +1,6 @@
 {
   "author": "LavX",
-  "bundle_sha256": "133b3b54a369a677f12e573cb6e384f113025f066e754acc5fa906ca891eb98c",
+  "bundle_sha256": "2bb52f5c75d031b33eca7416684d6cdd2d8672b20dd7895580e5529a61342480",
   "dependencies": {
     "requirements": []
   },
@@ -16,7 +16,7 @@
     "ui/styles.css": "b659975e93a52aad4e88ba6b25f2964c7cd400a0ddbb3ec9eba6b1bdeae99345",
     "workflow.py": "de29edb28b034a8db34222f501fa7fc8c267722f1c11228293374e4b9b1fa0ad",
     "workflow_lib/__init__.py": "d0172475a3ad71a2b026be26b8b71427c50b3aee37a29c9630d88bf2afdc6d0c",
-    "workflow_lib/executor.py": "9ecabb2406fcfba3ced9eab01e6177f3bcea9d8be2e2db92ea5695358be67090",
+    "workflow_lib/executor.py": "90b7cde1143b8c0b633daec8761f0ec11b95efbb4ac7020302923dd808b9ac1c",
     "workflow_lib/presets.py": "db16e1432da9a91a0cf0408bc60fbfca468a6f736b66ffdbd9c4f2a105c2bf15",
     "workflow_lib/schema.py": "0654504fd8178100a61fef88337c40eab41561e3d030e0c9367c87bc9c7547ba",
     "workflow_lib/state.py": "9ff1bcc5072a75511809ba919c5ed89a42b2c10e18f328d9c94d6593843d066f"

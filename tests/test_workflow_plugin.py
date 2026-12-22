@@ -1721,6 +1721,37 @@ class WorkflowPluginTests(unittest.TestCase):
         self.assertEqual([s["status"] for s in res_skip["step_trace"]], ["skipped", "ok", "ok"])
         self.assertEqual(base64.b64decode(res_skip["content_b64"]), srt_out)
 
+        # 5. auto_enrich returning {"ok": False} honors on_error ("skip" -> skipped, "fail" -> raises PluginError)
+        def _plug_enrich_fail(payload):
+            op = payload.get("op")
+            if op in ("list", "catalog"):
+                return {"plugins": [{"id": "context_memory", "kind": "extension", "provides": ["context_memory.v1"]}]}
+            if op == "call":
+                req_inner = payload.get("request") or {}
+                if req_inner.get("op") == "auto_enrich":
+                    return {"ok": False, "error": "upstream_timeout", "skipped": False}
+                if req_inner.get("op") == "translate_with_context":
+                    return {"ok": True, "content_b64": base64.b64encode(srt_out).decode("ascii"), "format": "srt"}
+            raise AssertionError(f"Unexpected host.plugins.v1 call: {payload}")
+
+        ctx_fail_skip = _FakeCtx(
+            handlers={
+                "host.media.v1": lambda _p: {"media": {"media_type": "episode", "id": 3, "title": "Altered Carbon"}, "subtitles": []},
+                "host.plugins.v1": _plug_enrich_fail,
+                "host.subtitles.v1": _sub_ok,
+            }
+        )
+        res_fail_skip = asyncio.run(self.plugin.run(run_req, ctx_fail_skip))
+        self.assertEqual([s["status"] for s in res_fail_skip["step_trace"]], ["skipped", "ok", "ok"])
+
+        from bazarr_plugin_sdk.errors import PluginError
+
+        wf_fail = copy.deepcopy(wf)
+        wf_fail["steps"][0]["on_error"] = "fail"
+        with self.assertRaises(PluginError) as ef_exc:
+            asyncio.run(self.plugin.run({**run_req, "config": _cfg([wf_fail])}, ctx_fail_skip))
+        self.assertEqual(ef_exc.exception.reason, "enrich_failed")
+
 
 if __name__ == "__main__":
     unittest.main()

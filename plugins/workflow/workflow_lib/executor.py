@@ -555,7 +555,7 @@ async def execute_workflow(
                     cm_req["min_active_entries"] = max(1, int(params["min_active_entries"]))
                 except (TypeError, ValueError):
                     pass
-            await ctx.host_call(
+            cm_res = await ctx.host_call(
                 "host.plugins.v1",
                 {
                     "op": "call",
@@ -567,6 +567,11 @@ async def execute_workflow(
                 timeout=step_timeout,
                 cancellable=True,
             )
+            if isinstance(cm_res, Mapping):
+                cm_payload = cm_res.get("result") if isinstance(cm_res.get("result"), Mapping) else cm_res
+                if cm_payload.get("ok") is False:
+                    err_msg = str(cm_payload.get("error") or "Context Memory enrichment failed.")
+                    raise PluginError(DECLINED, err_msg, reason="enrich_failed")
             return
 
         if kind == "post_processor":

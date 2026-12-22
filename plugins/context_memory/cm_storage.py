@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -1714,6 +1715,18 @@ class ContextMemoryStore:
             if existing is not None:
                 if not can_overwrite(existing["trust_tier"], tier):
                     return int(existing["id"])
+                note_to_store = clean_note
+                if source_kind == "cross_episode" or existing["source_kind"] == "cross_episode":
+                    ep_tags = set(re.findall(r"S\d{2}E\d{2}", str(existing["note"] or "")))
+                    ep_tags.update(re.findall(r"S\d{2}E\d{2}", clean_note))
+                    if int(episode) > 0:
+                        ep_tags.add(f"S{int(season):02d}E{int(episode):02d}")
+                    sorted_tags = sorted(ep_tags)
+                    if len(sorted_tags) >= 2:
+                        note_to_store = clean_text(
+                            f"Seen in {len(sorted_tags)} episodes ({', '.join(sorted_tags[:6])})",
+                            max_chars=MAX_NOTE_CHARS,
+                        )
                 conn.execute(
                     """
                     UPDATE glossary_rules SET
@@ -1731,7 +1744,7 @@ class ContextMemoryStore:
                     WHERE id = ?;
                     """,
                     (
-                        tgt, tgt, 1 if dnt else 0, clean_note, clean_note,
+                        tgt, tgt, 1 if dnt else 0, note_to_store, note_to_store,
                         tier, origin, source_kind, source_kind, model_id, model_id,
                         source_sub_sha256, source_sub_sha256, license_info, license_info,
                         now, existing["id"],
@@ -2093,6 +2106,21 @@ class ContextMemoryStore:
                 "SELECT * FROM external_bindings WHERE title_key = ? ORDER BY provider, season_from;",
                 (title_key,),
             ).fetchall()
+            g_prov_rows = conn.execute(
+                """
+                SELECT DISTINCT record_id, season, episode
+                FROM provenance
+                WHERE title_key = ? AND record_type = 'glossary' AND episode > 0
+                ORDER BY season ASC, episode ASC;
+                """,
+                (title_key,),
+            ).fetchall()
+
+        glossary_eps_by_id: dict[int, set[str]] = {}
+        for pr in g_prov_rows:
+            glossary_eps_by_id.setdefault(int(pr["record_id"]), set()).add(
+                f"S{int(pr['season']):02d}E{int(pr['episode']):02d}"
+            )
 
         aliases_by_ent: dict[int, list[dict[str, Any]]] = {}
         for a in a_rows:
@@ -2153,6 +2181,9 @@ class ContextMemoryStore:
                 "stale": bool(g["stale"]),
                 "source_sub_sha256": g["source_sub_sha256"] or None,
             }
+            ep_tags = set(glossary_eps_by_id.get(gid, set()))
+            ep_tags.update(re.findall(r"S\d{2}E\d{2}", str(g["note"] or "")))
+            distinct_eps = sorted(ep_tags)
             item = {
                 "id": gid,
                 "source_lang": g["source_lang"],
@@ -2163,6 +2194,8 @@ class ContextMemoryStore:
                 "note": g["note"] or None,
                 "trust_tier": g["trust_tier"],
                 "season": int(g["season"] or 0) if "season" in g.keys() else 0,
+                "distinct_episodes": distinct_eps,
+                "episode_count": len(distinct_eps),
                 "license_info": g["license_info"] or None,
                 "provenance": prov,
             }
@@ -2175,6 +2208,7 @@ class ContextMemoryStore:
                     "summary": f"{g['source_term']} -> {tgt_disp}",
                     "payload": item,
                     "trust_tier": g["trust_tier"],
+                    "episode_count": len(distinct_eps),
                     "provenance": prov,
                 })
 

@@ -794,6 +794,140 @@ Altered Carbon is set in a future where consciousness is stored in cortical stac
         self.assertGreater(wm_by_name["Takeshi Kovacs"]["prominence"], wm_by_name["Edgar Poe"]["prominence"])
         self.assertLessEqual(wm_by_name["Edgar Poe"]["prominence"], 6.0)
 
+    def test_wikidata_oversized_claims_recovery_non_english_sitelink_and_multilingual_cast(self):
+        from cs_adapters import parse_wikimedia_cast_entities
+        from cs_http import HardenedHttpClient
+
+        # 1. ResponseTooLargeError recovery in fetch_wikidata (P144 + linked person claims + non-person never fetches claims)
+        claims_calls: list[str] = []
+        huge_body = b"x" * (1024 * 1024 + 512)
+
+        def transport_oversized(method, scheme, host, port, path, headers, body, timeout):
+            del method, scheme, port, headers, body, timeout
+            if host == "www.wikidata.org":
+                if "list=search" in path:
+                    return 200, {}, json.dumps({"query": {"search": [{"title": "Q500001"}]}}).encode()
+                if "ids=Q500001" in path:
+                    return 200, {}, json.dumps({
+                        "entities": {
+                            "Q500001": {
+                                "id": "Q500001",
+                                "sitelinks": {"huwiki": {"title": "Szabadság – Különjárat"}},
+                                "claims": {
+                                    "P674": [
+                                        {"mainsnak": {"datavalue": {"value": {"id": "Q101"}}}},
+                                        {"mainsnak": {"datavalue": {"value": {"id": "Q102"}}}},
+                                    ],
+                                    "P144": [{"mainsnak": {"datavalue": {"value": {"id": "Q999"}}}}],
+                                    "P840": [{"mainsnak": {"datavalue": {"value": {"id": "Q201"}}}}],
+                                },
+                            }
+                        }
+                    }).encode()
+                if "props=claims" in path:
+                    claims_calls.append(path)
+                    # P144 oversized source work + Q101 oversized historical figure trigger >1 MiB cap.
+                    if "Q999" in path or "Q101" in path:
+                        return 200, {}, huge_body
+                    if "ids=Q102" in path:
+                        return 200, {}, json.dumps({
+                            "entities": {
+                                "Q102": {
+                                    "id": "Q102",
+                                    "claims": {"P21": [{"mainsnak": {"datavalue": {"value": {"id": "Q6581072"}}}}]},
+                                }
+                            }
+                        }).encode()
+                if "props=labels%7Caliases" in path or "props=labels|aliases" in path:
+                    return 200, {}, json.dumps({
+                        "entities": {
+                            "Q101": {"id": "Q101", "labels": {"en": {"value": "Franz Joseph I"}}, "aliases": {}},
+                            "Q102": {"id": "Q102", "labels": {"en": {"value": "Elisabeth of Austria"}}, "aliases": {}},
+                            "Q201": {"id": "Q201", "labels": {"en": {"value": "Vienna"}}, "aliases": {}},
+                        }
+                    }).encode()
+            if host == "api.wikimedia.org" and "/wikipedia/hu/page/" in path:
+                hu_wiki = """
+== Cselekmény ==
+A történet 1956-ban játszódik Budapesten, amikor egy csapat fiatal elhatározza, hogy eltérít egy repülőgépet.
+
+=== Szereplők ===
+* Misi: [[Varju Kálmán]]
+* Pacek: [[Lengyel Tamás (színművész)|Lengyel Tamás]]
+* Ávós 1.: [[Valaki Más]]
+
+=== Alkotók ===
+* Rendező: [[Fazakas Péter]]
+"""
+                return 200, {}, json.dumps({"title": "Szabadság – Különjárat", "source": hu_wiki}).encode()
+            return 404, {}, b"{}"
+
+        plugin = self.mod.ContextSourcesPluginImpl(http_client=HardenedHttpClient(transport=transport_oversized))
+        bundle = plugin.fetch_bundle(
+            {"media_type": "movie", "title": "Szabadság - Különjárat", "imdb_id": "tt2818916"},
+            "en",
+            {"sources": ["wikidata", "wikimedia"], "include_wikimedia_prose": True, "source_lang": "hu"},
+        )
+        # Wikidata MUST survive oversized P144 + Q101 claims and return entities + sitelink -> hu Wikipedia!
+        wd_ents = {e["name"]: e for e in bundle["entities"] if e.get("source_kind") == "wikidata"}
+        self.assertIn("Franz Joseph I", wd_ents)
+        self.assertIn("Elisabeth of Austria", wd_ents)
+        self.assertEqual(wd_ents["Elisabeth of Austria"]["gender"], "female")
+        self.assertIn("Vienna", wd_ents)
+        # Non-person place Q201 MUST NEVER request props=claims.
+        self.assertFalse(any("Q201" in call for call in claims_calls))
+        # Non-English hu sitelink fallback fetched hu Wikipedia and parsed Hungarian Szereplők!
+        wm_ents = {e["name"]: e for e in bundle["entities"] if e.get("source_kind") == "wikimedia_cast"}
+        self.assertIn("Misi", wm_ents)
+        self.assertIn("Pacek", wm_ents)
+        self.assertEqual(wm_ents["Misi"]["aliases"][0]["lang"], "hu")
+        self.assertNotIn("Ávós 1.", wm_ents)
+        self.assertNotIn("Rendező", wm_ents)
+        self.assertIn("wikimedia", bundle["sources_used"])
+
+        # 2. Multilingual cast sections: German (als), Spanish (como), French (Distribution + dans le rôle de), crew excluded.
+        de_wiki = """
+== Besetzung ==
+* Devrim Lingnau als Elisabeth von Österreich, Kaiserin
+* Philip Froissant als Franz Joseph I., Kaiser
+
+== Produktion ==
+* Produzent als Ignorieren Sie Dies
+"""
+        de_ents = {e["name"]: e for e in parse_wikimedia_cast_entities(de_wiki, wiki_lang="de")}
+        self.assertIn("Elisabeth von Österreich", de_ents)
+        self.assertIn("Franz Joseph I", de_ents)
+        self.assertEqual(de_ents["Elisabeth von Österreich"]["aliases"][0]["lang"], "de")
+        self.assertNotIn("Ignorieren Sie Dies", de_ents)
+
+        es_wiki = """
+== Reparto ==
+* Úrsula Corberó como Silene Oliveira / Tokio, narradora
+* Álvaro Morte como Sergio Marquina / El Profesor
+
+== Equipo técnico ==
+* Director como No Incluir
+"""
+        es_ents = {e["name"]: e for e in parse_wikimedia_cast_entities(es_wiki, wiki_lang="es")}
+        self.assertIn("Silene Oliveira", es_ents)
+        self.assertIn("Sergio Marquina", es_ents)
+        self.assertEqual(es_ents["Silene Oliveira"]["aliases"][0]["lang"], "es")
+        self.assertNotIn("No Incluir", es_ents)
+
+        fr_wiki = """
+== Distribution ==
+* Omar Sy dans le rôle de Assane Diop, gentleman cambrioleur
+* Ludivine Sagnier en tant que Claire Laurent
+
+== Équipe technique ==
+* Réalisateur dans le rôle de Ignorer
+"""
+        fr_ents = {e["name"]: e for e in parse_wikimedia_cast_entities(fr_wiki, wiki_lang="fr")}
+        self.assertIn("Assane Diop", fr_ents)
+        self.assertIn("Claire Laurent", fr_ents)
+        self.assertEqual(fr_ents["Assane Diop"]["aliases"][0]["lang"], "fr")
+        self.assertNotIn("Ignorer", fr_ents)
+
     def test_sdk_loopback_conformance(self):
         from bazarr_plugin_sdk.testing import LoopbackHost
 

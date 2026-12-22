@@ -8,7 +8,7 @@ import re
 import urllib.parse
 from typing import Any
 
-from cs_http import HardenedHttpClient, RateLimitedError, SourceHttpError
+from cs_http import HardenedHttpClient, RateLimitedError, ResponseTooLargeError, SourceHttpError
 
 BUNDLE_SCHEMA = "bazarr.context_facts.v1"
 
@@ -291,25 +291,43 @@ def fetch_wikidata(
                     seen_char_qids.add(role_qid)
                     char_qids.append(role_qid)
 
-    # Secondary lookup: if P674 + P161->P453 yielded < 3 characters, check P144 ("based on") works in 1 batch.
+    # Secondary lookup: if P674 + P161->P453 yielded < 3 characters, check P144 ("based on") works.
     if len(char_qids) < 3:
         based_on_qids = [b for b in _extract_claim_values(work, WD_PROP_BASED_ON) if b.startswith("Q")][:3]
         if based_on_qids:
+            bo_map: dict[str, Any] = {}
             bo_q = urllib.parse.urlencode({
                 "action": "wbgetentities",
                 "ids": "|".join(based_on_qids),
                 "props": "claims",
                 "format": "json",
             })
-            bo_resp = client.get_json(f"https://www.wikidata.org/w/api.php?{bo_q}")
-            if bo_resp.status == 200:
-                bo_map = bo_resp.json().get("entities") or {}
+            try:
+                bo_resp = client.get_json(f"https://www.wikidata.org/w/api.php?{bo_q}")
+                if bo_resp.status == 200:
+                    bo_map = bo_resp.json().get("entities") or {}
+            except ResponseTooLargeError:
                 for b_qid in based_on_qids:
-                    b_node = bo_map.get(b_qid) or {}
-                    for cid in _extract_claim_values(b_node, WD_PROP_CHARACTERS):
-                        if cid.startswith("Q") and cid not in seen_char_qids:
-                            seen_char_qids.add(cid)
-                            char_qids.append(cid)
+                    try:
+                        one_q = urllib.parse.urlencode({
+                            "action": "wbgetentities",
+                            "ids": b_qid,
+                            "props": "claims",
+                            "format": "json",
+                        })
+                        one_resp = client.get_json(f"https://www.wikidata.org/w/api.php?{one_q}")
+                        if one_resp.status == 200:
+                            bo_map.update(one_resp.json().get("entities") or {})
+                    except (ResponseTooLargeError, SourceHttpError):
+                        continue
+            except SourceHttpError:
+                bo_map = {}
+            for b_qid in based_on_qids:
+                b_node = bo_map.get(b_qid) or {}
+                for cid in _extract_claim_values(b_node, WD_PROP_CHARACTERS):
+                    if cid.startswith("Q") and cid not in seen_char_qids:
+                        seen_char_qids.add(cid)
+                        char_qids.append(cid)
 
     loc_qids = [lid for lid in _extract_claim_values(work, WD_PROP_NARRATIVE_LOCATION) if lid.startswith("Q")]
     univ_qids = [uid for uid in _extract_claim_values(work, WD_PROP_UNIVERSE) if uid.startswith("Q")]
@@ -336,75 +354,116 @@ def fetch_wikidata(
     glossary_out: list[dict[str, Any]] = []
 
     if dedup_specs:
-        batch_ids = "|".join(q for q, _ in dedup_specs)
-        batch_q = urllib.parse.urlencode({
-            "action": "wbgetentities",
-            "ids": batch_ids,
-            "props": "labels|aliases|claims",
-            "languages": langs,
-            "format": "json",
-        })
-        batch_resp = client.get_json(f"https://www.wikidata.org/w/api.php?{batch_q}")
-        if batch_resp.status == 200:
-            linked_map = batch_resp.json().get("entities") or {}
-            char_idx = 0
-            for l_qid, l_type in dedup_specs:
-                node = linked_map.get(l_qid) or {}
-                labels = node.get("labels") or {}
-                aliases_map = node.get("aliases") or {}
-                src_label = (
-                    (labels.get(src_wd) or {}).get("value")
-                    or (labels.get("en") or {}).get("value")
-                    or ""
-                )
-                if not src_label:
-                    continue
-                gender = ""
-                for g_qid in _extract_claim_values(node, WD_PROP_SEX_GENDER):
+        # 1) Fetch lightweight labels|aliases FIRST in chunks of 15 QIDs (never blows 1 MiB cap).
+        linked_map: dict[str, Any] = {}
+        for i in range(0, len(dedup_specs), 15):
+            chunk_ids = "|".join(q for q, _ in dedup_specs[i : i + 15])
+            lbl_q = urllib.parse.urlencode({
+                "action": "wbgetentities",
+                "ids": chunk_ids,
+                "props": "labels|aliases",
+                "languages": langs,
+                "format": "json",
+            })
+            try:
+                lbl_resp = client.get_json(f"https://www.wikidata.org/w/api.php?{lbl_q}")
+                if lbl_resp.status == 200:
+                    linked_map.update(lbl_resp.json().get("entities") or {})
+            except (ResponseTooLargeError, SourceHttpError):
+                continue
+
+        # 2) Fetch claims (P21 gender ONLY) strictly for person QIDs in chunks of 5, with per-QID fallback.
+        person_qids = [q for q, lt in dedup_specs if lt == "person" and q in linked_map]
+        person_claims_map: dict[str, Any] = {}
+        for i in range(0, len(person_qids), 5):
+            p_chunk = person_qids[i : i + 5]
+            cl_q = urllib.parse.urlencode({
+                "action": "wbgetentities",
+                "ids": "|".join(p_chunk),
+                "props": "claims",
+                "format": "json",
+            })
+            try:
+                cl_resp = client.get_json(f"https://www.wikidata.org/w/api.php?{cl_q}")
+                if cl_resp.status == 200:
+                    person_claims_map.update(cl_resp.json().get("entities") or {})
+            except ResponseTooLargeError:
+                for pq in p_chunk:
+                    try:
+                        one_cl_q = urllib.parse.urlencode({
+                            "action": "wbgetentities",
+                            "ids": pq,
+                            "props": "claims",
+                            "format": "json",
+                        })
+                        one_cl_resp = client.get_json(f"https://www.wikidata.org/w/api.php?{one_cl_q}")
+                        if one_cl_resp.status == 200:
+                            person_claims_map.update(one_cl_resp.json().get("entities") or {})
+                    except (ResponseTooLargeError, SourceHttpError):
+                        continue
+            except SourceHttpError:
+                continue
+
+        char_idx = 0
+        for l_qid, l_type in dedup_specs:
+            node = linked_map.get(l_qid) or {}
+            labels = node.get("labels") or {}
+            aliases_map = node.get("aliases") or {}
+            src_label = (
+                (labels.get(src_wd) or {}).get("value")
+                or (labels.get("en") or {}).get("value")
+                or ""
+            )
+            if not src_label:
+                continue
+            gender = ""
+            if l_type == "person":
+                c_node = person_claims_map.get(l_qid) or node
+                for g_qid in _extract_claim_values(c_node, WD_PROP_SEX_GENDER):
                     if g_qid in _WD_GENDER_MAP:
                         gender = _WD_GENDER_MAP[g_qid]
                         break
 
-                alias_items: list[dict[str, Any]] = []
-                for l_code, lbl in labels.items():
-                    if isinstance(lbl, dict) and lbl.get("value"):
-                        alias_items.append({"lang": l_code, "surface_form": lbl["value"], "is_canonical": True})
-                for l_code, alist in aliases_map.items():
-                    for a in alist or []:
-                        if isinstance(a, dict) and a.get("value"):
-                            alias_items.append({"lang": l_code, "surface_form": a["value"], "is_canonical": False})
+            alias_items: list[dict[str, Any]] = []
+            for l_code, lbl in labels.items():
+                if isinstance(lbl, dict) and lbl.get("value"):
+                    alias_items.append({"lang": l_code, "surface_form": lbl["value"], "is_canonical": True})
+            for l_code, alist in aliases_map.items():
+                for a in alist or []:
+                    if isinstance(a, dict) and a.get("value"):
+                        alias_items.append({"lang": l_code, "surface_form": a["value"], "is_canonical": False})
 
-                if l_type == "person":
-                    ent_prominence = max(15.0, round(35.0 - char_idx * 1.0, 2))
-                    char_idx += 1
-                else:
-                    ent_prominence = 10.0
+            if l_type == "person":
+                ent_prominence = max(15.0, round(35.0 - char_idx * 1.0, 2))
+                char_idx += 1
+            else:
+                ent_prominence = 10.0
 
-                entities_out.append({
-                    "canonical_name": src_label,
-                    "entity_type": l_type,
-                    "gender": gender,
-                    "prominence": ent_prominence,
-                    "trust_tier": "external_structured",
+            entities_out.append({
+                "canonical_name": src_label,
+                "entity_type": l_type,
+                "gender": gender,
+                "prominence": ent_prominence,
+                "trust_tier": "external_structured",
+                "origin": "external_structured",
+                "source_kind": "wikidata",
+                "license_info": "CC0 1.0",
+                "aliases": alias_items,
+            })
+            if tgt_wd and tgt_wd in labels and labels[tgt_wd].get("value"):
+                tgt_label = labels[tgt_wd]["value"]
+                glossary_out.append({
+                    "source_lang": source_lang,
+                    "target_lang": target_lang,
+                    "source_term": src_label,
+                    "target_term": tgt_label,
+                    "dnt": tgt_label.lower() == src_label.lower(),
+                    "trust_tier": "candidate",  # Unverified target overrides stay quarantined
                     "origin": "external_structured",
                     "source_kind": "wikidata",
                     "license_info": "CC0 1.0",
-                    "aliases": alias_items,
+                    "note": f"Wikidata {l_qid}",
                 })
-                if tgt_wd and tgt_wd in labels and labels[tgt_wd].get("value"):
-                    tgt_label = labels[tgt_wd]["value"]
-                    glossary_out.append({
-                        "source_lang": source_lang,
-                        "target_lang": target_lang,
-                        "source_term": src_label,
-                        "target_term": tgt_label,
-                        "dnt": tgt_label.lower() == src_label.lower(),
-                        "trust_tier": "candidate",  # Unverified target overrides stay quarantined
-                        "origin": "external_structured",
-                        "source_kind": "wikidata",
-                        "license_info": "CC0 1.0",
-                        "note": f"Wikidata {l_qid}",
-                    })
 
     return {
         "source": "wikidata",
@@ -633,8 +692,43 @@ _CAST_SECTION_HEADINGS = frozenset({
     "cast", "cast and characters", "characters", "main", "recurring",
     "main cast", "recurring cast", "supporting", "supporting cast",
     "voice cast", "starring", "main characters", "recurring characters",
+    "szereplők", "szereplok", "főszereplők", "foszereplok", "mellékszereplők", "mellekszereplok",
+    "besetzung", "darsteller", "hauptdarsteller", "nebendarsteller",
+    "reparto", "elenco", "personajes", "reparto principal", "reparto recurrente",
+    "personaggi", "interpreti", "personaggi e interpreti", "personnages",
+    "obsada", "rolverdeling", "в ролях", "актёры", "актеры",
 })
-_CAST_AS_SPLIT_RE = re.compile(r"\bas\s+", re.IGNORECASE)
+_CAST_EXCLUDED_SUBSTRS = (
+    "casting", "alkotók", "alkotok", "stáb", "stab", "produktion",
+    "équipe technique", "equipe technique", "equipo técnico", "equipo tecnico",
+    "crew", "production",
+)
+_CAST_AS_SPLIT_RE = re.compile(
+    r"\b(?:as|als|como|dans le r[oô]le de|en tant que|mint|jako)\s+",
+    re.IGNORECASE,
+)
+_ACTOR_NAME_PARTICLES = frozenset({"de", "del", "della", "da", "di", "van", "von", "der", "la", "le", "du", "y", "e", "ifj.", "id."})
+
+
+def _looks_like_actor_name(text: str) -> bool:
+    """Return True when right side of 'Character: Actor' is a 2-4 word capitalized actor name (not prose)."""
+    clean = text.strip(" .,:;-\u2013\u2014()[]\"'")
+    if not clean or len(clean) > 50 or any(ch.isdigit() for ch in clean):
+        return False
+    if any(p in clean for p in (".", "!", "?", ";", "/")):
+        return False
+    words = clean.split()
+    if not (2 <= len(words) <= 4):
+        return False
+    cap_count = 0
+    for w in words:
+        w_low = w.lower()
+        if w_low in _ACTOR_NAME_PARTICLES:
+            continue
+        if not w[0].isupper():
+            return False
+        cap_count += 1
+    return cap_count >= 2
 _CAST_PAREN_RE = re.compile(r"\([^()]*\)")
 # Double quotes only (never single apostrophe ') so Irish/alien names like O'Neill or Teal'c are never mangled.
 _CAST_QUOTE_NICK_RE = re.compile(r"""["\u201c\u201d]([^"\u201c\u201d]{2,24})["\u201c\u201d]""")
@@ -678,15 +772,17 @@ def parse_wikimedia_cast_entities(
     wikitext: str,
     *,
     page_url: str = "",
+    wiki_lang: str = "en",
     max_entities: int = 40,
 ) -> list[dict[str, Any]]:
-    """Extract structured character entities from Wikipedia Cast/Characters bullets ('* Actor as Character, bio')."""
+    """Extract structured character entities from multilingual Wikipedia Cast/Characters bullets."""
     if not wikitext:
         return []
     matches = list(_WIKI_HEADING_RE.finditer(wikitext))
     if not matches:
         return []
 
+    lang = _base_lang(wiki_lang or "en")
     cast_bodies: list[tuple[str, str]] = []
     in_cast_parent = False
     parent_level = 0
@@ -698,27 +794,36 @@ def parse_wikimedia_cast_entities(
         end = matches[i + 1].start() if i + 1 < len(matches) else len(wikitext)
         body = wikitext[start:end].strip()
 
-        if low in _NON_DIEGETIC_HEADINGS or "casting" in low:
+        is_fr_distribution = lang == "fr" and (low == "distribution" or low.startswith("distribution "))
+        if not is_fr_distribution and (
+            low in _NON_DIEGETIC_HEADINGS or any(bad in low for bad in _CAST_EXCLUDED_SUBSTRS)
+        ):
             if level <= parent_level or not in_cast_parent:
                 in_cast_parent = False
             continue
-        if low in _CAST_SECTION_HEADINGS or ("cast" in low and "casting" not in low) or "character" in low:
+        if (
+            is_fr_distribution
+            or low in _CAST_SECTION_HEADINGS
+            or ("cast" in low and "casting" not in low)
+            or "character" in low
+            or any(k in low for k in ("szereplő", "szereplo", "besetzung", "darsteller", "reparto", "elenco", "personaggi", "interpreti", "obsada", "rolverdeling", "в ролях"))
+        ):
             if not in_cast_parent or level <= parent_level:
                 in_cast_parent = True
                 parent_level = level
-            if "supporting" in low:
+            if any(k in low for k in ("supporting", "mellékszerepl", "mellekszerepl", "nebendarsteller", "secundar", "secondair")):
                 tier_bucket = "supporting"
-            elif "recurring" in low or "guest" in low or "other" in low:
+            elif any(k in low for k in ("recurring", "recurrent", "guest", "other")):
                 tier_bucket = "recurring"
             else:
                 tier_bucket = "main"
             cast_bodies.append((tier_bucket, body))
         elif in_cast_parent and level > parent_level:
-            if low in ("main", "main cast", "starring"):
+            if low in ("main", "main cast", "starring", "principaux", "principales", "hauptdarsteller", "főszereplők", "foszereplok"):
                 cast_bodies.append(("main", body))
-            elif low in ("supporting", "supporting cast"):
+            elif low in ("supporting", "supporting cast", "secondaires", "secundarios", "nebendarsteller", "mellékszereplők", "mellekszereplok"):
                 cast_bodies.append(("supporting", body))
-            elif low in ("recurring", "recurring cast", "guest", "guests", "voice", "others"):
+            elif low in ("recurring", "recurring cast", "recurrentes", "récurrents", "guest", "guests", "voice", "others"):
                 cast_bodies.append(("recurring", body))
         else:
             if level <= parent_level:
@@ -733,24 +838,37 @@ def parse_wikimedia_cast_entities(
             if not ln.startswith("*") or ln.startswith("**"):
                 continue
             plain = _strip_wiki_markup(ln.lstrip("*").strip())
-            if not plain or len(plain) < 6:
+            if not plain or len(plain) < 5:
                 continue
             # Strip nested parentheticals BEFORE searching for " as " so "(credited as Johnny D) as Takeshi Kovacs"
             # and "(season 1 (main); season 2 (guest))" never corrupt actor/character splitting.
             plain_no_parens = _strip_nested_parens(plain)
             as_match = _CAST_AS_SPLIT_RE.search(plain_no_parens)
-            if not as_match:
+            raw_char_block = ""
+            raw_role = ""
+            if as_match:
+                actor_prefix = plain_no_parens[: as_match.start()].strip(" .,:;-\u2013\u2014()[]\"'")
+                if not actor_prefix or not actor_prefix[0].isupper() or _CAST_PROSE_PREFIX_RE.match(actor_prefix):
+                    continue
+                after_as_clean = plain_no_parens[as_match.end() :].strip()
+                if not after_as_clean:
+                    continue
+                parts = re.split(r"(?:,\s+|:\s+|;\s+|\s+[\-\u2013\u2014]\s+)", after_as_clean, maxsplit=1)
+                raw_char_block = parts[0].strip()
+                raw_role = parts[1].strip() if len(parts) > 1 else ""
+            elif ":" in plain_no_parens:
+                # Multilingual 'Character: Actor' format (e.g. Hungarian Wikipedia: '* Misi: Varju Kálmán').
+                left_side, right_side = plain_no_parens.split(":", 1)
+                left_clean = left_side.strip(" .,:;-\u2013\u2014()[]\"'")
+                right_clean = right_side.strip()
+                if not left_clean or any(ch.isdigit() for ch in left_clean):
+                    continue
+                actor_part = re.split(r"(?:,\s+|;\s+|\s+[\-\u2013\u2014]\s+)", right_clean, maxsplit=1)[0].strip()
+                if not _looks_like_actor_name(actor_part):
+                    continue
+                raw_char_block = left_clean
+            else:
                 continue
-            actor_prefix = plain_no_parens[: as_match.start()].strip(" .,:;-\u2013\u2014()[]\"'")
-            if not actor_prefix or not actor_prefix[0].isupper() or _CAST_PROSE_PREFIX_RE.match(actor_prefix):
-                continue
-            after_as_clean = plain_no_parens[as_match.end() :].strip()
-            if not after_as_clean:
-                continue
-
-            parts = re.split(r"(?:,\s+|:\s+|;\s+|\s+[\-\u2013\u2014]\s+)", after_as_clean, maxsplit=1)
-            raw_char_block = parts[0].strip()
-            raw_role = parts[1].strip() if len(parts) > 1 else ""
 
             role_note = ""
             if raw_role:
@@ -775,7 +893,7 @@ def parse_wikimedia_cast_entities(
                 if nick_m:
                     nick = nick_m.group(1).strip()
                     if nick and len(nick) >= 2:
-                        extra_aliases.append({"lang": "en", "surface_form": nick, "is_canonical": False})
+                        extra_aliases.append({"lang": lang, "surface_form": nick, "is_canonical": False})
                     raw_primary = _CAST_QUOTE_NICK_RE.sub(" ", raw_primary)
 
                 char_name = _WS_RE.sub(" ", raw_primary).strip(" .,:;-\u2013\u2014/()[]\"'")
@@ -789,9 +907,9 @@ def parse_wikimedia_cast_entities(
                 for alt_raw in slash_parts[1:]:
                     alt_clean = _WS_RE.sub(" ", _CAST_QUOTE_NICK_RE.sub(" ", alt_raw)).strip(" .,:;-\u2013\u2014/()[]\"'")
                     if _valid_cast_person_name(alt_clean) and alt_clean.lower() != low_name:
-                        extra_aliases.append({"lang": "en", "surface_form": alt_clean, "is_canonical": False})
+                        extra_aliases.append({"lang": lang, "surface_form": alt_clean, "is_canonical": False})
 
-                aliases_out = [{"lang": "en", "surface_form": char_name, "is_canonical": True}]
+                aliases_out = [{"lang": lang, "surface_form": char_name, "is_canonical": True}]
                 seen_al = {low_name}
                 for al in extra_aliases:
                     al_low = al["surface_form"].lower()
@@ -847,7 +965,7 @@ def fetch_wikimedia_prose(
     source_text = str(payload.get("source") or "")
     sections = filter_diegetic_sections(source_text)
     page_url = f"https://{lang}.wikipedia.org/wiki/{encoded_title}"
-    cast_entities = parse_wikimedia_cast_entities(source_text, page_url=page_url)
+    cast_entities = parse_wikimedia_cast_entities(source_text, page_url=page_url, wiki_lang=lang)
 
     # Produce bounded deterministic sentence-level candidate Fact Cards from lead/premise/terminology
     # (always quarantined as trust_tier="candidate", origin="external_prose"), plus raw diegetic

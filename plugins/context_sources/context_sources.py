@@ -479,13 +479,30 @@ class ContextSourcesPluginImpl(ExtensionPlugin):
 
         # 3. Wikimedia REST (explicitly opt-in, resolved via Wikidata sitelink only, diegetic sections only).
         if "wikimedia" in requested_set and (cfg["enable_wikimedia"] or opts.get("include_wikimedia_prose", False)):
-            wiki_lang = opts.get("wiki_lang") or "en"
-            sitelink_title = str(
-                opts.get("sitelink_title")
-                or sitelinks.get(wiki_lang)
-                or sitelinks.get("en")
-                or ""
-            )
+            wiki_lang = str(opts.get("wiki_lang") or "").strip().lower().split("-", 1)[0]
+            sitelink_title = str(opts.get("sitelink_title") or "").strip()
+            if sitelink_title:
+                wiki_lang = wiki_lang or "en"
+            else:
+                src_base = str(source_lang or "").strip().lower().split("-", 1)[0]
+                tgt_base = str(target_lang or "").strip().lower().split("-", 1)[0]
+                candidate_langs: list[str] = []
+                for cand in (wiki_lang, "en", src_base, tgt_base):
+                    if cand and cand != "auto" and cand not in candidate_langs:
+                        candidate_langs.append(cand)
+                wiki_lang = ""
+                for cand in candidate_langs:
+                    if sitelinks.get(cand):
+                        wiki_lang = cand
+                        sitelink_title = str(sitelinks[cand]).strip()
+                        break
+                if not sitelink_title:
+                    for sl_lang, sl_title in sitelinks.items():
+                        if sl_lang and str(sl_title or "").strip():
+                            wiki_lang = str(sl_lang).strip().lower()
+                            sitelink_title = str(sl_title).strip()
+                            break
+                wiki_lang = wiki_lang or "en"
             if not sitelink_title:
                 all_warnings.append("wikimedia_skipped_no_wikidata_sitelink")
             else:

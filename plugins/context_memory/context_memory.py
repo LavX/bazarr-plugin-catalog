@@ -57,6 +57,8 @@ from cm_storage import (  # noqa: E402
     parse_season_int,
 )
 from cm_subtitles import (  # noqa: E402
+    align_cues_by_timestamp,
+    extract_cue_spans,
     parse_subtitle,
     render_translation_system_prompt,
     serialize_subtitle,
@@ -1240,6 +1242,8 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             ep_season = int(season or 0)
             ep_number = int(episode or 0)
             ep_tag = f"S{ep_season:02d}E{ep_number:02d}"
+            if source_sha and (ep_season or ep_number):
+                store.mark_episode_candidates_stale(title_key, ep_season, ep_number, source_sha)
             cur_ent = store.get_title_entries(title_key)
             known_entity_tokens: set[str] = set()
             known_entity_full: set[str] = set()
@@ -1803,7 +1807,13 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                                                 t_bytes, t_fmt = subtitle_bytes_from_host_result(t_res)
                                                 t_parsed = parse_subtitle(t_bytes, t_fmt)
                                                 if t_parsed.cues:
-                                                    ep_entry["target_cues"] = t_parsed.cues
+                                                    a_src, a_tgt = align_cues_by_timestamp(
+                                                        extract_cue_spans(parsed),
+                                                        extract_cue_spans(t_parsed),
+                                                    )
+                                                    if a_src and a_tgt:
+                                                        ep_entry["aligned_source_cues"] = a_src
+                                                        ep_entry["target_cues"] = a_tgt
                                             except Exception:
                                                 pass
                                     prescan_episodes.append(ep_entry)
@@ -1847,7 +1857,8 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                 {
                     "season": ep.get("season") or 0,
                     "episode": ep.get("episode") or 0,
-                    "source_cues": ep.get("cues") or [],
+                    "source_sub_sha256": ep.get("source_sub_sha256") or "",
+                    "source_cues": ep.get("aligned_source_cues") or ep.get("cues") or [],
                     "target_cues": ep.get("target_cues") or [],
                 }
                 for ep in prescan_episodes
@@ -1866,18 +1877,27 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                     origin="cross_episode",
                 )
                 for cg in ce_glossary:
-                    gid = store.upsert_glossary_rule(
-                        title_key,
-                        cg["source_term"],
-                        cg["target_lang"],
-                        target_term=cg["target_term"],
-                        source_lang=cg["source_lang"],
-                        dnt=cg["dnt"],
-                        note=cg["note"],
-                        trust_tier="candidate",
-                        origin="cross_episode",
-                        source_kind="cross_episode",
-                    )
+                    contrib = list(cg.get("contributing_episodes") or []) or [
+                        {"season": 0, "episode": 0, "source_sub_sha256": ""}
+                    ]
+                    gid = None
+                    for ep_meta in contrib:
+                        gid = store.upsert_glossary_rule(
+                            title_key,
+                            cg["source_term"],
+                            cg["target_lang"],
+                            target_term=cg["target_term"],
+                            source_lang=cg["source_lang"],
+                            dnt=cg["dnt"],
+                            note=cg["note"],
+                            trust_tier="candidate",
+                            origin="cross_episode",
+                            source_kind="cross_episode",
+                            source_sub_sha256=str(ep_meta.get("source_sub_sha256") or ""),
+                            season=int(ep_meta.get("season") or 0),
+                            episode=int(ep_meta.get("episode") or 0),
+                            scope_season=0,
+                        )
                     if gid is not None:
                         added["candidates"] += 1
 
@@ -2190,7 +2210,15 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             "wikimedia",
             "wikimedia_cast",
         }
-        cur = store.get_title_entries(title_key)
+        req_season = parse_season_int(
+            req.get("season") if req.get("season") is not None else media.get("season")
+        )
+        req_target_lang = normalize_lang(req.get("target_lang") or req.get("target_language") or "")
+        cur = store.get_title_entries(
+            title_key,
+            target_lang=(req_target_lang or None),
+            season=(req_season or None),
+        )
         active_count = sum(
             1 for e in (cur.get("entities") or []) if e.get("trust_tier") in active_tiers
         ) + sum(

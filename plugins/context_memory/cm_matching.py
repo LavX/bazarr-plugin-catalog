@@ -60,10 +60,22 @@ _STOPWORDS = frozenset({
 })
 
 # Multi-word or mid-sentence capitalized proper noun pattern for deterministic Season Pre-Scan.
-_PROPER_MULTI_RE = re.compile(
-    r"\b([A-Z\u00c0-\u024f][a-z\u00e0-\u024f]{2,20}(?:\s+[A-Z\u00c0-\u024f][a-z\u00e0-\u024f]{2,20}){1,2})\b"
+# Strictly separate Unicode uppercase (Lu) vs lowercase (Ll) letters so accented lowercase words
+# like "écoute école" never match as capitalized proper nouns.
+_LATIN_EXT_UPPER = "".join(
+    chr(cp) for cp in range(0x00C0, 0x0250) if unicodedata.category(chr(cp)) == "Lu"
 )
-_PROPER_MID_SENTENCE_RE = re.compile(r"(?<=[a-z,;:])\s+([A-Z][a-z]{2,20})\b")
+_LATIN_EXT_LOWER = "".join(
+    chr(cp) for cp in range(0x00C0, 0x0250) if unicodedata.category(chr(cp)) == "Ll"
+)
+_UPPER_CLASS = "A-Z" + _LATIN_EXT_UPPER
+_LOWER_CLASS = "a-z" + _LATIN_EXT_LOWER
+_PROPER_MULTI_RE = re.compile(
+    rf"\b([{_UPPER_CLASS}][{_LOWER_CLASS}]{{2,20}}(?:\s+[{_UPPER_CLASS}][{_LOWER_CLASS}]{{2,20}}){{1,2}})\b"
+)
+_PROPER_MID_SENTENCE_RE = re.compile(
+    rf"(?<=[{_LOWER_CLASS},;:])\s+([{_UPPER_CLASS}][{_LOWER_CLASS}]{{2,20}})\b"
+)
 _SPEAKER_LABEL_RE = re.compile(r"^\s*([A-Z][A-Za-z]{2,20}):\s+")
 
 # Common agglutinative / possessive suffixes allowed on longer (>= 4 char) Latin proper nouns.
@@ -455,6 +467,7 @@ def harvest_cross_episode_glossary(
         return []
 
     pair_episodes: dict[tuple[str, str], set[str]] = defaultdict(set)
+    pair_ep_meta: dict[tuple[str, str], dict[str, dict[str, Any]]] = defaultdict(dict)
     pair_surface: dict[tuple[str, str], tuple[str, str, bool]] = {}
 
     for ep in episode_pairs:
@@ -463,6 +476,7 @@ def harvest_cross_episode_glossary(
         if s_num == 0 and e_num == 0:
             continue
         ep_tag = f"S{s_num:02d}E{e_num:02d}"
+        ep_sha = str(ep.get("source_sub_sha256") or "")
         s_cues = list(ep.get("source_cues") or [])
         t_cues = list(ep.get("target_cues") or [])
         if not s_cues or not t_cues:
@@ -478,6 +492,11 @@ def harvest_cross_episode_glossary(
         for h in ep_hits:
             k = (h["source_term"].lower(), h["target_term"].lower())
             pair_episodes[k].add(ep_tag)
+            pair_ep_meta[k][ep_tag] = {
+                "season": s_num,
+                "episode": e_num,
+                "source_sub_sha256": ep_sha,
+            }
             if k not in pair_surface:
                 pair_surface[k] = (h["source_term"], h["target_term"], bool(h["dnt"]))
 
@@ -490,6 +509,7 @@ def harvest_cross_episode_glossary(
         seen_src.add(src_low)
         src_disp, tgt_disp, is_dnt = pair_surface[(src_low, _tgt_low)]
         ep_list = sorted(eps)
+        meta_list = [pair_ep_meta[(src_low, _tgt_low)][tag] for tag in ep_list]
         preview_eps = ", ".join(ep_list[:4]) + ("..." if len(ep_list) > 4 else "")
         out.append({
             "source_lang": src_l,
@@ -500,6 +520,7 @@ def harvest_cross_episode_glossary(
             "trust_tier": "candidate",
             "origin": origin,
             "distinct_episodes": ep_list,
+            "contributing_episodes": meta_list,
             "note": f"Seen in {len(ep_list)} episodes ({preview_eps})",
         })
         if len(out) >= max_terms:

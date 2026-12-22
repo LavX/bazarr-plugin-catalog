@@ -2527,6 +2527,154 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
         sports_entries = store.get_title_entries(sports_res["title_key"])
         self.assertEqual(sports_entries["review_inbox"], [])
 
+    def test_v21_codex_review_regressions(self):
+        from cm_matching import harvest_human_sub_glossary, mine_season_prescan_entities
+        from cm_subtitles import align_cues_by_timestamp, extract_cue_spans, parse_subtitle
+
+        # 1. Unicode uppercase-only initials: lowercase accented words ("écoute école") must NEVER match as proper nouns
+        fr_mined = mine_season_prescan_entities(
+            [
+                {"season": 1, "episode": 1, "cues": ["On écoute école demain.", "On écoute école encore."]},
+                {"season": 1, "episode": 2, "cues": ["On écoute école toujours.", "On écoute école ici."]},
+            ]
+        )
+        self.assertEqual(fr_mined, [])
+        fr_gl = harvest_human_sub_glossary(
+            ["Envoy Corps"],
+            ["The Envoy Corps listens closely.", "The Envoy Corps listens again."],
+            ["Le Corps Émissaire écoute attentivement.", "Le Corps Émissaire écoute encore."],
+            "en",
+            "fr",
+            min_pair_hits=2,
+        )
+        self.assertEqual(len(fr_gl), 1)
+        self.assertEqual(fr_gl[0]["target_term"], "Corps Émissaire")
+
+        # 2. Mismatched cross-episode bilingual translations must NOT accumulate false multi-episode corroboration
+        store = self.plugin._get_store(_FakeCtx(self.data_dir))
+        tk, _ = store.ensure_title({"media_type": "series", "title": "Drift Test", "tvdb_id": 991122})
+        store.upsert_glossary_rule(
+            tk, "Starlight Nexus", "hu", target_term="Alpha Base", source_lang="en",
+            note="Cross-episode candidate (S01E01)", trust_tier="candidate", origin="ai_translated",
+            source_kind="cross_episode", source_sub_sha256="sha_1", season=1, episode=1, scope_season=0,
+        )
+        store.upsert_glossary_rule(
+            tk, "Starlight Nexus", "hu", target_term="Beta Base", source_lang="en",
+            note="Cross-episode candidate (S01E02)", trust_tier="candidate", origin="ai_translated",
+            source_kind="cross_episode", source_sub_sha256="sha_2", season=1, episode=2, scope_season=0,
+        )
+        gl_rows = [g for g in store.get_title_entries(tk)["glossary"] if g["source_term"] == "Starlight Nexus"]
+        self.assertEqual(len(gl_rows), 1)
+        self.assertEqual(gl_rows[0]["target_term"], "Beta Base")
+        self.assertEqual(gl_rows[0]["episode_count"], 1)
+        self.assertEqual(gl_rows[0]["distinct_episodes"], ["S01E02"])
+        self.assertEqual(store.get_title_entries(tk)["review_inbox"], [])
+
+        # 3. Replacing S01E02 subtitle in translate_with_context (extract_candidates=False) invalidates prior S01E02 evidence
+        def _fake_tr(payload):
+            return {"lines": [ln.replace("Quantum Gate", "Kvantumkapu") for ln in (payload.get("lines") or [])], "model": "m1", "connection_id": "1"}
+
+        ctx_tr = _FakeCtx(self.data_dir, transform_handler=_fake_tr, connections=[{"id": "1", "label": "OpenRouter"}])
+        show_m = {"media_type": "series", "title": "Gate Show", "tvdb_id": 991133}
+        for ep_n, sha_n in ((1, "sha_g1"), (2, "sha_g2")):
+            self.plugin.translate_with_context(
+                {
+                    "media": {**show_m, "season": 1, "episode": ep_n},
+                    "source_lang": "en",
+                    "target_lang": "hu",
+                    "source_cues": ["Open the Quantum Gate now.", "Quantum Gate is unstable.", "Close Quantum Gate."],
+                    "source_sub_sha256": sha_n,
+                    "season": 1,
+                    "episode": ep_n,
+                    "extract_candidates": False,
+                    "write": False,
+                    "sync": True,
+                },
+                ctx_tr,
+            )
+        ent_before = [e for e in self.plugin._get_store(ctx_tr).get_title_entries("series:tvdb:991133")["entities"] if e["name"] == "Quantum Gate"]
+        self.assertEqual(ent_before[0]["episode_count"], 2)
+        # Replace S01E02 with a subtitle that NO LONGER mentions Quantum Gate
+        self.plugin.translate_with_context(
+            {
+                "media": {**show_m, "season": 1, "episode": 2},
+                "source_lang": "en",
+                "target_lang": "hu",
+                "source_cues": ["Nothing special happens here.", "Just ordinary dialogue."],
+                "source_sub_sha256": "sha_g2_replaced",
+                "season": 1,
+                "episode": 2,
+                "extract_candidates": False,
+                "write": False,
+                "sync": True,
+            },
+            ctx_tr,
+        )
+        ent_after = [e for e in self.plugin._get_store(ctx_tr).get_title_entries("series:tvdb:991133")["entities"] if e["name"] == "Quantum Gate"]
+        self.assertTrue(ent_after[0]["provenance"]["stale"])
+        self.assertEqual(ent_after[0]["episode_count"], 1)
+        self.assertEqual(ent_after[0]["distinct_episodes"], ["S01E01"])
+
+        # 4. Timestamp alignment skips extra target-only opening credit cues instead of shifting pairings
+        src_srt = b"1\n00:00:10,000 --> 00:00:13,000\nStarlight Nexus is open.\n\n2\n00:00:15,000 --> 00:00:18,000\nReach Starlight Nexus.\n"
+        tgt_srt = b"1\n00:00:01,000 --> 00:00:04,000\nOpening Credits\n\n2\n00:00:10,200 --> 00:00:13,100\nA Csillagkapu nyitva.\n\n3\n00:00:15,100 --> 00:00:18,000\nJuss el a Csillagkapuhoz.\n"
+        a_src, a_tgt = align_cues_by_timestamp(
+            extract_cue_spans(parse_subtitle(src_srt, "srt")),
+            extract_cue_spans(parse_subtitle(tgt_srt, "srt")),
+        )
+        self.assertEqual(len(a_src), 2)
+        self.assertNotIn("Opening Credits", a_tgt)
+        self.assertIn("Csillagkapu", a_tgt[0])
+
+        # 5. auto_enrich scopes skip threshold to requested season (Season 2 entries must NOT skip Season 1!)
+        seen_s: list[dict] = []
+
+        class _SeasonCtx(_FakeCtx):
+            def host_call_sync(self, capability: str, payload=None, *, timeout=None, cancellable=True):
+                if capability == "host.plugins.v1":
+                    if (payload or {}).get("op") == "list":
+                        return {"plugins": [{"id": "context_sources", "enabled": True, "kind_api": "bazarr.extension.v1"}]}
+                    if (payload or {}).get("op") == "call":
+                        seen_s.append(dict((payload or {}).get("request") or {}))
+                        return {"ok": True, "sources_used": ["wikidata"], "entities": [], "glossary": [], "fact_cards": []}
+                return super().host_call_sync(capability, payload, timeout=timeout, cancellable=cancellable)
+
+        s_ctx = _SeasonCtx(self.data_dir)
+        s_store = self.plugin._get_store(s_ctx)
+        s_media = {"media_type": "series", "title": "Multi Season Show", "tvdb_id": 991144}
+        s_tk, _ = s_store.ensure_title(s_media)
+        for i in range(4):
+            s_store.upsert_entity(s_tk, f"SeasonTwoChar {i}", trust_tier="external_structured", origin="external_structured", scope_season=2)
+        res_s1 = self.plugin.auto_enrich({"media": s_media, "season": 1, "target_lang": "hu", "min_active_entries": 3}, s_ctx)
+        self.assertFalse(res_s1["skipped"])
+        self.assertEqual(len(seen_s), 1)
+
+        # 6. bootstrap persists per-episode provenance (season, episode, source_sub_sha256) on cross-episode glossary candidates
+        b_store = self.plugin._get_store(_FakeCtx(self.data_dir))
+        b_media = {"media_type": "series", "title": "Bootstrap Prov Show", "tvdb_id": 991155}
+        self.plugin.bootstrap(
+            {
+                "media": b_media,
+                "source_lang": "en",
+                "target_lang": "hu",
+                "prescan_episodes": [
+                    {
+                        "season": 1, "episode": 1, "source_sub_sha256": "bsha_1", "source_lang": "en",
+                        "cues": ["The Envoy Corps arrived.", "Envoy Corps commands us."],
+                        "target_cues": ["A Küldött Hadtest megérkezett.", "A Küldött Hadtest parancsol nekünk."],
+                    },
+                    {
+                        "season": 1, "episode": 2, "source_sub_sha256": "bsha_2", "source_lang": "en",
+                        "cues": ["Envoy Corps returns.", "Hail Envoy Corps."],
+                        "target_cues": ["A Küldött Hadtest visszatér.", "Éljen a Küldött Hadtest."],
+                    },
+                ],
+            },
+            _FakeCtx(self.data_dir),
+        )
+        b_marked = b_store.mark_episode_candidates_stale("series:tvdb:991155", 1, 2, "bsha_2_new")
+        self.assertGreaterEqual(b_marked, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

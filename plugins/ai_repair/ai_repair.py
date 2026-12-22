@@ -809,6 +809,57 @@ async def _query_optional_context_memory(
     return dict(pack), title_key
 
 
+_PARTIAL_ALL_FAILED_RE = re.compile(r"\ball\s+(?:\d+\s+)?batches?\s+failed\b", re.IGNORECASE)
+_PARTIAL_BATCHES_FAILED_RE = re.compile(r"(\d+)\s+of\s+(\d+)\s+batches?\s+failed", re.IGNORECASE)
+_PARTIAL_BATCHES_ATTEMPTED_RE = re.compile(
+    r"(\d+)\s+of\s+(\d+)\s+batches?\s+attempted;\s*(\d+)\s+failed",
+    re.IGNORECASE,
+)
+_PARTIAL_CUES_MISSING_RE = re.compile(r"for\s+(\d+)\s+of\s+(\d+)\s+cues?", re.IGNORECASE)
+
+
+def _evaluate_partial_error_fallback(
+    partial_msg: str,
+    out_lines: Any,
+    expected_len: int,
+) -> tuple[bool, str]:
+    """Return (tolerated, warning_summary) for bounded <= 10% partial AI transform failures."""
+    if not partial_msg or _PARTIAL_ALL_FAILED_RE.search(partial_msg):
+        return False, ""
+    if not isinstance(out_lines, list) or len(out_lines) != expected_len:
+        return False, ""
+    if not any(isinstance(s, str) and s.strip() for s in out_lines):
+        return False, ""
+
+    m_att = _PARTIAL_BATCHES_ATTEMPTED_RE.search(partial_msg)
+    if m_att:
+        attempted_b = int(m_att.group(1))
+        total_b = int(m_att.group(2))
+        failed_b = int(m_att.group(3))
+        unrepaired_b = max(0, total_b - attempted_b) + failed_b
+        if total_b >= 5 and unrepaired_b <= total_b and (unrepaired_b / total_b) <= 0.10:
+            return True, f"Partial AI repair fallback ({unrepaired_b} of {total_b} batches kept unmodified): {partial_msg}"
+        return False, ""
+
+    m_bf = _PARTIAL_BATCHES_FAILED_RE.search(partial_msg)
+    if m_bf:
+        failed_b = int(m_bf.group(1))
+        total_b = int(m_bf.group(2))
+        if total_b >= 5 and 0 <= failed_b <= total_b and (failed_b / total_b) <= 0.10:
+            return True, f"Partial AI repair fallback ({failed_b} of {total_b} batches kept unmodified): {partial_msg}"
+        return False, ""
+
+    m_cues = _PARTIAL_CUES_MISSING_RE.search(partial_msg)
+    if m_cues:
+        missing_c = int(m_cues.group(1))
+        total_c = int(m_cues.group(2))
+        if total_c >= 50 and 0 <= missing_c <= total_c and (missing_c / total_c) <= 0.10:
+            return True, f"Partial AI repair fallback ({missing_c} of {total_c} cues kept unmodified): {partial_msg}"
+        return False, ""
+
+    return False, ""
+
+
 def _build_system_prompt(
     *,
     profile: str,
@@ -1194,19 +1245,7 @@ class AiRepairPlugin(PostProcessorPlugin):
             out_lines = reply.get("lines")
             if reply.get("partial_error"):
                 partial_msg = str(reply["partial_error"]).strip()
-                m_partial = re.search(r"(\d+)\s+of\s+(\d+)\s+batches?\s+failed", partial_msg, re.IGNORECASE)
-                failed_b = int(m_partial.group(1)) if m_partial else -1
-                total_b = int(m_partial.group(2)) if m_partial else 0
-                tolerated = (
-                    m_partial is not None
-                    and "all " not in partial_msg.lower()
-                    and total_b >= 5
-                    and 0 <= failed_b
-                    and (failed_b / total_b) <= 0.10
-                    and isinstance(out_lines, list)
-                    and len(out_lines) == len(shielded_lines)
-                    and any(isinstance(s, str) and s.strip() for s in out_lines)
-                )
+                tolerated, warn_msg = _evaluate_partial_error_fallback(partial_msg, out_lines, len(shielded_lines))
                 if not tolerated:
                     raise PluginError(
                         DECLINED,
@@ -1217,9 +1256,7 @@ class AiRepairPlugin(PostProcessorPlugin):
                     (cand if isinstance(cand, str) and cand.strip() else orig_s)
                     for cand, orig_s in zip(out_lines, shielded_lines)
                 ]
-                warnings.append(
-                    f"Partial AI repair fallback ({failed_b} of {total_b} batches kept unmodified): {partial_msg}"
-                )
+                warnings.append(warn_msg)
 
             if not isinstance(out_lines, list) or len(out_lines) != len(shielded_lines):
                 raise PluginError(

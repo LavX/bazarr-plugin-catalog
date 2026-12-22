@@ -1542,32 +1542,41 @@ _SPORTS_GENERIC_TEAM_WORDS = frozenset({
     "hockey", "football", "basketball", "baseball", "soccer", "racing",
     "national", "state", "county", "metropolitan",
 })
+_SPORTS_GENERIC_SHORT_CODES = frozenset({"AFC", "CFC", "BFC", "SFC", "UFC", "WFC", "RFC", "LFC"})
 
 
-def _team_matches_event_title(team: dict[str, Any], event_norm: str) -> bool:
-    """Case-insensitive whole-word match of team name, short name, alternate, or distinctive nickname against event_title."""
-    if not event_norm:
+def _team_matches_event_title(team: dict[str, Any], raw_event: str) -> bool:
+    """Whole-word match of team name, alternate, nickname, or case-sensitive 3+ char acronym against raw_event."""
+    if not raw_event:
         return False
-    candidates: list[str] = []
+    event_norm = raw_event.lower()
+    ci_candidates: list[str] = []
     tname = _clean_sports_term(team.get("strTeam"))
     if tname:
-        candidates.append(tname)
+        ci_candidates.append(tname)
         words = [w for w in re.findall(r"[A-Za-z0-9\u00c0-\u024f]+", tname) if len(w) >= 4]
         if words and words[-1].lower() not in _SPORTS_GENERIC_TEAM_WORDS:
-            candidates.append(words[-1])
-    if team.get("strTeamShort"):
-        short = _clean_sports_term(team.get("strTeamShort"))
-        if short and len(short) >= 2:
-            candidates.append(short)
+            ci_candidates.append(words[-1])
     alt_field = str(team.get("strTeamAlternate") or team.get("strAlternate") or "")
     for part in alt_field.split(","):
         ca = _clean_sports_term(part)
-        if ca and len(ca) >= 3:
-            candidates.append(ca)
-    for cand in candidates:
+        if not ca or len(ca) < 4:
+            continue
+        if " " not in ca and ca.lower() in _SPORTS_GENERIC_TEAM_WORDS:
+            continue
+        ci_candidates.append(ca)
+    for cand in ci_candidates:
         pat = rf"(?<![A-Za-z0-9]){re.escape(cand.lower())}(?![A-Za-z0-9])"
         if re.search(pat, event_norm):
             return True
+
+    # 3+ char uppercase acronyms (e.g. SJS, MIN, BOS) ONLY match case-sensitively against raw_event.
+    if team.get("strTeamShort"):
+        short = _clean_sports_term(team.get("strTeamShort"))
+        if short and len(short) >= 3 and short.isupper() and short not in _SPORTS_GENERIC_SHORT_CODES:
+            pat_cs = rf"(?<![A-Za-z0-9]){re.escape(short)}(?![A-Za-z0-9])"
+            if re.search(pat_cs, raw_event):
+                return True
     return False
 
 
@@ -1591,7 +1600,6 @@ def fetch_thesportsdb(
     ).strip()
     if not raw_event and _SPORTS_MATCHUP_RE.search(query):
         raw_event = query
-    event_norm = raw_event.lower()
 
     current_year = datetime.now(timezone.utc).year
     req_year = int(season) if (isinstance(season, int) and not isinstance(season, bool) and 1900 <= season <= 2100) else 0
@@ -1629,7 +1637,7 @@ def fetch_thesportsdb(
     matched_teams: list[dict[str, Any]] = []
     other_teams: list[dict[str, Any]] = []
     for t in valid_teams:
-        if event_norm and _team_matches_event_title(t, event_norm):
+        if raw_event and _team_matches_event_title(t, raw_event):
             matched_teams.append(t)
         else:
             other_teams.append(t)

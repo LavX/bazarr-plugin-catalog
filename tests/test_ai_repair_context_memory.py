@@ -240,37 +240,51 @@ class AiRepairContextMemoryTests(unittest.TestCase):
             "Never replace a genuinely different name, disguise, or alias with a listed name.",
             src,
         )
-        # 2. Bounded <= 10% partial-slice fallback logic verification
-        self.assertIn(r're.search(r"(\d+)\s+of\s+(\d+)\s+batches?\s+failed"', src)
-        self.assertIn("total_b >= 5", src)
-        self.assertIn("(failed_b / total_b) <= 0.10", src)
-        self.assertIn("Partial AI repair fallback", src)
+        # 2. Bounded <= 10% partial-slice fallback across all 3 real formats
+        self.assertIn("_PARTIAL_ALL_FAILED_RE", src)
+        self.assertIn("_PARTIAL_BATCHES_FAILED_RE", src)
+        self.assertIn("_PARTIAL_BATCHES_ATTEMPTED_RE", src)
+        self.assertIn("_PARTIAL_CUES_MISSING_RE", src)
+        self.assertIn("_evaluate_partial_error_fallback", src)
 
-        # Exercise the exact regex/threshold contract directly across edge cases.
+        # Exercise the exact helper logic across all 3 formats & edge cases (including without pysubs2).
+        import ast as _ast
         import re as _re
 
-        def _tolerated(partial_msg: str, out_lines: list[str], expected_len: int) -> bool:
-            m = _re.search(r"(\d+)\s+of\s+(\d+)\s+batches?\s+failed", partial_msg, _re.IGNORECASE)
-            failed_b = int(m.group(1)) if m else -1
-            total_b = int(m.group(2)) if m else 0
-            return (
-                m is not None
-                and "all " not in partial_msg.lower()
-                and total_b >= 5
-                and 0 <= failed_b
-                and (failed_b / total_b) <= 0.10
-                and isinstance(out_lines, list)
-                and len(out_lines) == expected_len
-                and any(isinstance(s, str) and s.strip() for s in out_lines)
-            )
+        tree = _ast.parse(src)
+        ns: dict[str, object] = {"re": _re, "Any": object}
+        wanted = {
+            "_PARTIAL_ALL_FAILED_RE",
+            "_PARTIAL_BATCHES_FAILED_RE",
+            "_PARTIAL_BATCHES_ATTEMPTED_RE",
+            "_PARTIAL_CUES_MISSING_RE",
+            "_evaluate_partial_error_fallback",
+        }
+        for node in tree.body:
+            if isinstance(node, _ast.Assign):
+                names = [t.id for t in node.targets if isinstance(t, _ast.Name)]
+                if any(n in wanted for n in names):
+                    exec(compile(_ast.Module(body=[node], type_ignores=[]), "ai_repair.py", "exec"), ns)
+            elif isinstance(node, _ast.FunctionDef) and node.name in wanted:
+                exec(compile(_ast.Module(body=[node], type_ignores=[]), "ai_repair.py", "exec"), ns)
+        eval_fn = ns["_evaluate_partial_error_fallback"]
 
-        self.assertTrue(_tolerated("1 of 10 batches failed: timeout", ["Repaired", ""], 2))
-        self.assertTrue(_tolerated("1 of 25 batches failed", ["Ok", "Ok"], 2))
-        self.assertFalse(_tolerated("2 of 10 batches failed", ["Repaired", ""], 2))
-        self.assertFalse(_tolerated("1 of 4 batches failed", ["Repaired", ""], 2))
-        self.assertFalse(_tolerated("All 10 of 10 batches failed", ["Repaired", ""], 2))
-        self.assertFalse(_tolerated("Unexpected upstream error", ["Repaired", ""], 2))
-        self.assertFalse(_tolerated("1 of 10 batches failed", ["", "   "], 2))
+        # Format A: X of Y batches failed (including "All endpoints timed out" inside reason!)
+        ok, warn = eval_fn("1 of 54 batches failed: All endpoints timed out for batch 12", ["Repaired", ""], 2)
+        self.assertTrue(ok)
+        self.assertIn("1 of 54", warn)
+        self.assertFalse(eval_fn("2 of 10 batches failed", ["Repaired", ""], 2)[0])
+        self.assertFalse(eval_fn("1 of 4 batches failed", ["Repaired", ""], 2)[0])
+        self.assertFalse(eval_fn("All 10 batches failed", ["Repaired", ""], 2)[0])
+        # Format B: attempted; failed; not attempted
+        self.assertTrue(eval_fn("50 of 54 batches attempted; 1 failed; 4 not attempted.", ["Repaired", ""], 2)[0])
+        self.assertFalse(eval_fn("45 of 54 batches attempted; 2 failed; 9 not attempted.", ["Repaired", ""], 2)[0])
+        # Format C: core Bazarr Dispatcher cue-level partial_error
+        self.assertTrue(eval_fn("No translated text was returned for 5 of 1332 cues.", ["Repaired", ""], 2)[0])
+        self.assertFalse(eval_fn("No translated text was returned for 150 of 1332 cues.", ["Repaired", ""], 2)[0])
+        self.assertFalse(eval_fn("No translated text was returned for 1 of 40 cues.", ["Repaired", ""], 2)[0])
+        self.assertFalse(eval_fn("Unexpected upstream error", ["Repaired", ""], 2)[0])
+        self.assertFalse(eval_fn("1 of 10 batches failed", ["", "   "], 2)[0])
 
 
 if __name__ == "__main__":

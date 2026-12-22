@@ -1894,6 +1894,26 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
         self.assertIn("Mason McTavish", sp_names)
         self.assertLess(sp_names.index("Macklin Celebrini"), sp_names.index("Mason McTavish"))
 
+        # Sports ev_hit whole-word guard: "Villarreal vs Sevilla" MUST NOT match Real Madrid (alias "Real").
+        vil_key, _ = store.ensure_title(
+            {"media_type": "sports_event", "title": "Villarreal vs Sevilla", "owner_kind": "sportarr", "owner_id": "902"}
+        )
+        store.upsert_entity(vil_key, "Villarreal CF", entity_type="team", prominence=20.0, trust_tier="external_structured", origin="external_structured", aliases=[{"lang": "en", "surface_form": "Villarreal"}])
+        store.upsert_entity(vil_key, "Real Madrid", entity_type="team", prominence=25.0, trust_tier="external_structured", origin="external_structured", aliases=[{"lang": "en", "surface_form": "Real"}])
+        store.upsert_entity(vil_key, "Vinicius Junior", entity_type="athlete", role="Forward, Real Madrid", prominence=25.0, trust_tier="external_structured", origin="external_structured")
+        store.upsert_entity(vil_key, "Gerard Moreno", entity_type="athlete", role="Forward, Villarreal CF", prominence=20.0, trust_tier="external_structured", origin="external_structured")
+        vil_res = build_context_pack(
+            store,
+            vil_key,
+            source_lang="en",
+            target_lang="en",
+            cues=["Kickoff at Estadio de la Ceramica."],
+            token_budget=550,
+        )
+        vil_names = [c["name"] for c in vil_res["context_pack"]["characters"]]
+        self.assertLess(vil_names.index("Villarreal CF"), vil_names.index("Real Madrid"))
+        self.assertLess(vil_names.index("Gerard Moreno"), vil_names.index("Vinicius Junior"))
+
         # Same-language en -> en repair MUST pull active en -> hu source_terms as DNT canonical spellings,
         # while NEVER leaking candidate or banned terms.
         gl_sources = {g["source"] for g in pack["glossary"]}

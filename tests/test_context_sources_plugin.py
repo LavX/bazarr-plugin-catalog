@@ -1070,6 +1070,17 @@ A történet 1956-ban játszódik Budapesten, amikor egy csapat fiatal elhatáro
         self.assertIn("Wild Player 15", by_name)
         self.assertNotIn("Unrelated Player", by_name)
 
+        # False-positive acronym & generic-word guards in _team_matches_event_title.
+        from cs_adapters import _team_matches_event_title
+
+        self.assertFalse(_team_matches_event_title({"strTeam": "FC Barcelona", "strTeamShort": "FC"}, "FC Bayern Munich vs Borussia Dortmund"))
+        self.assertFalse(_team_matches_event_title({"strTeam": "Los Angeles Kings", "strTeamShort": "LA"}, "La Liga: Real Madrid vs Sevilla"))
+        self.assertFalse(_team_matches_event_title({"strTeam": "Carolina Hurricanes", "strTeamShort": "CAR"}, "F1 Safety Car Lap 12"))
+        self.assertFalse(_team_matches_event_title({"strTeam": "Minnesota Wild", "strTeamShort": "MIN"}, "90 min highlight reel"))
+        self.assertFalse(_team_matches_event_title({"strTeam": "Real Madrid", "strTeamAlternate": "Real"}, "Villarreal vs Sevilla"))
+        # Case-sensitive uppercase 3-char acronym STILL matches when uppercase in raw_event.
+        self.assertTrue(_team_matches_event_title({"strTeam": "Minnesota Wild", "strTeamShort": "MIN"}, "NHL SJS vs MIN Game 4"))
+
     def test_sdk_loopback_conformance(self):
         from bazarr_plugin_sdk.testing import LoopbackHost
 

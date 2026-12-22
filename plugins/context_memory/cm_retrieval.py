@@ -45,6 +45,27 @@ _NAME_PART_STOPWORDS = frozenset({
 })
 
 
+_SPORTS_GENERIC_TEAM_ALIASES = frozenset({
+    "real", "city", "united", "club", "team", "sporting", "athletic",
+    "racing", "football", "hockey", "basketball", "baseball", "soccer",
+})
+
+
+def _sports_team_matches_event_title(surfaces: list[str], event_title_low: str) -> bool:
+    """Whole-word match of non-generic team surfaces against the sports event title."""
+    if not event_title_low:
+        return False
+    for s in surfaces:
+        s_low = str(s or "").strip().lower()
+        if len(s_low) < 4:
+            continue
+        if " " not in s_low and s_low in _SPORTS_GENERIC_TEAM_ALIASES:
+            continue
+        if re.search(rf"(?<!\w){re.escape(s_low)}(?!\w)", event_title_low):
+            return True
+    return False
+
+
 def _base_lang_code(code: str) -> str:
     low = str(code or "").strip().lower()
     if not low or low == "auto":
@@ -966,9 +987,7 @@ def build_context_pack(
         }
         m_tier, p_score = _score_entity_surfaces(surfaces, haystack, folded_haystack, h_idx)
         if is_sports and ent_obj["entity_type"] == "team":
-            ev_hit = bool(event_title_low) and any(
-                len(s.strip()) >= 4 and s.strip().lower() in event_title_low for s in surfaces if s
-            )
+            ev_hit = _sports_team_matches_event_title(surfaces, event_title_low)
             if m_tier > 0 or ev_hit:
                 matched_team_names_low.add(ent_obj["name"].lower())
                 if ev_hit and m_tier == 0:

@@ -910,6 +910,7 @@ class ContextMemoryStore:
 
         with self.write_tx() as conn:
             migrate_from_local_key = ""
+            obsolete_legacy_binding: tuple[str, str, str] | None = None
             if binding is not None:
                 owner_kind, owner_id, arr_inst = binding
                 existing_b = conn.execute(
@@ -920,6 +921,18 @@ class ContextMemoryStore:
                     """,
                     (owner_kind, owner_id, arr_inst),
                 ).fetchone()
+                if existing_b is None and owner_kind == "local_group":
+                    legacy_b = conn.execute(
+                        """
+                        SELECT title_key, bound_tmdb_id, bound_tvdb_id, bound_imdb_id
+                        FROM title_bindings
+                        WHERE owner_kind = 'local' AND owner_id = ? AND arr_instance_id = ?;
+                        """,
+                        (owner_id, arr_inst),
+                    ).fetchone()
+                    if legacy_b is not None:
+                        existing_b = legacy_b
+                        obsolete_legacy_binding = ("local", owner_id, arr_inst)
                 if existing_b is not None:
                     stored_key = existing_b["title_key"]
                     conflict_reasons: list[str] = []
@@ -1041,6 +1054,11 @@ class ContextMemoryStore:
 
             if migrate_from_local_key:
                 self._merge_legacy_local_title(conn, migrate_from_local_key, expected_key, now)
+            if obsolete_legacy_binding is not None:
+                conn.execute(
+                    "DELETE FROM title_bindings WHERE owner_kind = ? AND owner_id = ? AND arr_instance_id = ?;",
+                    obsolete_legacy_binding,
+                )
 
             if binding is not None:
                 owner_kind, owner_id, arr_inst = binding

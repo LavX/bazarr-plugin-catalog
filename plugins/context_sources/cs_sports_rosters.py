@@ -140,20 +140,32 @@ def resolve_wikidata_individual_athletes(
             if resp.status != 200 or not resp.body:
                 continue
             hits = (resp.json() or {}).get("search") or []
-            picked = None
+            target_norm = _norm_entity_label(clean_n)
+            best_hit: tuple[int, str, str] | None = None
             for h in hits:
                 desc = str(h.get("description") or "").lower()
                 lbl = _clean_sports_term(h.get("label"))
                 if not lbl:
                     continue
-                if any(k in desc for k in _INDIVIDUAL_ATHLETE_DESC_HINTS) or (
-                    sport_toks and any(st in desc for st in sport_toks)
-                ):
-                    picked = (lbl, _clean_sports_term(h.get("description") or sport))
-                    break
-            if picked is None:
+                has_sport_tok = bool(sport_toks and any(st in desc for st in sport_toks))
+                has_athlete_hint = any(k in desc for k in _INDIVIDUAL_ATHLETE_DESC_HINTS)
+                if not (has_sport_tok or has_athlete_hint):
+                    continue
+                cand_forms = [lbl]
+                for al in h.get("aliases") or []:
+                    if isinstance(al, str) and al.strip():
+                        cand_forms.append(al.strip())
+                match_txt = str((h.get("match") or {}).get("text") or "").strip()
+                if match_txt:
+                    cand_forms.append(match_txt)
+                if not any(_norm_entity_label(f) == target_norm for f in cand_forms):
+                    continue
+                score = (10 if _norm_entity_label(lbl) == target_norm else 5) + (4 if has_sport_tok else 1)
+                if best_hit is None or score > best_hit[0]:
+                    best_hit = (score, lbl, _clean_sports_term(h.get("description") or sport))
+            if best_hit is None:
                 continue
-            pname, role_str = picked
+            _, pname, role_str = best_hit
             if pname.lower() in seen:
                 continue
             seen.add(pname.lower())
@@ -1279,11 +1291,27 @@ def fetch_thesportsdb_individual_matchup(
             if resp.status != 200 or not resp.body:
                 continue
             rows = [r for r in ((resp.json() or {}).get("player") or []) if isinstance(r, dict)]
+            target_norm = _norm_entity_label(clean_n)
+            exact_rows = [
+                r for r in rows
+                if _norm_entity_label(_clean_sports_term(r.get("strPlayer"))) == target_norm
+            ]
             picked = None
             if sport_low:
-                picked = next((r for r in rows if sport_low in str(r.get("strSport") or "").lower()), None)
-            if picked is None:
-                picked = next((r for r in rows if _clean_sports_term(r.get("strPlayer")).lower() == clean_n.lower()), None)
+                picked = next(
+                    (r for r in exact_rows if sport_low in str(r.get("strSport") or "").lower()),
+                    None,
+                )
+            if picked is None and exact_rows:
+                # Only fall back to an exact name without sport match when no sport filter was requested
+                # or the record omits strSport.
+                if not sport_low:
+                    picked = exact_rows[0]
+                else:
+                    picked = next(
+                        (r for r in exact_rows if not str(r.get("strSport") or "").strip()),
+                        None,
+                    )
             if picked is None:
                 continue
             pname = _clean_sports_term(picked.get("strPlayer"))

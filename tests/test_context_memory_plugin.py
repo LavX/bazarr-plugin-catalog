@@ -2164,6 +2164,28 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
         self.assertIsNone(store.get_title_meta("local:source:5"))
         self.assertIsNone(store.get_title_meta("local:source:6"))
 
+        # 3. Parent-commit legacy group binding (owner_kind="local", owner_id="42" -> "local:source:42")
+        #    migrates cleanly when reopened as entity="group" (owner_kind="local_group" -> "local:source_group:42")!
+        with store.write_tx() as conn:
+            now = "2026-01-01T00:00:00Z"
+            conn.execute(
+                "INSERT INTO titles(title_key, media_type, title, created_at, updated_at) VALUES (?, 'source', 'Legacy Group', ?, ?);",
+                ("local:source:77", now, now),
+            )
+            conn.execute(
+                "INSERT INTO title_bindings(owner_kind, owner_id, arr_instance_id, title_key, updated_at) VALUES ('local', '77', '', 'local:source:77', ?);",
+                (now,),
+            )
+        store.upsert_entity("local:source:77", "Legacy Group Hero", entity_type="person", role="Lead", trust_tier="pinned", origin="user")
+        group_key, grp_drift = store.ensure_title(
+            {"media_type": "source", "entity": "group", "source_kind": "show", "owner_id": "77", "source_group_id": 77, "title": "Legacy Group"}
+        )
+        self.assertEqual(group_key, "local:source_group:77")
+        self.assertFalse(grp_drift["detected"])
+        grp_ents = {e["name"] for e in store.get_title_entries("local:source_group:77")["entities"]}
+        self.assertIn("Legacy Group Hero", grp_ents)
+        self.assertIsNone(store.get_title_meta("local:source:77"))
+
     def test_enrich_forwards_wikidata_qid_to_context_sources(self):
         seen_reqs: list[dict] = []
 

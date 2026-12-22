@@ -1594,6 +1594,45 @@ A történet 1956-ban játszódik Budapesten, amikor egy csapat fiatal elhatáro
         self.assertEqual(res_explicit["qid"], "Q2222")
         self.assertEqual(res_explicit["sitelinks"]["en"], "Dark Matter (2024 TV series)")
 
+        # Individual athlete resolvers require exact normalized names (never accept 'Alex Smith Jr.' for 'Alex Smith').
+        from cs_sports_rosters import (
+            fetch_thesportsdb_individual_matchup,
+            resolve_wikidata_individual_athletes,
+        )
+
+        def athlete_transport(method, scheme, host, port, path, headers, body, timeout):
+            del method, scheme, port, headers, body, timeout
+            if host == "www.wikidata.org":
+                return 200, {}, json.dumps({
+                    "search": [
+                        {"id": "Q1", "label": "Alex Smith Jr.", "description": "American boxer"},
+                        {"id": "Q2", "label": "Alex Smith", "description": "British boxer"},
+                    ]
+                }).encode()
+            if host == "www.thesportsdb.com":
+                return 200, {}, json.dumps({
+                    "player": [
+                        {"strPlayer": "Alex Smith Jr.", "strSport": "Boxing", "strGender": "Male"},
+                        {"strPlayer": "Alex Smith", "strSport": "Boxing", "strGender": "Male"},
+                    ]
+                }).encode()
+            return 404, {}, b"{}"
+
+        wd_ath = resolve_wikidata_individual_athletes(
+            HardenedHttpClient(transport=athlete_transport),
+            ["Alex Smith", "Unknown Person"],
+            sport="Boxing",
+            season=2026,
+        )
+        self.assertEqual([a["name"] for a in wd_ath], ["Alex Smith"])
+        tsdb_ath = fetch_thesportsdb_individual_matchup(
+            HardenedHttpClient(transport=athlete_transport),
+            ["Alex Smith", "Unknown Person"],
+            sport="Boxing",
+            season=2026,
+        )
+        self.assertEqual([a["name"] for a in tsdb_ath], ["Alex Smith"])
+
     def test_sdk_loopback_conformance(self):
         from bazarr_plugin_sdk.testing import LoopbackHost
 

@@ -255,6 +255,7 @@
       wikipedia_glossary: "Wikipedia Glossary",
       ai_glossary_suggest: "AI Suggest",
       season_prescan: "Pre-Scan",
+      cross_episode: "Cross-Episode",
       tmdb: "TMDB",
       thesportsdb: "TheSportsDB",
       anilist: "AniList",
@@ -1043,6 +1044,12 @@
       var p = it.payload || {};
       return matchesSelectedScope(p.season || p.season_from);
     });
+    items.sort(function (a, b) {
+      var aEps = Number(a.episode_count || ((a.payload && Array.isArray(a.payload.distinct_episodes)) ? a.payload.distinct_episodes.length : 0));
+      var bEps = Number(b.episode_count || ((b.payload && Array.isArray(b.payload.distinct_episodes)) ? b.payload.distinct_episodes.length : 0));
+      if (bEps !== aEps) return bEps - aEps;
+      return String(a.summary || "").localeCompare(String(b.summary || ""));
+    });
     el("count-inbox").textContent = items.length + " pending";
     if (!items.length) {
       container.appendChild(make("div", "list-empty", "No pending candidates in Review Inbox."));
@@ -1065,6 +1072,10 @@
         var badges = make("div", "badge-row");
         var inboxScope = formatScopePill(inboxPayload.season || inboxPayload.season_from);
         if (inboxScope) badges.appendChild(makeBadge(inboxScope, "scope"));
+        var epCount = Number(item.episode_count || (Array.isArray(inboxPayload.distinct_episodes) ? inboxPayload.distinct_episodes.length : 0));
+        if (epCount >= 2) {
+          badges.appendChild(makeBadge("Seen in " + epCount + " episodes", "scope"));
+        }
         badges.appendChild(makeBadge(titleCaseToken(item.item_type), ""));
         if (inboxPayload.dnt || inboxPayload.do_not_translate) {
           badges.appendChild(makeBadge("DNT", "dnt"));

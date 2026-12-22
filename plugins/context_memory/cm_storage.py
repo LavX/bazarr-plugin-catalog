@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -1384,17 +1385,82 @@ class ContextMemoryStore:
             ]
             if not old_shas:
                 return 0
+            ep_tag = f"S{int(season):02d}E{int(episode):02d}"
             placeholders = ",".join("?" * len(old_shas))
-            for tbl in ("entities", "glossary_rules", "register_rules", "fact_cards"):
-                cur = conn.execute(
-                    f"""
-                    UPDATE {tbl} SET stale = 1
-                    WHERE title_key = ? AND trust_tier = 'candidate'
-                      AND source_sub_sha256 IN ({placeholders});
-                    """,
-                    [title_key, *old_shas],
-                )
+            prov_rows = conn.execute(
+                f"""
+                SELECT DISTINCT record_type, record_id FROM provenance
+                WHERE title_key = ? AND season = ? AND episode = ?
+                  AND source_sub_sha256 IN ({placeholders});
+                """,
+                [title_key, int(season), int(episode), *old_shas],
+            ).fetchall()
+            prov_ids_by_type: dict[str, list[int]] = {}
+            for pr in prov_rows:
+                prov_ids_by_type.setdefault(str(pr["record_type"]), []).append(int(pr["record_id"]))
+
+            for tbl, rtype in (
+                ("entities", "entity"),
+                ("glossary_rules", "glossary"),
+                ("register_rules", "register"),
+                ("fact_cards", "fact_card"),
+            ):
+                rids = prov_ids_by_type.get(rtype) or []
+                if rids:
+                    id_ph = ",".join("?" * len(rids))
+                    cur = conn.execute(
+                        f"""
+                        UPDATE {tbl} SET stale = 1
+                        WHERE title_key = ? AND trust_tier = 'candidate'
+                          AND (source_sub_sha256 IN ({placeholders}) OR id IN ({id_ph}));
+                        """,
+                        [title_key, *old_shas, *rids],
+                    )
+                else:
+                    cur = conn.execute(
+                        f"""
+                        UPDATE {tbl} SET stale = 1
+                        WHERE title_key = ? AND trust_tier = 'candidate'
+                          AND source_sub_sha256 IN ({placeholders});
+                        """,
+                        [title_key, *old_shas],
+                    )
                 marked += cur.rowcount
+
+            # Strip invalidated episode evidence from cross-episode candidate entities & glossary notes
+            # so a replaced episode that drops a term does not retain stale multi-episode corroboration.
+            if int(episode) > 0:
+                ent_ids = prov_ids_by_type.get("entity") or []
+                if ent_ids:
+                    e_ph = ",".join("?" * len(ent_ids))
+                    for er in conn.execute(
+                        f"SELECT id, distinct_episodes_json FROM entities WHERE title_key = ? AND trust_tier = 'candidate' AND id IN ({e_ph});",
+                        [title_key, *ent_ids],
+                    ).fetchall():
+                        eps = [x for x in json.loads(er["distinct_episodes_json"] or "[]") if x != ep_tag]
+                        conn.execute(
+                            "UPDATE entities SET distinct_episodes_json = ? WHERE id = ?;",
+                            (json.dumps(sorted(set(eps))), er["id"]),
+                        )
+                gl_ids = prov_ids_by_type.get("glossary") or []
+                if gl_ids:
+                    g_ph = ",".join("?" * len(gl_ids))
+                    for gr in conn.execute(
+                        f"SELECT id, note, source_kind FROM glossary_rules WHERE title_key = ? AND trust_tier = 'candidate' AND source_kind = 'cross_episode' AND id IN ({g_ph});",
+                        [title_key, *gl_ids],
+                    ).fetchall():
+                        rem_tags = sorted(t for t in set(re.findall(r"S\d{2}E\d{2}", str(gr["note"] or ""))) if t != ep_tag)
+                        if len(rem_tags) >= 2:
+                            new_note = f"Seen in {len(rem_tags)} episodes ({', '.join(rem_tags[:6])})"
+                        elif len(rem_tags) == 1:
+                            new_note = f"Cross-episode candidate ({rem_tags[0]})"
+                        else:
+                            new_note = ""
+                        conn.execute(
+                            "UPDATE glossary_rules SET note = ? WHERE id = ?;",
+                            (new_note, gr["id"]),
+                        )
+
             conn.execute(
                 f"""
                 UPDATE provenance SET stale = 1
@@ -1484,7 +1550,11 @@ class ContextMemoryStore:
                 ):
                     effective_tier = "promoted"
                 if can_overwrite(ex_tier, effective_tier):
-                    new_tier = effective_tier if trust_rank(effective_tier) >= trust_rank(ex_tier) else ex_tier
+                    new_tier = (
+                        "pinned"
+                        if (ex_tier == "banned" and effective_tier == "pinned")
+                        else (effective_tier if trust_rank(effective_tier) >= trust_rank(ex_tier) else ex_tier)
+                    )
                     conn.execute(
                         """
                         UPDATE entities SET
@@ -1688,9 +1758,9 @@ class ContextMemoryStore:
             clean_note = ""
 
         tier = trust_tier if trust_tier in VALID_TRUST_TIERS else "candidate"
-        # Hard anti-poisoning gate: AI-translated, LLM-suggested, and external glossary candidates
+        # Hard anti-poisoning gate: AI-translated, LLM-suggested, cross-episode, and external glossary candidates
         # can NEVER bypass candidate quarantine at the storage layer.
-        if origin in ("ai_translated", "llm_suggest", "external_glossary") and tier not in ("candidate", "banned"):
+        if origin in ("ai_translated", "llm_suggest", "external_glossary", "cross_episode") and tier not in ("candidate", "banned"):
             tier = "candidate"
         # Unverified external_structured target overrides stay quarantined unless pinned/metadata/human_sub.
         if origin == "external_structured" and tgt and not dnt and tier not in ("candidate", "pinned", "banned"):
@@ -1701,6 +1771,7 @@ class ContextMemoryStore:
             if scope_season is not None
             else (parse_season_int(season) if (season and not episode) else 0)
         )
+        store_tgt = "" if dnt else tgt
         now = _now_iso()
         with self.write_tx() as conn:
             existing = conn.execute(
@@ -1714,10 +1785,35 @@ class ContextMemoryStore:
             if existing is not None:
                 if not can_overwrite(existing["trust_tier"], tier):
                     return int(existing["id"])
+                note_to_store = clean_note
+                if source_kind == "cross_episode":
+                    same_mapping = (bool(existing["dnt"]) == bool(dnt)) and (
+                        bool(dnt)
+                        or str(existing["target_term"] or "").strip().lower() == store_tgt.strip().lower()
+                    )
+                    if same_mapping:
+                        ep_tags = set(re.findall(r"S\d{2}E\d{2}", str(existing["note"] or "")))
+                        ep_tags.update(re.findall(r"S\d{2}E\d{2}", clean_note))
+                        if int(episode) > 0:
+                            ep_tags.add(f"S{int(season):02d}E{int(episode):02d}")
+                        sorted_tags = sorted(ep_tags)
+                        if len(sorted_tags) >= 2:
+                            note_to_store = clean_text(
+                                f"Seen in {len(sorted_tags)} episodes ({', '.join(sorted_tags[:6])})",
+                                max_chars=MAX_NOTE_CHARS,
+                            )
+                    else:
+                        # Mapping changed (e.g. Ep1 -> Alpha Base, Ep2 -> Beta Base): reset prior episode
+                        # provenance so the new translation is never falsely credited with prior episodes.
+                        conn.execute(
+                            "DELETE FROM provenance WHERE title_key = ? AND record_type = 'glossary' AND record_id = ?;",
+                            (title_key, int(existing["id"])),
+                        )
+                        note_to_store = clean_note
                 conn.execute(
                     """
                     UPDATE glossary_rules SET
-                        target_term = CASE WHEN ? != '' THEN ? ELSE target_term END,
+                        target_term = CASE WHEN ? = 1 THEN '' WHEN ? != '' THEN ? ELSE target_term END,
                         dnt = ?,
                         note = CASE WHEN ? != '' THEN ? ELSE note END,
                         trust_tier = ?,
@@ -1731,7 +1827,7 @@ class ContextMemoryStore:
                     WHERE id = ?;
                     """,
                     (
-                        tgt, tgt, 1 if dnt else 0, clean_note, clean_note,
+                        1 if dnt else 0, store_tgt, store_tgt, 1 if dnt else 0, note_to_store, note_to_store,
                         tier, origin, source_kind, source_kind, model_id, model_id,
                         source_sub_sha256, source_sub_sha256, license_info, license_info,
                         now, existing["id"],
@@ -1749,7 +1845,7 @@ class ContextMemoryStore:
                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?);
                         """,
                         (
-                            title_key, entity_id, s_lang, t_lang, src, tgt, 1 if dnt else 0,
+                            title_key, entity_id, s_lang, t_lang, src, store_tgt, 1 if dnt else 0,
                             clean_note, tier, row_season, origin, source_kind, model_id, source_sub_sha256,
                             license_info, now, now,
                         ),
@@ -2093,6 +2189,21 @@ class ContextMemoryStore:
                 "SELECT * FROM external_bindings WHERE title_key = ? ORDER BY provider, season_from;",
                 (title_key,),
             ).fetchall()
+            g_prov_rows = conn.execute(
+                """
+                SELECT DISTINCT record_id, season, episode
+                FROM provenance
+                WHERE title_key = ? AND record_type = 'glossary' AND episode > 0 AND stale = 0
+                ORDER BY season ASC, episode ASC;
+                """,
+                (title_key,),
+            ).fetchall()
+
+        glossary_eps_by_id: dict[int, set[str]] = {}
+        for pr in g_prov_rows:
+            glossary_eps_by_id.setdefault(int(pr["record_id"]), set()).add(
+                f"S{int(pr['season']):02d}E{int(pr['episode']):02d}"
+            )
 
         aliases_by_ent: dict[int, list[dict[str, Any]]] = {}
         for a in a_rows:
@@ -2114,6 +2225,7 @@ class ContextMemoryStore:
                 "stale": bool(e["stale"]),
                 "source_sub_sha256": e["source_sub_sha256"] or None,
             }
+            distinct_eps = json.loads(e["distinct_episodes_json"] or "[]")
             item = {
                 "id": eid,
                 "name": e["canonical_name"],
@@ -2125,18 +2237,22 @@ class ContextMemoryStore:
                 "prominence": e["prominence"],
                 "trust_tier": e["trust_tier"],
                 "season": int(e["season"] or 0) if "season" in e.keys() else 0,
-                "distinct_episodes": json.loads(e["distinct_episodes_json"] or "[]"),
+                "distinct_episodes": distinct_eps,
+                "episode_count": len(distinct_eps),
                 "aliases": aliases_by_ent.get(eid, []),
                 "provenance": prov,
             }
             entities.append(item)
-            if e["trust_tier"] == "candidate":
+            if e["trust_tier"] == "candidate" and not (
+                e["source_kind"] == "cross_episode" and len(distinct_eps) < 2
+            ):
                 review_inbox.append({
                     "item_type": "entity",
                     "id": eid,
                     "summary": e["canonical_name"],
                     "payload": item,
                     "trust_tier": e["trust_tier"],
+                    "episode_count": len(distinct_eps),
                     "provenance": prov,
                 })
 
@@ -2150,6 +2266,9 @@ class ContextMemoryStore:
                 "stale": bool(g["stale"]),
                 "source_sub_sha256": g["source_sub_sha256"] or None,
             }
+            ep_tags = set(glossary_eps_by_id.get(gid, set()))
+            ep_tags.update(re.findall(r"S\d{2}E\d{2}", str(g["note"] or "")))
+            distinct_eps = sorted(ep_tags)
             item = {
                 "id": gid,
                 "source_lang": g["source_lang"],
@@ -2160,11 +2279,15 @@ class ContextMemoryStore:
                 "note": g["note"] or None,
                 "trust_tier": g["trust_tier"],
                 "season": int(g["season"] or 0) if "season" in g.keys() else 0,
+                "distinct_episodes": distinct_eps,
+                "episode_count": len(distinct_eps),
                 "license_info": g["license_info"] or None,
                 "provenance": prov,
             }
             glossary.append(item)
-            if g["trust_tier"] == "candidate":
+            if g["trust_tier"] == "candidate" and not (
+                g["source_kind"] == "cross_episode" and len(distinct_eps) < 2
+            ):
                 tgt_disp = g["target_term"] or ("(DNT)" if g["dnt"] else "(untranslated)")
                 review_inbox.append({
                     "item_type": "glossary",
@@ -2172,6 +2295,7 @@ class ContextMemoryStore:
                     "summary": f"{g['source_term']} -> {tgt_disp}",
                     "payload": item,
                     "trust_tier": g["trust_tier"],
+                    "episode_count": len(distinct_eps),
                     "provenance": prov,
                 })
 

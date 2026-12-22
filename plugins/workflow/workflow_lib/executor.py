@@ -189,6 +189,15 @@ def resolve_step_availability(step: Mapping[str, Any], catalog: Mapping[str, Any
         return True, "host:translate"
     if kind == "provider_search":
         return True, "host:search"
+    if kind == "context_enrich":
+        plugins = [p for p in (catalog.get("plugins") or ()) if isinstance(p, Mapping)]
+        explicit = target.get("plugin_id")
+        if isinstance(explicit, str) and explicit and explicit != "auto":
+            ok = any(p.get("id") == explicit for p in plugins)
+            return ok, (f"context_memory:{explicit}" if ok else f"plugin '{explicit}' is not active")
+        cap = str(target.get("capability") or "context_memory.v1").strip()
+        match = next((str(p["id"]) for p in plugins if cap in (p.get("provides") or ())), None)
+        return (match is not None), (f"context_memory:{match}" if match else f"no active plugin provides {cap}")
     return False, f"unknown step kind '{kind}'"
 
 
@@ -491,6 +500,78 @@ async def execute_workflow(
             if not state["source_lang"]:
                 state["source_lang"] = state["target_lang"]
             state["target_missing"] = False
+            return
+
+        if kind == "context_enrich":
+            cap = str(step_target.get("capability") or "context_memory.v1").strip()
+            explicit_pid = str(step_target.get("plugin_id") or "").strip()
+            cm_id = ""
+            if explicit_pid and explicit_pid != "auto":
+                cm_id = explicit_pid
+            else:
+                try:
+                    listed = await ctx.host_call(
+                        "host.plugins.v1",
+                        {"op": "list", "provides": cap},
+                        timeout=5.0,
+                        cancellable=True,
+                    )
+                    plugins_list = listed.get("plugins") if isinstance(listed, Mapping) else []
+                    for p_item in plugins_list or ():
+                        if isinstance(p_item, Mapping) and str(p_item.get("id") or "").strip():
+                            cm_id = str(p_item["id"]).strip()
+                            break
+                except PluginError as exc:
+                    if is_abort_error(exc):
+                        raise
+                    cm_id = ""
+                except Exception:
+                    cm_id = ""
+                if not cm_id:
+                    catalog = await _get_catalog()
+                    for p_item in catalog.get("plugins") or ():
+                        if isinstance(p_item, Mapping) and cap in (p_item.get("provides") or ()):
+                            cm_id = str(p_item.get("id") or "").strip()
+                            if cm_id:
+                                break
+            if not cm_id:
+                raise PluginError(
+                    DEPENDENCY_UNAVAILABLE,
+                    f"No active context memory plugin matches step '{step['id']}'.",
+                    reason="dependency_unavailable",
+                )
+            cm_req: dict[str, Any] = {
+                "op": "auto_enrich",
+                "target": target_dict,
+                "media": media_info,
+                "target_lang": str(params.get("target_language") or state["target_lang"] or "").strip(),
+                "force": bool(params.get("force", False)),
+                "include_wikimedia_prose": bool(params.get("include_wikimedia_prose", False)),
+            }
+            if isinstance(params.get("sources"), list) and params["sources"]:
+                cm_req["sources"] = [str(s).strip().lower() for s in params["sources"] if str(s).strip()]
+            if params.get("min_active_entries") is not None and not isinstance(params.get("min_active_entries"), bool):
+                try:
+                    cm_req["min_active_entries"] = max(1, int(params["min_active_entries"]))
+                except (TypeError, ValueError):
+                    pass
+            cm_res = await ctx.host_call(
+                "host.plugins.v1",
+                {
+                    "op": "call",
+                    "plugin_id": cm_id,
+                    "target_op": "run",
+                    "timeout": step_timeout,
+                    "request": cm_req,
+                },
+                timeout=step_timeout,
+                cancellable=True,
+            )
+            if isinstance(cm_res, Mapping):
+                cm_payload = cm_res.get("result") if isinstance(cm_res.get("result"), Mapping) else cm_res
+                if cm_payload.get("ok") is False:
+                    err_msg = str(cm_payload.get("error") or "Context Memory enrichment failed.")
+                    raise PluginError(DECLINED, err_msg, reason="enrich_failed")
             return
 
         if kind == "post_processor":

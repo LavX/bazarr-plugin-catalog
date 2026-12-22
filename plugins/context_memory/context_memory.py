@@ -31,7 +31,12 @@ _BUNDLE_DIR = str(Path(__file__).resolve().parent)
 if _BUNDLE_DIR not in sys.path:
     sys.path.insert(0, _BUNDLE_DIR)
 
-from cm_matching import harvest_human_sub_glossary, mine_season_prescan_entities  # noqa: E402
+from cm_matching import (  # noqa: E402
+    harvest_cross_episode_glossary,
+    harvest_human_sub_glossary,
+    harvest_single_episode_entities,
+    mine_season_prescan_entities,
+)
 from cm_retrieval import (  # noqa: E402
     build_context_pack,
     distill_external_prose_via_llm,
@@ -52,6 +57,8 @@ from cm_storage import (  # noqa: E402
     parse_season_int,
 )
 from cm_subtitles import (  # noqa: E402
+    align_cues_by_timestamp,
+    extract_cue_spans,
     parse_subtitle,
     render_translation_system_prompt,
     serialize_subtitle,
@@ -696,6 +703,8 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             return self.query_batch(req, ctx, target=target)
         if op == "enrich":
             return self.enrich(req, ctx, target=target)
+        if op == "auto_enrich":
+            return self.auto_enrich(req, ctx, target=target)
         if op == "enrich_job":
             return self.enrich_job(req, ctx, target=target)
         if op == "suggest_glossary":
@@ -1195,7 +1204,8 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                 )
             )
 
-        # 5. Optional post-translation candidate extraction (explicit opt-in, ALWAYS quarantined in Review Inbox).
+        # 5. Optional post-translation candidate extraction and deterministic cross-episode memory loop
+        #    (ALWAYS quarantined in Review Inbox; NEVER auto-promotes AI-translated terms).
         extraction_result: dict[str, Any] | None = None
         if bool(req.get("extract_candidates", False)):
             extraction_result = self.extract_candidates(
@@ -1218,6 +1228,111 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                 ctx,
             )
 
+        cross_episode_harvested = {"entities": 0, "glossary": 0}
+        media_type_norm = str(media.get("media_type") or "").strip().lower()
+        source_kind_norm = str(media.get("source_kind") or "").strip().lower()
+        is_sports_media = (
+            media_type_norm in ("sports", "sports_event")
+            or source_kind_norm in ("league", "sports_event")
+            or title_key.startswith("sports:")
+        )
+        is_movie_media = media_type_norm == "movie" or title_key.startswith("movie:")
+        is_episodic_tv = (not is_sports_media) and (not is_movie_media) and bool(episode)
+        if bool(req.get("harvest_cross_episode", cfg.get("enable_cross_episode_harvest", True))) and is_episodic_tv:
+            ep_season = int(season or 0)
+            ep_number = int(episode or 0)
+            ep_tag = f"S{ep_season:02d}E{ep_number:02d}"
+            if source_sha and (ep_season or ep_number):
+                store.mark_episode_candidates_stale(title_key, ep_season, ep_number, source_sha)
+            cur_ent = store.get_title_entries(title_key)
+            known_entity_tokens: set[str] = set()
+            known_entity_full: set[str] = set()
+            for ent in cur_ent.get("entities") or []:
+                if (ent.get("provenance") or {}).get("source_kind") == "cross_episode":
+                    continue
+                ename = str(ent.get("name") or "").strip().lower()
+                if not ename:
+                    continue
+                known_entity_full.add(ename)
+                for tok in ename.split():
+                    if len(tok) >= 3:
+                        known_entity_tokens.add(tok)
+
+            ep_entities = harvest_single_episode_entities(
+                source_cues,
+                season=ep_season,
+                episode=ep_number,
+                source_sub_sha256=source_sha,
+            )
+            for item in ep_entities:
+                cname_l = str(item["canonical_name"]).strip().lower()
+                if cname_l in known_entity_full or (" " not in cname_l and cname_l in known_entity_tokens):
+                    continue
+                eid = store.upsert_entity(
+                    title_key,
+                    item["canonical_name"],
+                    entity_type=item["entity_type"],
+                    prominence=float(item["mentions"]),
+                    trust_tier="candidate",
+                    origin="cross_episode",
+                    source_kind="cross_episode",
+                    distinct_episodes=item["distinct_episodes"],
+                    aliases=item["aliases"],
+                    source_sub_sha256=source_sha,
+                    season=ep_season,
+                    episode=ep_number,
+                    scope_season=0,
+                )
+                if eid is not None:
+                    cross_episode_harvested["entities"] += 1
+
+            if target_lang and normalize_lang(target_lang) != normalize_lang(source_lang):
+                known_names = [item["canonical_name"] for item in ep_entities]
+                known_names.extend(e["name"] for e in (cur_ent.get("entities") or [])[:60])
+                existing_active_gl = {
+                    str(g.get("source_term") or "").strip().lower()
+                    for g in (cur_ent.get("glossary") or [])
+                    if normalize_lang(str(g.get("target_lang") or "")) == normalize_lang(target_lang)
+                    and g.get("trust_tier") != "candidate"
+                }
+                ai_gl_hits = harvest_human_sub_glossary(
+                    list(dict.fromkeys(known_names)),
+                    source_cues,
+                    translated_cues,
+                    source_lang,
+                    target_lang,
+                    min_pair_hits=2,
+                )
+                for g in ai_gl_hits:
+                    src_l = g["source_term"].strip().lower()
+                    tgt_l = str(g.get("target_term") or "").strip().lower()
+                    if src_l in existing_active_gl:
+                        continue
+                    # Skip redundant identity rules (e.g. Bancroft -> Bancroft) for names already covered by known cast/entities,
+                    # while preserving divergent translations (e.g. Kovacs -> Kovács) as drift alerts.
+                    is_identity = bool(g.get("dnt")) or (tgt_l != "" and tgt_l == src_l)
+                    if is_identity and (src_l in known_entity_full or (" " not in src_l and src_l in known_entity_tokens)):
+                        continue
+                    gid = store.upsert_glossary_rule(
+                        title_key,
+                        g["source_term"],
+                        g["target_lang"],
+                        target_term=g["target_term"],
+                        source_lang=g["source_lang"],
+                        dnt=g["dnt"],
+                        note=f"Cross-episode candidate ({ep_tag})",
+                        trust_tier="candidate",
+                        origin="ai_translated",
+                        source_kind="cross_episode",
+                        model_id=used_model,
+                        source_sub_sha256=source_sha,
+                        season=ep_season,
+                        episode=ep_number,
+                        scope_season=0,
+                    )
+                    if gid is not None:
+                        cross_episode_harvested["glossary"] += 1
+
         out_payload: dict[str, Any] = {
             "ok": True,
             "title_key": title_key,
@@ -1232,6 +1347,7 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             "context_pack": context_pack,
             "translated_cues": translated_cues if not should_write else translated_cues[:20],
             "extraction": extraction_result,
+            "cross_episode_harvested": cross_episode_harvested,
         }
         if parsed is not None and (bool(req.get("return_content", False)) or not should_write) and out_b64 is not None:
             out_payload["content_b64"] = out_b64
@@ -1668,13 +1784,39 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                                 raw_bytes, fmt = subtitle_bytes_from_host_result(read_res)
                                 parsed = parse_subtitle(raw_bytes, fmt)
                                 if parsed.cues:
-                                    prescan_episodes.append({
+                                    ep_src_lang = normalize_lang(str(chosen_ep_sub.get("language") or source_lang))
+                                    ep_entry: dict[str, Any] = {
                                         "season": ep_season,
                                         "episode": int(ep_item.get("episode_number") or 0),
                                         "source_sub_sha256": parsed.sha256,
-                                        "source_lang": normalize_lang(str(chosen_ep_sub.get("language") or source_lang)),
+                                        "source_lang": ep_src_lang,
                                         "cues": parsed.cues,
-                                    })
+                                    }
+                                    if target_lang and normalize_lang(target_lang) != ep_src_lang:
+                                        tgt_sub = next(
+                                            (
+                                                s for s in ep_subs
+                                                if s is not chosen_ep_sub
+                                                and normalize_lang(str(s.get("language") or "")) == normalize_lang(target_lang)
+                                            ),
+                                            None,
+                                        )
+                                        if tgt_sub is not None:
+                                            try:
+                                                t_res = host.subtitles.read_sync(ep_target, tgt_sub, timeout=15.0)
+                                                t_bytes, t_fmt = subtitle_bytes_from_host_result(t_res)
+                                                t_parsed = parse_subtitle(t_bytes, t_fmt)
+                                                if t_parsed.cues:
+                                                    a_src, a_tgt = align_cues_by_timestamp(
+                                                        extract_cue_spans(parsed),
+                                                        extract_cue_spans(t_parsed),
+                                                    )
+                                                    if a_src and a_tgt:
+                                                        ep_entry["aligned_source_cues"] = a_src
+                                                        ep_entry["target_cues"] = a_tgt
+                                            except Exception:
+                                                pass
+                                    prescan_episodes.append(ep_entry)
                                     scanned_count += 1
                                     if scanned_count >= 24:
                                         break
@@ -1709,6 +1851,55 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                         added["candidates"] += 1
                     else:
                         added["entities"] += 1
+
+            # Cross-episode bilingual glossary loop: recurring term pairs across >= 2 episodes land in Review Inbox.
+            paired_eps = [
+                {
+                    "season": ep.get("season") or 0,
+                    "episode": ep.get("episode") or 0,
+                    "source_sub_sha256": ep.get("source_sub_sha256") or "",
+                    "source_cues": ep.get("aligned_source_cues") or ep.get("cues") or [],
+                    "target_cues": ep.get("target_cues") or [],
+                }
+                for ep in prescan_episodes
+                if ep.get("target_cues")
+            ]
+            if len(paired_eps) >= 2 and target_lang:
+                cur_ent = store.get_title_entries(title_key)
+                known_terms = [e["name"] for e in (cur_ent.get("entities") or [])[:80]]
+                ep_src_lang = str(prescan_episodes[0].get("source_lang") or source_lang)
+                ce_glossary = harvest_cross_episode_glossary(
+                    paired_eps,
+                    ep_src_lang,
+                    target_lang,
+                    known_terms=known_terms,
+                    min_episodes=2,
+                    origin="cross_episode",
+                )
+                for cg in ce_glossary:
+                    contrib = list(cg.get("contributing_episodes") or []) or [
+                        {"season": 0, "episode": 0, "source_sub_sha256": ""}
+                    ]
+                    gid = None
+                    for ep_meta in contrib:
+                        gid = store.upsert_glossary_rule(
+                            title_key,
+                            cg["source_term"],
+                            cg["target_lang"],
+                            target_term=cg["target_term"],
+                            source_lang=cg["source_lang"],
+                            dnt=cg["dnt"],
+                            note=cg["note"],
+                            trust_tier="candidate",
+                            origin="cross_episode",
+                            source_kind="cross_episode",
+                            source_sub_sha256=str(ep_meta.get("source_sub_sha256") or ""),
+                            season=int(ep_meta.get("season") or 0),
+                            episode=int(ep_meta.get("episode") or 0),
+                            scope_season=0,
+                        )
+                    if gid is not None:
+                        added["candidates"] += 1
 
         # 3. Trusted non-AI human reference subtitle glossary harvesting.
         reference_subs = list(req.get("reference_subs") or [])
@@ -1968,6 +2159,134 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             "result": stored_result,
         }
 
+    def auto_enrich(
+        self,
+        request: dict[str, Any],
+        ctx: PluginContext | None = None,
+        *,
+        target: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Idempotent, fail-open enrichment helper for workflows and automated pipelines.
+
+        Skips in milliseconds when the title already has >= min_active_entries active entities/glossary
+        (unless force=True) or when context_sources is not installed.
+        """
+        req = _unwrap_request(request)
+        store = self._get_store(ctx)
+        tgt = target or (req.get("target") if isinstance(req.get("target"), Mapping) else None)
+        media, _ = self._resolve_host_media(ctx, tgt, req.get("media") or req.get("media_identity"))
+        title_key = str(req.get("title_key") or "").strip()
+        if media:
+            title_key, _ = store.ensure_title(media)
+            media = self._hydrate_media_from_store(store, title_key, media)
+            media["title_key"] = title_key
+        elif title_key:
+            media = self._hydrate_media_from_store(store, title_key, {"title_key": title_key})
+        else:
+            return {
+                "ok": True,
+                "skipped": True,
+                "reason": "missing_media_identity",
+                "title_key": "",
+                "active_entries": 0,
+            }
+
+        raw_min = req.get("min_active_entries", 3)
+        try:
+            min_active = max(1, min(100, int(raw_min))) if not isinstance(raw_min, bool) else 3
+        except (TypeError, ValueError):
+            min_active = 3
+        force = bool(req.get("force", False))
+
+        active_tiers = ("pinned", "metadata", "human_sub", "external_structured", "promoted")
+        external_markers = {
+            "external_structured",
+            "external_prose",
+            "external_glossary",
+            "wikidata",
+            "tmdb",
+            "anilist",
+            "thesportsdb",
+            "wikimedia",
+            "wikimedia_cast",
+        }
+        req_season = parse_season_int(
+            req.get("season") if req.get("season") is not None else media.get("season")
+        )
+        req_target_lang = normalize_lang(req.get("target_lang") or req.get("target_language") or "")
+        cur = store.get_title_entries(
+            title_key,
+            target_lang=(req_target_lang or None),
+            season=(req_season or None),
+        )
+        active_count = sum(
+            1 for e in (cur.get("entities") or []) if e.get("trust_tier") in active_tiers
+        ) + sum(
+            1 for g in (cur.get("glossary") or []) if g.get("trust_tier") in active_tiers
+        )
+        external_count = sum(
+            1
+            for coll in (cur.get("entities") or [], cur.get("glossary") or [], cur.get("fact_cards") or [])
+            for entry in coll
+            if (
+                str((entry.get("provenance") or {}).get("origin") or "").lower() in external_markers
+                or str((entry.get("provenance") or {}).get("source_kind") or "").lower() in external_markers
+            )
+        )
+        if not force and (active_count >= min_active or external_count >= min_active):
+            return {
+                "ok": True,
+                "skipped": True,
+                "reason": "already_enriched",
+                "title_key": title_key,
+                "active_entries": active_count,
+                "external_entries": external_count,
+            }
+
+        pid = self._discover_sources_plugin_id(ctx)
+        if not pid:
+            return {
+                "ok": True,
+                "skipped": True,
+                "reason": "context_sources_unavailable",
+                "title_key": title_key,
+                "active_entries": active_count,
+            }
+
+        is_sports = (
+            str(media.get("media_type") or "").strip().lower() in ("sports", "sports_event")
+            or str(media.get("source_kind") or "").strip().lower() in ("league", "sports_event")
+            or title_key.startswith("sports:")
+        )
+        raw_sources = req.get("sources")
+        if isinstance(raw_sources, list) and any(str(s).strip() for s in raw_sources):
+            sources = [str(s).strip().lower() for s in raw_sources if str(s).strip()]
+        else:
+            sources = ["wikidata", "thesportsdb"] if is_sports else ["wikidata", "tmdb"]
+        include_wikimedia = bool(req.get("include_wikimedia_prose", False))
+        if include_wikimedia and "wikimedia" not in sources:
+            sources.append("wikimedia")
+
+        enrich_req: dict[str, Any] = {
+            "media": media,
+            "title_key": title_key,
+            "sources": sources,
+            "target_lang": str(req.get("target_lang") or req.get("target_language") or ""),
+            "include_wikimedia_prose": include_wikimedia,
+            "confirm_fuzzy": bool(req.get("confirm_fuzzy", False)),
+        }
+        if req.get("season") is not None:
+            enrich_req["season"] = req["season"]
+        elif media.get("season") is not None:
+            enrich_req["season"] = media["season"]
+
+        res = self.enrich(enrich_req, ctx, target=tgt)
+        return {
+            **res,
+            "skipped": False,
+            "active_entries_before": active_count,
+        }
+
     def enrich(
         self,
         request: dict[str, Any],
@@ -2061,10 +2380,13 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
 
         default_sources = ["wikidata", "thesportsdb"] if is_sports else ["wikidata", "anilist"]
         requested_sources = [str(s).strip().lower() for s in (req.get("sources") or default_sources) if str(s).strip()]
+        include_wikimedia = bool(req.get("include_wikimedia_prose", False))
+        if include_wikimedia and "wikimedia" not in requested_sources:
+            requested_sources.append("wikimedia")
         target_lang = str(req.get("target_lang") or req.get("target_language") or "")
         fetch_options: dict[str, Any] = {
             "sources": requested_sources,
-            "include_wikimedia_prose": bool(req.get("include_wikimedia_prose", False) or "wikimedia" in requested_sources),
+            "include_wikimedia_prose": bool(include_wikimedia or "wikimedia" in requested_sources),
             "confirm_fuzzy": bool(req.get("confirm_fuzzy", False)),
         }
         if req.get("season") is not None:

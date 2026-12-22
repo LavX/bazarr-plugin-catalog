@@ -228,8 +228,8 @@ def can_overwrite(existing_tier: str | None, incoming_tier: str) -> bool:
     """Return True if incoming_tier is allowed to overwrite existing_tier."""
     if existing_tier is None:
         return True
-    if existing_tier == "banned" and incoming_tier != "pinned":
-        return False
+    if existing_tier == "banned":
+        return incoming_tier == "pinned"
     if existing_tier == "pinned" and incoming_tier not in ("pinned", "banned"):
         return False
     return trust_rank(incoming_tier) >= trust_rank(existing_tier)

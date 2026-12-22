@@ -830,6 +830,60 @@
           "Injects Per-Title Context Memory when installed; falls back to standard translation otherwise.",
         ),
       );
+    } else if (step.kind === "context_enrich") {
+      const srcsText = Array.isArray(params.sources) ? params.sources.join(", ") : "";
+      cfg.appendChild(
+        field(
+          "Sources (optional, comma-separated)",
+          textInput(srcsText, "Auto (wikidata, tmdb or thesportsdb)", (v, commit) => {
+            const list = v
+              .split(",")
+              .map((s) => s.trim().toLowerCase())
+              .filter(Boolean);
+            if (list.length) params.sources = list;
+            else delete params.sources;
+            api.mutated({ canvas: true, snapshot: commit });
+          }),
+          "Leave blank to pick structured sources automatically per media type.",
+        ),
+      );
+      cfg.appendChild(
+        field(
+          "Skip if active entries >=",
+          textInput(params.min_active_entries ?? 3, "3", (v, commit) => {
+            const n = parseInt(v, 10);
+            if (Number.isFinite(n) && n >= 1) params.min_active_entries = Math.min(100, n);
+            else delete params.min_active_entries;
+            api.mutated({ snapshot: commit });
+          }, { type: "number", min: 1, max: 100 }),
+          "Skips enrichment immediately when this title already has active Context Memory entries.",
+        ),
+      );
+      cfg.appendChild(
+        switchRow(
+          "Include Wikipedia prose",
+          Boolean(params.include_wikimedia_prose),
+          (checked) => {
+            api.snapshot();
+            if (checked) params.include_wikimedia_prose = true;
+            else delete params.include_wikimedia_prose;
+            api.mutated({});
+          },
+        ),
+      );
+      cfg.appendChild(
+        switchRow(
+          "Force re-enrich",
+          Boolean(params.force),
+          (checked) => {
+            api.snapshot();
+            if (checked) params.force = true;
+            else delete params.force;
+            api.mutated({ canvas: true });
+          },
+          "Runs external enrichment even when the title already has active entries.",
+        ),
+      );
     }
     els.body.appendChild(cfg);
 

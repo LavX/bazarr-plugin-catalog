@@ -151,6 +151,97 @@ def _parse_ass(text: str, fmt: str, sha: str) -> ParsedSubtitle:
     )
 
 
+def _parse_timestamp_ms(raw: str) -> int | None:
+    """Parse SRT/VTT/ASS timestamp string into milliseconds."""
+    s = (raw or "").strip()
+    if not s:
+        return None
+    m = re.match(r"^(?:(\d{1,2}):)?(\d{1,2}):(\d{1,2})(?:[,.](\d{1,3}))?$", s)
+    if not m:
+        return None
+    h = int(m.group(1) or 0)
+    mi = int(m.group(2))
+    sec = int(m.group(3))
+    frac = m.group(4) or "0"
+    if len(frac) == 1:
+        ms = int(frac) * 100
+    elif len(frac) == 2:
+        ms = int(frac) * 10
+    else:
+        ms = int(frac[:3])
+    return ((h * 3600 + mi * 60 + sec) * 1000) + ms
+
+
+def extract_cue_spans(parsed: ParsedSubtitle) -> list[tuple[int, int, str]]:
+    """Extract (start_ms, end_ms, cue_text) spans from a ParsedSubtitle for timestamp alignment."""
+    spans: list[tuple[int, int, str]] = []
+    if parsed.fmt in ("srt", "vtt"):
+        entries = list((parsed.template or {}).get("entries") or [])
+        pat = _SRT_TIME_RE if parsed.fmt == "srt" else _VTT_TIME_RE
+        for ent, cue in zip(entries, parsed.cues):
+            m = pat.match(str(ent.get("timing") or ""))
+            if not m:
+                continue
+            s_ms = _parse_timestamp_ms(m.group(1))
+            e_ms = _parse_timestamp_ms(m.group(2))
+            if s_ms is not None and e_ms is not None:
+                spans.append((s_ms, max(s_ms, e_ms), cue))
+    elif parsed.fmt in ("ass", "ssa"):
+        dialogues = list((parsed.template or {}).get("dialogues") or [])
+        for (_line_idx, prefix), cue in zip(dialogues, parsed.cues):
+            body = prefix[len(_ASS_DIALOGUE_PREFIX) :] if prefix.startswith(_ASS_DIALOGUE_PREFIX) else prefix
+            parts = body.split(",")
+            if len(parts) >= 3:
+                s_ms = _parse_timestamp_ms(parts[1])
+                e_ms = _parse_timestamp_ms(parts[2])
+                if s_ms is not None and e_ms is not None:
+                    spans.append((s_ms, max(s_ms, e_ms), cue))
+    return spans
+
+
+def align_cues_by_timestamp(
+    src_spans: Sequence[tuple[int, int, str]],
+    tgt_spans: Sequence[tuple[int, int, str]],
+    *,
+    max_midpoint_diff_ms: int = 1200,
+) -> tuple[list[str], list[str]]:
+    """Align independently loaded source and target subtitle tracks by overlapping cue timestamps.
+
+    Skips unmatched SDH/credit cues instead of pairing shifted array indices.
+    """
+    if not src_spans or not tgt_spans:
+        return [], []
+    s_sorted = sorted(src_spans, key=lambda x: (x[0], x[1]))
+    t_sorted = sorted(tgt_spans, key=lambda x: (x[0], x[1]))
+    aligned_src: list[str] = []
+    aligned_tgt: list[str] = []
+    t_cursor = 0
+    n_tgt = len(t_sorted)
+
+    for s_start, s_end, s_text in s_sorted:
+        s_mid = (s_start + s_end) // 2
+        while t_cursor < n_tgt and t_sorted[t_cursor][1] < s_start - max_midpoint_diff_ms:
+            t_cursor += 1
+        best_idx = -1
+        best_score = (-1, -10**9)
+        j = t_cursor
+        while j < n_tgt and t_sorted[j][0] <= s_end + max_midpoint_diff_ms:
+            t_start, t_end, _ = t_sorted[j]
+            overlap = min(s_end, t_end) - max(s_start, t_start)
+            t_mid = (t_start + t_end) // 2
+            mid_diff = abs(s_mid - t_mid)
+            if overlap > 0 or mid_diff <= max_midpoint_diff_ms:
+                score = (overlap if overlap > 0 else 0, -mid_diff)
+                if score > best_score:
+                    best_score = score
+                    best_idx = j
+            j += 1
+        if best_idx >= 0:
+            aligned_src.append(s_text)
+            aligned_tgt.append(t_sorted[best_idx][2])
+    return aligned_src, aligned_tgt
+
+
 def serialize_subtitle(parsed: ParsedSubtitle, translated_cues: Sequence[str]) -> str:
     """Reassemble translated cues into the original subtitle format preserving timings."""
     if len(translated_cues) != len(parsed.cues):

@@ -11,6 +11,7 @@ import base64
 import collections
 import math
 import re
+import time
 import unicodedata
 from typing import Any, Mapping, Sequence
 
@@ -670,6 +671,33 @@ def _resolve_passes(effective: Mapping[str, Any], params: Mapping[str, Any]) -> 
     return profile, passes
 
 
+SLOW_BATCH_ADVISORY_SECONDS = 15.0
+SLOW_BATCH_MIN_BATCHES = 3
+
+
+def _build_throughput_advisory(
+    *,
+    elapsed_seconds: float,
+    batch_count: int,
+    had_partial_fallback: bool,
+) -> str | None:
+    """Return a factual runtime advisory when AI repair hits output caps or slow per-batch throughput."""
+    if had_partial_fallback:
+        return (
+            "Partial output limit hit on this run. Consider lowering chunk_size (for example, 15 to 20) "
+            "or configuring a fast non-reasoning failover connection for dense ASR or sports tracks."
+        )
+    if batch_count >= SLOW_BATCH_MIN_BATCHES and elapsed_seconds > 0.0:
+        avg_s = elapsed_seconds / float(batch_count)
+        if avg_s >= SLOW_BATCH_ADVISORY_SECONDS:
+            return (
+                f"Slow AI repair throughput ({avg_s:.1f}s/batch across {batch_count} batches). "
+                "If this model uses extended reasoning, consider lowering chunk_size or switching "
+                "to a fast non-reasoning connection for long ASR tracks."
+            )
+    return None
+
+
 def _format_context_memory_section(context_pack: Mapping[str, Any] | None) -> tuple[str, int]:
     """Render verified Context Memory entries as an ASR/OCR canonical spelling reference."""
     if not isinstance(context_pack, Mapping):
@@ -1177,6 +1205,9 @@ class AiRepairPlugin(PostProcessorPlugin):
         context_memory_used = False
         context_memory_entries = 0
         context_memory_title_key: str | None = None
+        llm_elapsed_seconds = 0.0
+        llm_batch_count = 0
+        had_partial_fallback = False
         if needs_llm:
             cm_section = ""
             if use_context_memory:
@@ -1233,6 +1264,8 @@ class AiRepairPlugin(PostProcessorPlugin):
                 if not math.isfinite(call_timeout) or call_timeout <= 0.0:
                     raise PluginError(DECLINED, "timeout must be a positive finite number.", reason="invalid_input")
             call_timeout = _bounded_timeout(ctx, call_timeout)
+            llm_batch_count = max(1, (len(shielded_lines) + chunk_size - 1) // chunk_size)
+            t_llm_start = time.monotonic()
             try:
                 reply = await ctx.host_call(
                     "host.ai_transform.v1",
@@ -1242,6 +1275,7 @@ class AiRepairPlugin(PostProcessorPlugin):
                 )
             except PluginError as exc:
                 _rethrow_host_error(exc)
+            llm_elapsed_seconds = max(0.0, time.monotonic() - t_llm_start)
 
             model_used = str(reply.get("model") or "")
             out_lines = reply.get("lines")
@@ -1259,6 +1293,15 @@ class AiRepairPlugin(PostProcessorPlugin):
                     for cand, orig_s in zip(out_lines, shielded_lines)
                 ]
                 warnings.append(warn_msg)
+                had_partial_fallback = True
+
+            advisory = _build_throughput_advisory(
+                elapsed_seconds=llm_elapsed_seconds,
+                batch_count=llm_batch_count,
+                had_partial_fallback=had_partial_fallback,
+            )
+            if advisory:
+                warnings.append(advisory)
 
             if not isinstance(out_lines, list) or len(out_lines) != len(shielded_lines):
                 raise PluginError(
@@ -1508,6 +1551,9 @@ class AiRepairPlugin(PostProcessorPlugin):
                 "context_memory_used": context_memory_used,
                 "context_memory_entries": context_memory_entries,
                 "context_memory_title_key": context_memory_title_key,
+                "batch_count": llm_batch_count,
+                "elapsed_seconds": round(llm_elapsed_seconds, 2),
+                "avg_batch_seconds": round(llm_elapsed_seconds / llm_batch_count, 2) if llm_batch_count else 0.0,
             },
             "context_memory_used": context_memory_used,
             "context_memory_entries": context_memory_entries,

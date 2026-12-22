@@ -206,6 +206,29 @@ class AiRepairContextMemoryTests(unittest.TestCase):
             self.assertLessEqual(abs(mid_num - (n // 2)), 3)
             self.assertEqual(sampled[-1], f"Cue {n - 1}")
 
+    def test_ai_repair_concise_reasoning_rule_and_chunk_size_default_25(self):
+        src = (ROOT / "plugins" / "ai_repair" / "ai_repair.py").read_text(encoding="utf-8")
+        self.assertIn(
+            "Keep internal reasoning brief and direct; do not deliberate cue-by-cue. "
+            "Apply minimal, high-confidence edits and emit the required output immediately.",
+            src,
+        )
+        self.assertIn('_as_int(effective.get("chunk_size"), 25, 10, 200)', src)
+        manifest = json.loads((ROOT / "plugins" / "ai_repair" / "plugin.json").read_text(encoding="utf-8"))
+        # Verify both top-level settings schema and settings_page chunk_size defaults are 25.
+        top_fields = manifest.get("settings", {}).get("fields", [])
+        top_chunk = [f for f in top_fields if isinstance(f, dict) and f.get("key") == "chunk_size"]
+        self.assertEqual(len(top_chunk), 1)
+        self.assertEqual(top_chunk[0]["default"], 25)
+        page_chunks = [
+            f
+            for sec in manifest.get("settings_page", {}).get("sections", [])
+            for f in sec.get("fields", [])
+            if f.get("key") == "chunk_size"
+        ]
+        self.assertEqual(len(page_chunks), 1)
+        self.assertEqual(page_chunks[0]["default"], 25)
+
 
 if __name__ == "__main__":
     unittest.main()

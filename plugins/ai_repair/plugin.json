@@ -1,5 +1,5 @@
 {
-  "bundle_sha256": "bede8795ac86bff04133e637c45514b848b955f706169033ad84c4b04f3ea3ed",
+  "bundle_sha256": "3f2b3d990129e72e1bc21270b80fb48ed1b8adfc24317457f4f058a21925141a",
   "dependencies": {
     "requirements": [
       {
@@ -16,7 +16,7 @@
   "entry_class": "AiRepairPlugin",
   "entry_module": "ai_repair",
   "files": {
-    "ai_repair.py": "8d25a6bde5ac3c4a68a6e30070cefa3b946345f9f55c5a827568b79420f44e0b"
+    "ai_repair.py": "9dbf828eb3a2ddece123430588bf4c95113cce997927fbd9e0b7af856ceca3ae"
   },
   "id": "ai_repair",
   "kind": "post_processor",
@@ -178,7 +178,7 @@
         "type": "text"
       },
       {
-        "default": 40,
+        "default": 25,
         "description": "Target number of cues per batch (subject to backend model ceilings).",
         "key": "chunk_size",
         "label": "Chunk Size",
@@ -522,7 +522,7 @@
         "description": "Controls batching hints passed to the translator backend.",
         "fields": [
           {
-            "default": 40,
+            "default": 25,
             "description": "Target cues per batch, capped by the backend model output budget.",
             "key": "chunk_size",
             "label": "Chunk Size",

@@ -2015,6 +2015,9 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         # For Sports Event enrichment, query the parent League's title (never the event filename/match title).
         fetch_media = dict(media)
         if is_sports_event:
+            ev_title = str(media.get("event_title") or media.get("title") or "").strip()
+            if ev_title and not fetch_media.get("event_title"):
+                fetch_media["event_title"] = ev_title
             lg_title = str(media.get("league_title") or "").strip()
             if not lg_title:
                 t_meta = store.get_title_meta(title_key)

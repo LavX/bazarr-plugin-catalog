@@ -936,6 +936,8 @@ def build_context_pack(
     matched_entities: list[dict[str, Any]] = []
     core_cast: list[dict[str, Any]] = []
     matched_names: set[str] = set()
+    event_title_low = str((t_row["title"] if t_row and "title" in t_row.keys() else "") or "").lower()
+    matched_team_names_low: set[str] = set()
 
     for e in e_rows:
         eid = int(e["id"])
@@ -960,8 +962,17 @@ def build_context_pack(
             "entity_type": e["entity_type"],
             "_match_tier": 0,
             "_part_score": 0.0,
+            "_team_boost": 0,
         }
         m_tier, p_score = _score_entity_surfaces(surfaces, haystack, folded_haystack, h_idx)
+        if is_sports and ent_obj["entity_type"] == "team":
+            ev_hit = bool(event_title_low) and any(
+                len(s.strip()) >= 4 and s.strip().lower() in event_title_low for s in surfaces if s
+            )
+            if m_tier > 0 or ev_hit:
+                matched_team_names_low.add(ent_obj["name"].lower())
+                if ev_hit and m_tier == 0:
+                    m_tier, p_score = 2, 1.0
         if m_tier > 0:
             ent_obj["_match_tier"] = m_tier
             ent_obj["_part_score"] = p_score
@@ -972,11 +983,33 @@ def build_context_pack(
         elif not haystack or ent_obj["entity_type"] in ("person", "team", "athlete", "venue", "jargon"):
             core_cast.append(ent_obj)
 
-    # Sort deterministically: match_tier desc, part_score desc, trust_tier desc, prominence desc, name asc.
+    # Sports roster boost: when a team matches the cues or event title, boost athletes whose role names that team.
+    if is_sports and matched_team_names_low:
+        for ent_obj in matched_entities:
+            if ent_obj["entity_type"] == "athlete" and ent_obj.get("role"):
+                r_low = str(ent_obj["role"]).lower()
+                if any(tn in r_low for tn in matched_team_names_low):
+                    ent_obj["_team_boost"] = 1
+        for ent_obj in core_cast:
+            if ent_obj["entity_type"] == "athlete" and ent_obj.get("role"):
+                r_low = str(ent_obj["role"]).lower()
+                if any(tn in r_low for tn in matched_team_names_low):
+                    ent_obj["_team_boost"] = 1
+
+    # Sort deterministically: match_tier desc, part_score desc, team_boost desc, trust_tier desc, prominence desc, name asc.
     matched_entities.sort(
-        key=lambda x: (-x["_match_tier"], -x["_part_score"], -trust_rank(x["trust_tier"]), -x["prominence"], x["name"].lower())
+        key=lambda x: (
+            -x["_match_tier"],
+            -x["_part_score"],
+            -x["_team_boost"],
+            -trust_rank(x["trust_tier"]),
+            -x["prominence"],
+            x["name"].lower(),
+        )
     )
-    core_cast.sort(key=lambda x: (-trust_rank(x["trust_tier"]), -x["prominence"], x["name"].lower()))
+    core_cast.sort(
+        key=lambda x: (-x["_team_boost"], -trust_rank(x["trust_tier"]), -x["prominence"], x["name"].lower())
+    )
     # Include matched entities plus top unmatched core cast (strictly bounded by token budget packer below).
     selected_characters = list(matched_entities)
     existing_char_names = {c["name"].lower() for c in selected_characters}
@@ -989,6 +1022,21 @@ def build_context_pack(
             selected_characters.append(cc)
             unmatched_core_chars.append(cc)
             existing_char_names.add(cc["name"].lower())
+
+    # On same-language ASR repair, omit verbose role bios on characters with unique surnames so 2x-3x more
+    # canonical names fit inside the 550-token budget; keep role ONLY when >= 2 selected characters share a surname.
+    if same_lang_repair:
+        last_word_counts: dict[str, int] = {}
+        for c in selected_characters:
+            words = str(c.get("name") or "").strip().split()
+            if len(words) >= 2:
+                lw = words[-1].lower()
+                last_word_counts[lw] = last_word_counts.get(lw, 0) + 1
+        for c in selected_characters:
+            words = str(c.get("name") or "").strip().split()
+            lw = words[-1].lower() if len(words) >= 2 else ""
+            if not lw or last_word_counts.get(lw, 0) < 2:
+                c["role"] = None
 
     # 2. Match glossary rules against episode cues (plus cross-target spelling references for same-language repair).
     matched_glossary: list[dict[str, Any]] = []

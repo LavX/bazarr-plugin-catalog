@@ -426,7 +426,13 @@ class ContextSourcesPluginImpl(ExtensionPlugin):
         if "thesportsdb" in requested_set and cfg["enable_thesportsdb"]:
             tsdb_key = str(sec.get("thesportsdb_api_key") or "").strip()
             try:
-                tsdb = fetch_thesportsdb(client, media_identity, api_key=tsdb_key, season=season)
+                tsdb = fetch_thesportsdb(
+                    client,
+                    media_identity,
+                    api_key=tsdb_key,
+                    season=season,
+                    event_title=str(opts.get("event_title") or media_identity.get("event_title") or ""),
+                )
                 if tsdb.get("found"):
                     sources_used.append("thesportsdb")
                     licenses.add("TheSportsDB API")

@@ -229,6 +229,49 @@ class AiRepairContextMemoryTests(unittest.TestCase):
         self.assertEqual(len(page_chunks), 1)
         self.assertEqual(page_chunks[0]["default"], 25)
 
+    def test_ai_repair_anti_overcorrection_guardrail_and_bounded_partial_fallback(self):
+        src = (ROOT / "plugins" / "ai_repair" / "ai_repair.py").read_text(encoding="utf-8")
+        # 1. Anti-overcorrection guardrail in _format_context_memory_section
+        self.assertIn(
+            "Only replace a name when it is a clear phonetic misspelling or ASR/OCR garble of that exact listed name.",
+            src,
+        )
+        self.assertIn(
+            "Never replace a genuinely different name, disguise, or alias with a listed name.",
+            src,
+        )
+        # 2. Bounded <= 10% partial-slice fallback logic verification
+        self.assertIn(r're.search(r"(\d+)\s+of\s+(\d+)\s+batches?\s+failed"', src)
+        self.assertIn("total_b >= 5", src)
+        self.assertIn("(failed_b / total_b) <= 0.10", src)
+        self.assertIn("Partial AI repair fallback", src)
+
+        # Exercise the exact regex/threshold contract directly across edge cases.
+        import re as _re
+
+        def _tolerated(partial_msg: str, out_lines: list[str], expected_len: int) -> bool:
+            m = _re.search(r"(\d+)\s+of\s+(\d+)\s+batches?\s+failed", partial_msg, _re.IGNORECASE)
+            failed_b = int(m.group(1)) if m else -1
+            total_b = int(m.group(2)) if m else 0
+            return (
+                m is not None
+                and "all " not in partial_msg.lower()
+                and total_b >= 5
+                and 0 <= failed_b
+                and (failed_b / total_b) <= 0.10
+                and isinstance(out_lines, list)
+                and len(out_lines) == expected_len
+                and any(isinstance(s, str) and s.strip() for s in out_lines)
+            )
+
+        self.assertTrue(_tolerated("1 of 10 batches failed: timeout", ["Repaired", ""], 2))
+        self.assertTrue(_tolerated("1 of 25 batches failed", ["Ok", "Ok"], 2))
+        self.assertFalse(_tolerated("2 of 10 batches failed", ["Repaired", ""], 2))
+        self.assertFalse(_tolerated("1 of 4 batches failed", ["Repaired", ""], 2))
+        self.assertFalse(_tolerated("All 10 of 10 batches failed", ["Repaired", ""], 2))
+        self.assertFalse(_tolerated("Unexpected upstream error", ["Repaired", ""], 2))
+        self.assertFalse(_tolerated("1 of 10 batches failed", ["", "   "], 2))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1014,6 +1014,62 @@ A történet 1956-ban játszódik Budapesten, amikor egy csapat fiatal elhatáro
         # Must stop on the first 429 instead of continuing to fire remaining chunks!
         self.assertEqual(len(rate_calls), 3)
 
+    def test_thesportsdb_match_aware_team_and_player_prioritization(self):
+        from cs_http import HardenedHttpClient
+
+        roster_calls: list[str] = []
+        teams_payload = {
+            "teams": [
+                {"idTeam": "1", "strTeam": "Anaheim Ducks", "strTeamShort": "ANA", "idLeague": "4380", "strLeague": "NHL", "strStadium": "Honda Center"},
+                {"idTeam": "2", "strTeam": "Boston Bruins", "strTeamShort": "BOS", "idLeague": "4380", "strLeague": "NHL", "strStadium": "TD Garden"},
+                {"idTeam": "15", "strTeam": "Minnesota Wild", "strTeamShort": "MIN", "idLeague": "4380", "strLeague": "NHL", "strStadium": "Xcel Energy Center"},
+                {"idTeam": "26", "strTeam": "San Jose Sharks", "strTeamShort": "SJS", "idLeague": "4380", "strLeague": "NHL", "strStadium": "SAP Center"},
+            ]
+        }
+
+        def transport(method, scheme, host, port, path, headers, body, timeout):
+            del method, scheme, host, port, headers, body, timeout
+            if "search_all_teams.php" in path:
+                return 200, {}, json.dumps(teams_payload).encode()
+            if "lookup_all_players.php" in path:
+                roster_calls.append(path)
+                if "id=26" in path:
+                    return 200, {}, json.dumps({
+                        "player": [{"strPlayer": f"Sharks Player {i}", "strPosition": "Center", "strGender": "Male"} for i in range(1, 22)]
+                    }).encode()
+                if "id=15" in path:
+                    return 200, {}, json.dumps({
+                        "player": [{"strPlayer": f"Wild Player {i}", "strPosition": "Wing", "strGender": "Male"} for i in range(1, 18)]
+                    }).encode()
+                return 200, {}, json.dumps({"player": [{"strPlayer": "Unrelated Player", "strPosition": "Center"}]}).encode()
+            if "lookupleague.php" in path:
+                return 200, {}, json.dumps({"leagues": []}).encode()
+            return 404, {}, b"{}"
+
+        plugin = self.mod.ContextSourcesPluginImpl(http_client=HardenedHttpClient(transport=transport))
+        bundle = plugin.fetch_bundle(
+            {
+                "media_type": "sports_event",
+                "title": "NHL",
+                "event_title": "NHL 2025 San Jose Sharks vs Minnesota Wild",
+            },
+            "hu",
+            {"sources": ["thesportsdb"], "source_lang": "en"},
+        )
+        # Only the 2 matched playing teams (id=26 and id=15) should have roster lookups!
+        self.assertEqual(len(roster_calls), 2)
+        self.assertTrue(any("id=26" in c for c in roster_calls))
+        self.assertTrue(any("id=15" in c for c in roster_calls))
+        by_name = {e["name"]: e for e in bundle["entities"]}
+        self.assertEqual(by_name["San Jose Sharks"]["prominence"], 40.0)
+        self.assertEqual(by_name["Minnesota Wild"]["prominence"], 40.0)
+        self.assertEqual(by_name["Anaheim Ducks"]["prominence"], 10.0)
+        # Up to 25 players fetched for matched teams with prominence 35.0..20.0.
+        self.assertIn("Sharks Player 20", by_name)
+        self.assertGreaterEqual(by_name["Sharks Player 1"]["prominence"], 34.0)
+        self.assertIn("Wild Player 15", by_name)
+        self.assertNotIn("Unrelated Player", by_name)
+
     def test_sdk_loopback_conformance(self):
         from bazarr_plugin_sdk.testing import LoopbackHost
 

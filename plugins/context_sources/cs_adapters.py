@@ -1536,17 +1536,63 @@ def _is_team_hq_venue(name: str, team_name: str = "") -> bool:
     return False
 
 
+_SPORTS_MATCHUP_RE = re.compile(r"\b(?:vs\.?|v\.?|at)\b|\s@\s", re.IGNORECASE)
+_SPORTS_GENERIC_TEAM_WORDS = frozenset({
+    "city", "united", "club", "team", "real", "sporting", "athletic",
+    "hockey", "football", "basketball", "baseball", "soccer", "racing",
+    "national", "state", "county", "metropolitan",
+})
+
+
+def _team_matches_event_title(team: dict[str, Any], event_norm: str) -> bool:
+    """Case-insensitive whole-word match of team name, short name, alternate, or distinctive nickname against event_title."""
+    if not event_norm:
+        return False
+    candidates: list[str] = []
+    tname = _clean_sports_term(team.get("strTeam"))
+    if tname:
+        candidates.append(tname)
+        words = [w for w in re.findall(r"[A-Za-z0-9\u00c0-\u024f]+", tname) if len(w) >= 4]
+        if words and words[-1].lower() not in _SPORTS_GENERIC_TEAM_WORDS:
+            candidates.append(words[-1])
+    if team.get("strTeamShort"):
+        short = _clean_sports_term(team.get("strTeamShort"))
+        if short and len(short) >= 2:
+            candidates.append(short)
+    alt_field = str(team.get("strTeamAlternate") or team.get("strAlternate") or "")
+    for part in alt_field.split(","):
+        ca = _clean_sports_term(part)
+        if ca and len(ca) >= 3:
+            candidates.append(ca)
+    for cand in candidates:
+        pat = rf"(?<![A-Za-z0-9]){re.escape(cand.lower())}(?![A-Za-z0-9])"
+        if re.search(pat, event_norm):
+            return True
+    return False
+
+
 def fetch_thesportsdb(
     client: HardenedHttpClient,
     media_identity: dict[str, Any],
     *,
     api_key: str = "",
     season: int | None = None,
+    event_title: str = "",
 ) -> dict[str, Any]:
     """Fetch sports league teams, alternate names, and stadiums strictly from www.thesportsdb.com:443."""
     query = str(media_identity.get("title") or "").strip()
     if not query:
         return {"source": "thesportsdb", "found": False, "entities": [], "warnings": ["thesportsdb_missing_title"]}
+    raw_event = str(
+        event_title
+        or media_identity.get("event_title")
+        or media_identity.get("matchup")
+        or ""
+    ).strip()
+    if not raw_event and _SPORTS_MATCHUP_RE.search(query):
+        raw_event = query
+    event_norm = raw_event.lower()
+
     current_year = datetime.now(timezone.utc).year
     req_year = int(season) if (isinstance(season, int) and not isinstance(season, bool) and 1900 <= season <= 2100) else 0
     tsdb_warnings: list[str] = []
@@ -1578,22 +1624,36 @@ def fetch_thesportsdb(
     if not teams:
         return {"source": "thesportsdb", "found": False, "entities": [], "warnings": [http_warn or "thesportsdb_not_found"]}
 
+    # Partition teams so playing teams matching event_title come FIRST (prominence 40.0, up to 25 players).
+    valid_teams = [t for t in teams[:40] if isinstance(t, dict)]
+    matched_teams: list[dict[str, Any]] = []
+    other_teams: list[dict[str, Any]] = []
+    for t in valid_teams:
+        if event_norm and _team_matches_event_title(t, event_norm):
+            matched_teams.append(t)
+        else:
+            other_teams.append(t)
+    ordered_teams = [(t, True) for t in matched_teams] + [(t, False) for t in other_teams]
+
     entities: list[dict[str, Any]] = []
     fact_cards: list[dict[str, Any]] = []
     seen_venues: set[str] = set()
     seen_athletes: set[str] = set()
     league_id = ""
-    team_ids: list[tuple[str, str]] = []
-    for t in teams[:40]:
-        if not isinstance(t, dict):
-            continue
+    matched_team_ids: list[tuple[str, str]] = []
+    other_team_ids: list[tuple[str, str]] = []
+    for t, is_matched in ordered_teams:
         if not league_id and t.get("idLeague"):
             league_id = str(t["idLeague"]).strip()
         tname = _clean_sports_term(t.get("strTeam"))
         if not tname:
             continue
-        if t.get("idTeam") and len(team_ids) < 10:
-            team_ids.append((str(t["idTeam"]).strip(), tname))
+        if t.get("idTeam"):
+            tid_pair = (str(t["idTeam"]).strip(), tname)
+            if is_matched:
+                matched_team_ids.append(tid_pair)
+            else:
+                other_team_ids.append(tid_pair)
         aliases: list[dict[str, str]] = []
         seen_sf = {tname.lower()}
         raw_alts: list[str] = []
@@ -1614,6 +1674,7 @@ def fetch_thesportsdb(
             "gender": "",
             "role": role,
             "short_desc": "",
+            "prominence": 40.0 if is_matched else 10.0,
             "season": roster_season,
             "trust_tier": "external_structured",
             "aliases": aliases[:6],
@@ -1630,6 +1691,7 @@ def fetch_thesportsdb(
                 "gender": "",
                 "role": f"Home venue ({tname})"[:60],
                 "short_desc": "",
+                "prominence": 10.0,
                 "season": 0,
                 "trust_tier": "external_structured",
                 "aliases": [],
@@ -1637,15 +1699,29 @@ def fetch_thesportsdb(
                 "license_info": "TheSportsDB API",
             })
 
-    # Bounded athlete/driver roster lookup across up to 10 teams on www.thesportsdb.com:443.
-    for tid, tname in team_ids[:10]:
+    # Bounded athlete/driver roster lookup (<= 10 teams total):
+    # Matched playing teams get up to 25 players (prominence 35..20); remaining teams capped for speed/rate safety.
+    roster_plan: list[tuple[str, str, int, bool]] = []
+    if matched_team_ids:
+        for tid, tname in matched_team_ids[:10]:
+            roster_plan.append((tid, tname, 25, True))
+        if len(matched_team_ids) < 2:
+            rem_cap = min(4, 10 - len(roster_plan))
+            for tid, tname in other_team_ids[:rem_cap]:
+                roster_plan.append((tid, tname, 6, False))
+    else:
+        for tid, tname in other_team_ids[:10]:
+            roster_plan.append((tid, tname, 6, False))
+
+    for tid, tname, player_cap, is_matched in roster_plan:
         try:
             p_qs = urllib.parse.urlencode({"id": tid})
             p_resp = client.get_json(f"https://www.thesportsdb.com/api/v1/json/{encoded_key}/lookup_all_players.php?{p_qs}")
             if p_resp.status != 200 or not p_resp.body:
                 continue
             players = (p_resp.json() or {}).get("player") or []
-            for p in players[:6]:
+            p_idx = 0
+            for p in players[:player_cap]:
                 if not isinstance(p, dict):
                     continue
                 pname = _clean_sports_term(p.get("strPlayer"))
@@ -1654,18 +1730,27 @@ def fetch_thesportsdb(
                 seen_athletes.add(pname.lower())
                 pos = _clean_sports_term(p.get("strPosition") or "")
                 role_str = f"{pos}, {tname}" if pos else tname
+                p_prom = (
+                    max(20.0, round(35.0 - p_idx * 0.5, 2))
+                    if is_matched
+                    else max(5.0, round(10.0 - p_idx * 0.5, 2))
+                )
+                p_idx += 1
                 entities.append({
                     "name": pname,
                     "entity_type": "athlete",
                     "gender": str(p.get("strGender") or "").strip().lower() if str(p.get("strGender") or "").strip().lower() in ("male", "female") else "",
                     "role": role_str[:80],
                     "short_desc": "",
+                    "prominence": p_prom,
                     "season": roster_season,
                     "trust_tier": "external_structured",
                     "aliases": [],
                     "source_kind": "thesportsdb",
                     "license_info": "TheSportsDB API",
                 })
+        except RateLimitedError:
+            raise
         except Exception:
             continue
 

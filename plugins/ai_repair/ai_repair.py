@@ -718,6 +718,8 @@ def _format_context_memory_section(context_pack: Mapping[str, Any] | None) -> tu
         "Per-Title Context Memory (ASR/OCR Spelling Reference):\n"
         "Fix Whisper, ASR, or OCR phonetic misspellings of the listed character names, athlete or driver names, "
         "team or club names, venues, places, and domain jargon to their exact canonical spellings below. "
+        "Only replace a name when it is a clear phonetic misspelling or ASR/OCR garble of that exact listed name. "
+        "Never replace a genuinely different name, disguise, or alias with a listed name. "
         "Keep the original language and cue timing intact; do not translate into another language.\n"
         "<<<CONTEXT_MEMORY_REFERENCE>>>\n"
     )
@@ -1189,13 +1191,35 @@ class AiRepairPlugin(PostProcessorPlugin):
                 _rethrow_host_error(exc)
 
             model_used = str(reply.get("model") or "")
-            if reply.get("partial_error"):
-                raise PluginError(
-                    DECLINED,
-                    f"AI transform returned partial error: {reply['partial_error']}",
-                    reason="validation_failed",
-                )
             out_lines = reply.get("lines")
+            if reply.get("partial_error"):
+                partial_msg = str(reply["partial_error"]).strip()
+                m_partial = re.search(r"(\d+)\s+of\s+(\d+)\s+batches?\s+failed", partial_msg, re.IGNORECASE)
+                failed_b = int(m_partial.group(1)) if m_partial else -1
+                total_b = int(m_partial.group(2)) if m_partial else 0
+                tolerated = (
+                    m_partial is not None
+                    and "all " not in partial_msg.lower()
+                    and total_b >= 5
+                    and 0 <= failed_b
+                    and (failed_b / total_b) <= 0.10
+                    and isinstance(out_lines, list)
+                    and len(out_lines) == len(shielded_lines)
+                    and any(isinstance(s, str) and s.strip() for s in out_lines)
+                )
+                if not tolerated:
+                    raise PluginError(
+                        DECLINED,
+                        f"AI transform returned partial error: {reply['partial_error']}",
+                        reason="validation_failed",
+                    )
+                out_lines = [
+                    (cand if isinstance(cand, str) and cand.strip() else orig_s)
+                    for cand, orig_s in zip(out_lines, shielded_lines)
+                ]
+                warnings.append(
+                    f"Partial AI repair fallback ({failed_b} of {total_b} batches kept unmodified): {partial_msg}"
+                )
 
             if not isinstance(out_lines, list) or len(out_lines) != len(shielded_lines):
                 raise PluginError(

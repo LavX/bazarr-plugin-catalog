@@ -1,4 +1,5 @@
 {
+  "author": "LavX",
   "bundle_sha256": "db85df42ac5676dc486e87289d0f0aaf9b67191afc80ebea4be51d8d044d58a0",
   "dependencies": {
     "requirements": []
@@ -37,6 +38,7 @@
   "python_tags": [
     "py3"
   ],
+  "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/context_memory",
   "requires": [
     "host.ai_transform.v1",
     "host.events.v1",

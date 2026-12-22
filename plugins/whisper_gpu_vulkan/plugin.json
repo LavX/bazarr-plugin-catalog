@@ -1,9 +1,11 @@
 {
+  "author": "LavX",
   "bundle_sha256": "db19e43a1d5c0d90cb6813337e93a1b119f7c253b075ddcc0b0d12de142661f2",
   "dependencies": {
     "requirements": []
   },
   "description": "Extends WhisperAI with GPU acceleration via transcribe.cpp Vulkan GGUF models (Whisper Large-v3-Turbo and Parakeet TDT v3) and Silero VAD on AMD and Intel GPUs (/dev/dri) inside an isolated managed container (~14.5 GB image; models auto-download into persistent cache).",
+  "docs_url": "https://lavx.github.io/bazarr/guides/managed-services.html",
   "endpoints": [],
   "extends": {
     "capability": "whisper.transcriber.v1",
@@ -28,6 +30,7 @@
     "whisper_gpu.v1",
     "whisper_gpu_vulkan.v1"
   ],
+  "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/whisper_gpu_vulkan",
   "requires": [],
   "runtime": {
     "artifact": "oci",

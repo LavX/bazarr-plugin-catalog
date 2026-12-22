@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import unicodedata
+import urllib.parse
 import zipfile
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -1649,6 +1650,41 @@ def validate_plugin_envelope(where, manifest):
     if api_match.group("kind") != kind:
         raise CatalogError(f"{where} kind_api {kind_api} does not belong to kind {kind}")
     _plugin_text(where, manifest.get("name"), "name")
+    author = manifest.get("author")
+    if author is not None:
+        if (
+            not isinstance(author, str)
+            or not author.strip()
+            or len(author.strip()) > 120
+            or any(
+                ord(ch) < 0x20 or ord(ch) == 0x7F or (ch.isspace() and ch != " ")
+                for ch in author
+            )
+        ):
+            raise CatalogError(f"{where} author must be a clean non-empty string up to 120 characters")
+    for url_field in ("docs_url", "repository", "homepage"):
+        raw_url = manifest.get(url_field)
+        if raw_url is not None:
+            if (
+                not isinstance(raw_url, str)
+                or not raw_url
+                or len(raw_url) > 2048
+                or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_url)
+            ):
+                raise CatalogError(f"{where} {url_field} must be a clean http or https URL")
+            try:
+                parsed_url = urllib.parse.urlsplit(raw_url)
+                _ = parsed_url.port
+            except ValueError as exc:
+                raise CatalogError(f"{where} {url_field} must be a clean http or https URL") from exc
+            if (
+                parsed_url.scheme not in ("http", "https")
+                or not parsed_url.hostname
+                or parsed_url.username is not None
+                or parsed_url.password is not None
+                or "@" in parsed_url.netloc
+            ):
+                raise CatalogError(f"{where} {url_field} must be an http or https URL")
     version = _plugin_text(where, manifest.get("version"), "version")
     if not _BUNDLE_VERSION_RE.match(version) or version in (".", ".."):
         raise CatalogError(

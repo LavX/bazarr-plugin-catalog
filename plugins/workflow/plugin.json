@@ -1,4 +1,5 @@
 {
+  "author": "LavX",
   "bundle_sha256": "128c59913dc7767709f6b5fbdf3cc1c243099f59342552b2193766a8ee26c84a",
   "dependencies": {
     "requirements": []
@@ -37,6 +38,7 @@
   "python_tags": [
     "py3"
   ],
+  "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/workflow",
   "requires": [
     "host.media.v1",
     "host.subtitles.v1",

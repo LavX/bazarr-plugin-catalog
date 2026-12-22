@@ -612,10 +612,13 @@ async def execute_workflow(
                             timeout=step_timeout,
                             cancellable=True,
                         )
-                        state["content"] = _decode_subtitle(cm_res)
-                        state["format"] = str(cm_res.get("format") or state["format"]).strip().lstrip(".").lower()
-                        state["source_lang"] = dst_lang.lower()
-                        return
+                        if isinstance(cm_res, Mapping) and (cm_res.get("content_b64") or cm_res.get("content")):
+                            state["content"] = _decode_subtitle(cm_res)
+                            state["format"] = str(cm_res.get("format") or state["format"]).strip().lstrip(".").lower()
+                            state["source_lang"] = dst_lang.lower()
+                            return
+                        # Older context_memory.v1 providers may ignore return_content=True and return only
+                        # translated_cues without serialized subtitle content; fall back to standard translation.
                     except PluginError as exc:
                         if is_abort_error(exc):
                             raise

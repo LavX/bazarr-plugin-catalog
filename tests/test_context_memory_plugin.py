@@ -2063,6 +2063,53 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
         self.assertTrue(perf_res["ok"])
         self.assertLess(elapsed_ms, 150.0, f"2000 cues x 100 entities took {elapsed_ms:.1f} ms (expected < 150 ms)")
 
+    def test_explicit_league_unlink_persists_across_ensure_title_and_queued_job_does_not_clobber_done(self):
+        store = self.storage.ContextMemoryStore(self.db_path)
+        league_key, _ = store.ensure_title(
+            {"media_type": "sports", "title": "Formula 1", "sport": "Motorsport", "league_id": 7}
+        )
+        ev_media = {
+            "media_type": "sports_event",
+            "title": "F1 2026 Monaco GP",
+            "sport": "Motorsport",
+            "auto_parent_title_key": league_key,
+            "league_title": "Formula 1",
+        }
+        ev_key, _ = store.ensure_title(ev_media)
+        self.assertEqual(store.get_title(ev_key)["parent_title_key"], league_key)
+
+        # Explicit unlink must persist even after subsequent ensure_title metadata refreshes.
+        unlink_res = store.link_league(ev_key, None)
+        self.assertTrue(unlink_res["ok"])
+        self.assertIsNone(unlink_res["parent_title_key"])
+        store.ensure_title(ev_media)
+        self.assertEqual(store.get_title(ev_key)["parent_title_key"], "")
+
+        # Explicit re-link clears parent_unlinked and restores inheritance.
+        relink_res = store.link_league(ev_key, league_key)
+        self.assertTrue(relink_res["ok"])
+        self.assertEqual(store.get_title(ev_key)["parent_title_key"], league_key)
+
+        # Late queued registration after fast worker completion attaches job_id without clobbering status/summary.
+        store.save_job_result(
+            "run-fast-1",
+            title_key=ev_key,
+            status="succeeded",
+            summary={"added_entities": 5, "source": "external"},
+        )
+        store.save_job_result(
+            "run-fast-1",
+            job_id=99,
+            title_key=ev_key,
+            status="queued",
+            summary={"queued": True},
+        )
+        got = store.get_job_result("run-fast-1")
+        self.assertIsNotNone(got)
+        self.assertEqual(got["status"], "succeeded")
+        self.assertEqual(got["job_id"], 99)
+        self.assertEqual(got["summary"].get("added_entities"), 5)
+
 
 if __name__ == "__main__":
     unittest.main()

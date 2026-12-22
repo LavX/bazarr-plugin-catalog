@@ -162,6 +162,7 @@ def fetch_wikidata(
     source_lang: str = "en",
     target_lang: str = "",
     max_linked_entities: int = 30,
+    confirm_fuzzy: bool = False,
 ) -> dict[str, Any]:
     """Resolve Wikidata QID via CirrusSearch haswbstatement and fetch labels/aliases/sitelinks on www.wikidata.org:443."""
     is_tv = _is_tv_media(media)
@@ -178,6 +179,8 @@ def fetch_wikidata(
         probes.append((WD_PROP_TVDB_TV, tvdb_id))
 
     qid = ""
+    qid_verified = True
+    wd_fuzzy_candidates: list[dict[str, Any]] = []
     for prop, val in probes:
         query = urllib.parse.urlencode({
             "action": "query",
@@ -197,12 +200,15 @@ def fetch_wikidata(
     if not qid:
         # Fallback to title search via wbsearchentities when media has no external IDs (e.g. local sources).
         raw_title = str(media.get("title") or "").strip()
+        raw_orig = str(media.get("original_title") or "").strip()
+        low_titles = {t.lower() for t in (raw_title, raw_orig) if t}
+        req_year = str(media.get("year") or "").strip()
         if raw_title:
             search_q = urllib.parse.urlencode({
                 "action": "wbsearchentities",
                 "search": raw_title[:100],
                 "language": _base_lang(source_lang),
-                "limit": "5",
+                "limit": "10",
                 "format": "json",
             })
             s_resp = client.get_json(f"https://www.wikidata.org/w/api.php?{search_q}")
@@ -213,20 +219,47 @@ def fetch_wikidata(
                     if is_tv
                     else ("film", "movie", "television", "anime", "series")
                 )
-                picked_qid = ""
+                exact_media_year: str = ""
+                exact_media: str = ""
+                exact_any: str = ""
+                fuzzy_media_hits: list[dict[str, Any]] = []
                 for hit in s_hits:
-                    desc = str(hit.get("description") or "").lower()
-                    if any(w in desc for w in wanted_hints):
-                        picked_qid = str(hit.get("id") or "").strip()
-                        break
-                if not picked_qid and s_hits:
-                    low_title = raw_title.lower()
-                    for hit in s_hits:
-                        if str(hit.get("label") or "").strip().lower() == low_title:
-                            picked_qid = str(hit.get("id") or "").strip()
-                            break
+                    cand_id = str(hit.get("id") or "").strip()
+                    if not cand_id.startswith("Q"):
+                        continue
+                    label_str = str(hit.get("label") or "").strip()
+                    label_low = label_str.lower()
+                    aliases_raw = hit.get("aliases") or []
+                    alias_lows = {str(a).strip().lower() for a in aliases_raw if str(a).strip()}
+                    match_text = str((hit.get("match") or {}).get("text") or "").strip().lower()
+                    desc_raw = str(hit.get("description") or "").strip()
+                    desc = desc_raw.lower()
+                    is_exact = bool(low_titles & ({label_low, match_text} | alias_lows))
+                    has_media_hint = any(w in desc for w in wanted_hints)
+                    has_year_hint = bool(req_year and req_year in desc)
+                    if is_exact:
+                        if has_media_hint and has_year_hint and not exact_media_year:
+                            exact_media_year = cand_id
+                        elif has_media_hint and not exact_media:
+                            exact_media = cand_id
+                        elif not exact_any:
+                            exact_any = cand_id
+                    elif has_media_hint:
+                        fuzzy_media_hits.append({
+                            "source": "wikidata",
+                            "external_id": cand_id,
+                            "title": label_str or cand_id,
+                            "description": desc_raw,
+                        })
+
+                picked_qid = exact_media_year or exact_media or exact_any
                 if picked_qid.startswith("Q"):
                     qid = picked_qid
+                elif fuzzy_media_hits:
+                    wd_fuzzy_candidates = fuzzy_media_hits[:5]
+                    if confirm_fuzzy:
+                        qid = str(fuzzy_media_hits[0]["external_id"])
+                        qid_verified = False
 
     if not qid:
         return {
@@ -236,7 +269,12 @@ def fetch_wikidata(
             "glossary": [],
             "external_bindings": [],
             "sitelinks": {},
-            "warnings": ["wikidata_no_exact_id_match"],
+            "fuzzy_candidates": wd_fuzzy_candidates,
+            "warnings": (
+                ["wikidata_confirmation_required"]
+                if wd_fuzzy_candidates
+                else ["wikidata_no_exact_id_match"]
+            ),
         }
 
     src_wd = _base_lang(source_lang)
@@ -264,7 +302,7 @@ def fetch_wikidata(
                 sitelinks[lang_code] = str(info["title"])
 
     external_bindings: list[dict[str, Any]] = [
-        {"provider": "wikidata", "external_id": qid, "season_from": 0, "season_to": 0, "verified": True}
+        {"provider": "wikidata", "external_id": qid, "season_from": 0, "season_to": 0, "verified": qid_verified}
     ]
     for anilist_val in _extract_claim_values(work, WD_PROP_ANILIST):
         external_bindings.append({

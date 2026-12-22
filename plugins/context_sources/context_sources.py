@@ -387,8 +387,16 @@ class ContextSourcesPluginImpl(ExtensionPlugin):
                 wd = (
                     fetch_wikidata_sports(client, media_identity, source_lang=source_lang, target_lang=target_lang, season=season)
                     if is_sports
-                    else fetch_wikidata(client, media_identity, source_lang=source_lang, target_lang=target_lang)
+                    else fetch_wikidata(
+                        client,
+                        media_identity,
+                        source_lang=source_lang,
+                        target_lang=target_lang,
+                        confirm_fuzzy=bool(opts.get("confirm_fuzzy", False)),
+                    )
                 )
+                if wd.get("fuzzy_candidates"):
+                    fuzzy_candidates.extend(wd["fuzzy_candidates"])
                 if wd.get("found"):
                     sources_used.append("wikidata")
                     licenses.add("CC0 1.0")

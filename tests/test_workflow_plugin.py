@@ -1570,6 +1570,33 @@ class WorkflowPluginTests(unittest.TestCase):
             asyncio.run(self.plugin.run(base_req, ctx_cancel))
         self.assertEqual(c_exc.exception.code, CANCELLED)
 
+        # 2d. Older context_memory provider that omits content_b64/content -> falls back cleanly to standard translate
+        seen_legacy_fb: list[dict] = []
+
+        def _plug_legacy_cm(payload):
+            if payload.get("op") == "list":
+                return {"plugins": [{"id": "context_memory", "kind": "extension", "provides": ["context_memory.v1"]}]}
+            if payload.get("op") == "call":
+                return {"ok": True, "translated_cues": ["old-contract-only"]}
+            raise AssertionError(f"Unexpected host.plugins.v1 call {payload}")
+
+        def _sub_legacy_fb(payload):
+            if payload.get("op") == "translate":
+                seen_legacy_fb.append(payload)
+                return {"content_b64": base64.b64encode(srt_fb_out).decode("ascii"), "format": "srt"}
+            raise AssertionError(f"Unexpected host.subtitles.v1 call {payload}")
+
+        ctx_legacy_cm = _FakeCtx(
+            handlers={
+                "host.media.v1": lambda _p: {"media": {"media_type": "episode", "id": 3, "title": "Altered Carbon"}, "subtitles": []},
+                "host.plugins.v1": _plug_legacy_cm,
+                "host.subtitles.v1": _sub_legacy_fb,
+            }
+        )
+        res_legacy = asyncio.run(self.plugin.run(base_req, ctx_legacy_cm))
+        self.assertEqual(len(seen_legacy_fb), 1)
+        self.assertEqual(base64.b64decode(res_legacy["content_b64"]), srt_fb_out)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1107,6 +1107,63 @@ A történet 1956-ban játszódik Budapesten, amikor egy csapat fiatal elhatáro
         self.assertIn("San Jose Sharks", rl_names)
         self.assertIn("Minnesota Wild", rl_names)
 
+    def test_wikidata_title_fallback_prefers_exact_title_and_rejects_unconfirmed_fuzzy(self):
+        from cs_adapters import fetch_wikidata
+        from cs_http import HardenedHttpClient
+
+        def transport_exact_second(method, scheme, host, port, path, headers, body, timeout):
+            del method, scheme, host, port, headers, body, timeout
+            if "action=wbsearchentities" in path:
+                return 200, {}, json.dumps({
+                    "search": [
+                        {"id": "Q1111", "label": "Dark Matter", "description": "2024 television series"},
+                        {"id": "Q2222", "label": "Dark", "description": "German television series"},
+                    ]
+                }).encode()
+            if "action=wbgetentities" in path and "Q2222" in path:
+                return 200, {}, json.dumps({
+                    "entities": {
+                        "Q2222": {
+                            "id": "Q2222",
+                            "labels": {"en": {"value": "Dark"}},
+                            "aliases": {},
+                            "claims": {},
+                            "sitelinks": {"enwiki": {"title": "Dark (TV series)"}},
+                        }
+                    }
+                }).encode()
+            return 404, {}, b"{}"
+
+        res_exact = fetch_wikidata(
+            HardenedHttpClient(transport=transport_exact_second),
+            {"media_type": "series", "title": "Dark"},
+            source_lang="en",
+            target_lang="hu",
+        )
+        self.assertTrue(res_exact["found"])
+        self.assertEqual(res_exact["qid"], "Q2222")
+
+        def transport_fuzzy_only(method, scheme, host, port, path, headers, body, timeout):
+            del method, scheme, host, port, headers, body, timeout
+            if "action=wbsearchentities" in path:
+                return 200, {}, json.dumps({
+                    "search": [
+                        {"id": "Q1111", "label": "Dark Matter", "description": "2024 television series"},
+                    ]
+                }).encode()
+            return 404, {}, b"{}"
+
+        res_fuzzy = fetch_wikidata(
+            HardenedHttpClient(transport=transport_fuzzy_only),
+            {"media_type": "series", "title": "Dark"},
+            source_lang="en",
+            target_lang="hu",
+        )
+        self.assertFalse(res_fuzzy["found"])
+        self.assertIn("wikidata_confirmation_required", res_fuzzy["warnings"])
+        self.assertEqual(len(res_fuzzy["fuzzy_candidates"]), 1)
+        self.assertEqual(res_fuzzy["fuzzy_candidates"][0]["external_id"], "Q1111")
+
     def test_sdk_loopback_conformance(self):
         from bazarr_plugin_sdk.testing import LoopbackHost
 

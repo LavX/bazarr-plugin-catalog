@@ -252,6 +252,7 @@ CREATE TABLE IF NOT EXISTS titles (
     tvdb_id TEXT NOT NULL DEFAULT '',
     imdb_id TEXT NOT NULL DEFAULT '',
     parent_title_key TEXT NOT NULL DEFAULT '',
+    parent_unlinked INTEGER NOT NULL DEFAULT 0,
     sport TEXT NOT NULL DEFAULT '',
     drift_flagged INTEGER NOT NULL DEFAULT 0,
     drift_detail TEXT NOT NULL DEFAULT '',
@@ -506,6 +507,8 @@ class ContextMemoryStore:
                 }
                 if "parent_title_key" not in existing_cols:
                     conn.execute("ALTER TABLE titles ADD COLUMN parent_title_key TEXT NOT NULL DEFAULT '';")
+                if "parent_unlinked" not in existing_cols:
+                    conn.execute("ALTER TABLE titles ADD COLUMN parent_unlinked INTEGER NOT NULL DEFAULT 0;")
                 if "sport" not in existing_cols:
                     conn.execute("ALTER TABLE titles ADD COLUMN sport TEXT NOT NULL DEFAULT '';")
                 for scoped_table in ("entities", "glossary_rules", "register_rules"):
@@ -943,7 +946,7 @@ class ContextMemoryStore:
                         return stored_key, drift
 
             existing_t = conn.execute(
-                "SELECT title_key, parent_title_key, drift_flagged, drift_detail FROM titles WHERE title_key = ?;",
+                "SELECT title_key, parent_title_key, parent_unlinked, drift_flagged, drift_detail FROM titles WHERE title_key = ?;",
                 (expected_key,),
             ).fetchone()
             if existing_t is None:
@@ -962,9 +965,12 @@ class ContextMemoryStore:
                     ),
                 )
             else:
+                explicitly_unlinked = bool(existing_t["parent_unlinked"])
                 effective_parent = (
                     auto_parent_key
-                    if auto_parent_key and not str(existing_t["parent_title_key"] or "").strip()
+                    if auto_parent_key
+                    and not str(existing_t["parent_title_key"] or "").strip()
+                    and not explicitly_unlinked
                     else ""
                 )
                 # Episode targets must never overwrite an existing non-empty parent Series title.
@@ -980,7 +986,7 @@ class ContextMemoryStore:
                         tmdb_id = CASE WHEN ? != '' THEN ? ELSE tmdb_id END,
                         tvdb_id = CASE WHEN ? != '' THEN ? ELSE tvdb_id END,
                         imdb_id = CASE WHEN ? != '' THEN ? ELSE imdb_id END,
-                        parent_title_key = CASE WHEN ? != '' AND parent_title_key = '' THEN ? ELSE parent_title_key END,
+                        parent_title_key = CASE WHEN ? != '' AND parent_title_key = '' AND parent_unlinked = 0 THEN ? ELSE parent_title_key END,
                         sport = CASE WHEN ? != '' THEN ? ELSE sport END,
                         updated_at = ?
                     WHERE title_key = ?;
@@ -2598,21 +2604,34 @@ class ContextMemoryStore:
         if not rid:
             return
         now = _now_iso()
+        clean_status = str(status or "running").strip().lower() or "running"
         payload_json = json.dumps(summary if isinstance(summary, dict) else {}, ensure_ascii=False)
         with self.write_tx() as conn:
-            conn.execute(
-                """
-                INSERT INTO job_results (run_id, job_id, title_key, status, summary_json, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(run_id) DO UPDATE SET
-                    job_id = COALESCE(excluded.job_id, job_results.job_id),
-                    title_key = CASE WHEN excluded.title_key != '' THEN excluded.title_key ELSE job_results.title_key END,
-                    status = excluded.status,
-                    summary_json = excluded.summary_json,
-                    updated_at = excluded.updated_at;
-                """,
-                (rid, int(job_id) if job_id is not None else None, str(title_key or ""), str(status or "running"), payload_json, now),
-            )
+            if clean_status == "queued":
+                conn.execute(
+                    """
+                    INSERT INTO job_results (run_id, job_id, title_key, status, summary_json, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(run_id) DO UPDATE SET
+                        job_id = COALESCE(excluded.job_id, job_results.job_id),
+                        title_key = CASE WHEN excluded.title_key != '' THEN excluded.title_key ELSE job_results.title_key END;
+                    """,
+                    (rid, int(job_id) if job_id is not None else None, str(title_key or ""), clean_status, payload_json, now),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO job_results (run_id, job_id, title_key, status, summary_json, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(run_id) DO UPDATE SET
+                        job_id = COALESCE(excluded.job_id, job_results.job_id),
+                        title_key = CASE WHEN excluded.title_key != '' THEN excluded.title_key ELSE job_results.title_key END,
+                        status = excluded.status,
+                        summary_json = excluded.summary_json,
+                        updated_at = excluded.updated_at;
+                    """,
+                    (rid, int(job_id) if job_id is not None else None, str(title_key or ""), clean_status, payload_json, now),
+                )
             conn.execute(
                 """
                 DELETE FROM job_results
@@ -2687,8 +2706,8 @@ class ContextMemoryStore:
                 if lg is None:
                     return {"ok": False, "error": "league_title_not_found"}
             conn.execute(
-                "UPDATE titles SET parent_title_key = ?, updated_at = ? WHERE title_key = ?;",
-                (target_league, now, event_title_key),
+                "UPDATE titles SET parent_title_key = ?, parent_unlinked = ?, updated_at = ? WHERE title_key = ?;",
+                (target_league, 0 if target_league else 1, now, event_title_key),
             )
         return {"ok": True, "title_key": event_title_key, "parent_title_key": target_league or None}
 

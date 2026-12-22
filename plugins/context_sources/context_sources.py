@@ -546,6 +546,7 @@ class ContextSourcesPluginImpl(ExtensionPlugin):
                                 season=season,
                                 sport=sport_str,
                                 preferred_lang=target_lang or source_lang,
+                                allow_wikidata=cfg["enable_wikidata"],
                             )
                             if wm_rosters.get("found"):
                                 _merge_entities(wm_rosters.get("entities") or [])
@@ -601,6 +602,7 @@ class ContextSourcesPluginImpl(ExtensionPlugin):
                         season=season,
                         sport=sport_str,
                         sitelink_en=str(sitelinks.get("en") or ""),
+                        allow_wikidata=cfg["enable_wikidata"],
                     )
                     if grid_res.get("found"):
                         _merge_entities(grid_res.get("entities") or [])

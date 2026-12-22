@@ -218,7 +218,7 @@ def _clean_sports_term(raw: Any) -> str:
     return text
 
 
-def _strip_wiki_inline(raw: str) -> str:
+def _strip_wiki_inline(raw: str, *, preserve_newlines: bool = False) -> str:
     s = re.sub(r"<ref[^>]*>.*?</ref>", "", str(raw or ""), flags=re.IGNORECASE | re.DOTALL)
     s = re.sub(r"<ref[^/]*/>", "", s, flags=re.IGNORECASE)
     s = re.sub(r"\{\{\s*(?:efn|note|sfn|cite|flagicon|flagu|flagathlete|flag|abbr|tooltip|small|sup|sub|sortname)\b[^{}]*\}\}", lambda m: _extract_sortname_or_blank(m.group(0)), s, flags=re.IGNORECASE)
@@ -229,6 +229,19 @@ def _strip_wiki_inline(raw: str) -> str:
     s = re.sub(r"\[\[([^\[\]]+)\]\]", r"\1", s)
     s = re.sub(r"\{\{[^{}]*\}\}", "", s)
     s = s.replace("'''", "").replace("''", "")
+    if preserve_newlines:
+        lines_out: list[str] = []
+        for ln in s.splitlines():
+            clean_ln = re.sub(r"[ \t\r\f\v]+", " ", ln).strip()
+            clean_ln = re.sub(
+                r"\s*\((?:c|ic|r|w|g|gk|fw|mf|df|cap|captain|vice-captain|rookie|guest|loan|on loan)\)\s*$",
+                "",
+                clean_ln,
+                flags=re.IGNORECASE,
+            ).strip()
+            if clean_ln:
+                lines_out.append(clean_ln)
+        return "\n".join(lines_out)
     # Strip trailing parenthetical annotations like "(c)", "(ic)", "(R)", "(W)"
     s = re.sub(r"\s*\((?:c|ic|r|w|g|gk|fw|mf|df|cap|captain|vice-captain|rookie|guest|loan|on loan)\)\s*$", "", s, flags=re.IGNORECASE)
     return _WS_RE.sub(" ", s).strip()
@@ -481,6 +494,13 @@ def _extract_first_wikitable_rows(wikitext: str) -> list[tuple[list[str], list[l
         cur_row: list[tuple[str, int, int]] = []
         in_header_row = False
 
+        def _expand_header_row(hrow: list[tuple[str, int, int]]) -> list[str]:
+            expanded: list[str] = []
+            for cell_txt, _rs, cs in hrow:
+                lbl = _strip_wiki_inline(cell_txt).lower()
+                expanded.extend([lbl] * max(1, cs))
+            return expanded
+
         for raw_line in tbl_body.splitlines():
             line = raw_line.strip()
             if not line or line.startswith("|+"):
@@ -488,7 +508,7 @@ def _extract_first_wikitable_rows(wikitext: str) -> list[tuple[list[str], list[l
             if line.startswith("|-"):
                 if cur_row:
                     if in_header_row and not headers:
-                        headers = [_strip_wiki_inline(c[0]).lower() for c in cur_row]
+                        headers = _expand_header_row(cur_row)
                     else:
                         rows.append(cur_row)
                     cur_row = []
@@ -502,7 +522,7 @@ def _extract_first_wikitable_rows(wikitext: str) -> list[tuple[list[str], list[l
                 continue
             if line.startswith("|"):
                 if in_header_row and cur_row and not headers:
-                    headers = [_strip_wiki_inline(c[0]).lower() for c in cur_row]
+                    headers = _expand_header_row(cur_row)
                     cur_row = []
                     in_header_row = False
                 for seg in _split_wiki_cells(line[1:]):
@@ -510,7 +530,7 @@ def _extract_first_wikitable_rows(wikitext: str) -> list[tuple[list[str], list[l
 
         if cur_row:
             if in_header_row and not headers:
-                headers = [_strip_wiki_inline(c[0]).lower() for c in cur_row]
+                headers = _expand_header_row(cur_row)
             else:
                 rows.append(cur_row)
         if headers and rows:
@@ -720,21 +740,22 @@ def parse_wikimedia_roster_players(
     # 4. Generic multilingual squad wikitable fallback (for clubs/sports using plain wikitables).
     if not extracted:
         for headers, rows in _extract_first_wikitable_rows(text):
-            name_col = -1
+            name_cols: list[int] = []
             pos_col = -1
             for ci, h in enumerate(headers):
-                if name_col < 0 and any(k in h for k in ("player", "name", "név", "játékos", "spieler", "jugador", "joueur", "giocatore", "zawodnik", "speler", "athlete")):
-                    name_col = ci
+                if any(k in h for k in ("player", "name", "név", "játékos", "spieler", "jugador", "joueur", "giocatore", "zawodnik", "speler", "athlete")):
+                    name_cols.append(ci)
                 elif pos_col < 0 and any(k in h for k in ("pos", "poszt", "role", "position")):
                     pos_col = ci
-            if name_col < 0:
+            if not name_cols:
                 continue
             grid = _expand_rowspan_grid(rows, len(headers))
             for r in grid:
-                raw_n = r[name_col] if name_col < len(r) else ""
                 raw_p = r[pos_col] if (0 <= pos_col < len(r)) else ""
-                for part in _strip_wiki_inline(raw_n).splitlines():
-                    _add(part, raw_p)
+                for nc in name_cols:
+                    raw_n = r[nc] if nc < len(r) else ""
+                    for part in _strip_wiki_inline(raw_n, preserve_newlines=True).splitlines():
+                        _add(part, raw_p)
             if extracted:
                 break
 
@@ -764,6 +785,7 @@ def fetch_wikimedia_sports_rosters(
     season: int | None = None,
     sport: str = "",
     preferred_lang: str = "",
+    allow_wikidata: bool = True,
     max_players_per_team: int = 35,
 ) -> dict[str, Any]:
     """Fetch free full team rosters from api.wikimedia.org:443 (+ Wikidata sitelink disambiguation)."""
@@ -818,15 +840,13 @@ def fetch_wikimedia_sports_rosters(
                     if players:
                         break
             # 3. Universal Wikidata sports-club sitelink fallback (covers niche/European clubs + local wikis).
-            if not players:
+            if not players and allow_wikidata:
                 wd_club = resolve_wikidata_sports_entity(client, team, kind="club", sport=sport)
                 if wd_club and wd_club.get("sitelinks"):
                     sitelinks = wd_club["sitelinks"]
-                    lang_order: list[str] = ["en"]
-                    if pref_lang and pref_lang not in lang_order:
-                        lang_order.append(pref_lang)
-                    for lc in _LOCAL_WIKI_PRIORITY:
-                        if lc in sitelinks and lc not in lang_order:
+                    lang_order: list[str] = []
+                    for lc in ("en", pref_lang, *_LOCAL_WIKI_PRIORITY, *sorted(sitelinks.keys())):
+                        if lc and lc in sitelinks and lc not in lang_order:
                             lang_order.append(lc)
                     for lc in lang_order[:3]:
                         sl_title = sitelinks.get(lc)
@@ -887,39 +907,47 @@ def parse_wikimedia_season_grid(
     seen_athletes: set[str] = set()
 
     for headers, rows in _extract_first_wikitable_rows(chunk):
-        team_col = -1
-        athlete_col = -1
+        team_cols: list[int] = []
+        athlete_cols: list[int] = []
         for ci, h in enumerate(headers):
-            if team_col < 0 and any(k in h for k in ("team", "entrant", "constructor", "squad", "manufacturer")):
-                team_col = ci
-            if athlete_col < 0 and any(k in h for k in ("driver", "rider", "pilot", "player", "cyclist", "competitor", "athlete", "name")):
-                athlete_col = ci
-        if team_col < 0 and athlete_col < 0:
+            if any(k in h for k in ("team", "entrant", "constructor", "squad", "manufacturer")):
+                team_cols.append(ci)
+            if any(k in h for k in ("driver", "rider", "pilot", "player", "cyclist", "competitor", "athlete", "name")):
+                athlete_cols.append(ci)
+        if not team_cols and not athlete_cols:
             continue
 
         grid = _expand_rowspan_grid(rows, len(headers))
         for r in grid:
             t_clean = ""
-            if 0 <= team_col < len(r):
-                raw_t = _strip_wiki_inline(r[team_col]).splitlines()[0] if _strip_wiki_inline(r[team_col]) else ""
-                t_clean = _clean_sports_term(raw_t)
-                if t_clean and _is_plausible_person_name(t_clean) and t_clean.lower() not in seen_teams and len(teams_out) < max_teams:
-                    seen_teams.add(t_clean.lower())
-                    teams_out.append({
-                        "name": t_clean,
-                        "entity_type": "team",
-                        "gender": "",
-                        "role": _clean_sports_term(series_name)[:60],
-                        "short_desc": "",
-                        "prominence": 36.0,
-                        "season": season,
-                        "trust_tier": "external_structured",
-                        "aliases": [],
-                        "source_kind": "wikimedia_roster",
-                        "license_info": "CC BY-SA 4.0",
-                    })
-            if 0 <= athlete_col < len(r):
-                cleaned_cell = _strip_wiki_inline(r[athlete_col])
+            for tc in team_cols:
+                if tc >= len(r):
+                    continue
+                cleaned_t = _strip_wiki_inline(r[tc], preserve_newlines=True)
+                raw_t = cleaned_t.splitlines()[0] if cleaned_t else ""
+                cand_t = _clean_sports_term(raw_t)
+                if cand_t and _is_plausible_person_name(cand_t):
+                    t_clean = cand_t
+                    if t_clean.lower() not in seen_teams and len(teams_out) < max_teams:
+                        seen_teams.add(t_clean.lower())
+                        teams_out.append({
+                            "name": t_clean,
+                            "entity_type": "team",
+                            "gender": "",
+                            "role": _clean_sports_term(series_name)[:60],
+                            "short_desc": "",
+                            "prominence": 36.0,
+                            "season": season,
+                            "trust_tier": "external_structured",
+                            "aliases": [],
+                            "source_kind": "wikimedia_roster",
+                            "license_info": "CC BY-SA 4.0",
+                        })
+                    break
+            for ac in athlete_cols:
+                if ac >= len(r):
+                    continue
+                cleaned_cell = _strip_wiki_inline(r[ac], preserve_newlines=True)
                 for line_part in cleaned_cell.splitlines():
                     a_clean = _clean_sports_term(line_part)
                     if (
@@ -956,6 +984,7 @@ def fetch_wikimedia_season_grid(
     season: int | None = None,
     sport: str = "",
     sitelink_en: str = "",
+    allow_wikidata: bool = True,
 ) -> dict[str, Any]:
     """Fetch a season-level Teams & Drivers/Riders/Entries grid from api.wikimedia.org:443."""
     title = str(series_title or "").strip()
@@ -984,15 +1013,16 @@ def fetch_wikimedia_season_grid(
                     return {"source": "wikimedia_roster", "found": True, "entities": ents, "warnings": []}
 
         # Fallback: resolve season page title via Wikidata CirrusSearch (e.g. "2026 Formula 4 Italy" -> "2026 Italian F4 Championship")
-        for yr in years[:1]:
-            wd_season = resolve_wikidata_sports_entity(client, f"{yr} {title}", kind="league", sport=sport)
-            en_title = ((wd_season or {}).get("sitelinks") or {}).get("en")
-            if en_title and en_title.lower() not in seen_c:
-                src = _fetch_wikimedia_en_source(client, en_title)
-                if src:
-                    ents = parse_wikimedia_season_grid(src, wd_season.get("label") or title, season=yr)
-                    if ents:
-                        return {"source": "wikimedia_roster", "found": True, "entities": ents, "warnings": []}
+        if allow_wikidata:
+            for yr in years[:1]:
+                wd_season = resolve_wikidata_sports_entity(client, f"{yr} {title}", kind="league", sport=sport)
+                en_title = ((wd_season or {}).get("sitelinks") or {}).get("en")
+                if en_title and en_title.lower() not in seen_c:
+                    src = _fetch_wikimedia_en_source(client, en_title)
+                    if src:
+                        ents = parse_wikimedia_season_grid(src, wd_season.get("label") or title, season=yr)
+                        if ents:
+                            return {"source": "wikimedia_roster", "found": True, "entities": ents, "warnings": []}
     except RateLimitedError:
         return {"source": "wikimedia_roster", "found": False, "entities": [], "warnings": ["wikimedia_roster_rate_limited"]}
     except Exception:
@@ -1038,17 +1068,33 @@ def parse_wikimedia_combat_card(
         if f2:
             _add(f2, weight)
 
-    # 2. Generic fight-card wikitable fallback
+    # 2. Generic fight-card wikitable fallback (skipping method/round/time/notes columns & method phrases)
+    _combat_skip_hdrs = ("method", "round", "time", "notes", "stipulation", "weight", "class", "result", "no.", "date", "location")
+    _combat_method_re = re.compile(
+        r"\b(?:decision|knockout|technical|submission|disqualification|no\s+contest|championship|"
+        r"unanimous|split|majority|forfeit|referee|stoppage|choke|armbar|punches|head\s+kick)\b|"
+        r"^(?:ko|tko|ud|sd|md|sub|dq|nc)\b",
+        re.IGNORECASE,
+    )
     if not extracted:
         for headers, rows in _extract_first_wikitable_rows(chunk):
             if not any(k in " ".join(headers) for k in ("weight", "fighter", "boxer", "bout", "match", "method")):
                 continue
+            fighter_cols = [
+                ci for ci, h in enumerate(headers)
+                if not any(sk in h for sk in _combat_skip_hdrs)
+            ]
+            weight_col = next((ci for ci, h in enumerate(headers) if "weight" in h or "class" in h), -1)
             grid = _expand_rowspan_grid(rows, len(headers))
             for r in grid:
-                weight = _strip_wiki_inline(r[0]) if r else ""
-                for cell in r[1:4]:
-                    c_txt = _strip_wiki_inline(cell)
-                    if c_txt.lower() in ("def.", "vs.", "vs", "draw", "nc"):
+                weight = _strip_wiki_inline(r[weight_col]) if (0 <= weight_col < len(r)) else ""
+                for ci in fighter_cols:
+                    if ci >= len(r):
+                        continue
+                    c_txt = _strip_wiki_inline(r[ci])
+                    if not c_txt or c_txt.lower() in ("def.", "vs.", "vs", "draw", "nc"):
+                        continue
+                    if _combat_method_re.search(c_txt):
                         continue
                     _add(c_txt, weight)
 

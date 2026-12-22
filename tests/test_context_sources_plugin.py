@@ -1392,7 +1392,23 @@ A történet 1956-ban játszódik Budapesten, amikor egy csapat fiatal elhatáro
         self.assertEqual(f4_by_name["Maksimilian Popov"]["role"], "Van Amersfoort Racing")
         self.assertEqual(f4_by_name["Christian Costoya"]["season"], 2026)
 
-        # 2. Combat sports card ({{MMAevent bout}})
+        # 1b. Motorsport table with colspan="2" | Drivers header + <br>-separated multi-driver cells
+        colspan_wt = (
+            "== Teams and drivers ==\n"
+            '{| class="wikitable"\n'
+            '! Entrant !! No. !! colspan="2" | Drivers !! Rounds\n'
+            "|-\n"
+            "| [[PREMA Racing]]<br><small>Mumbai Falcons</small> || 51 || {{flagicon|JPN}} || [[Kean Nakamura-Berta]]<br>[[Tomass Štolcermanis]] || 1-7\n"
+            "|}\n"
+        )
+        cs_ents = parse_wikimedia_season_grid(colspan_wt, "Formula 3", season=2026)
+        cs_by_name = {e["name"]: e for e in cs_ents}
+        self.assertIn("PREMA Racing", cs_by_name)
+        self.assertIn("Kean Nakamura-Berta", cs_by_name)
+        self.assertIn("Tomass Štolcermanis", cs_by_name)
+        self.assertEqual(cs_by_name["Kean Nakamura-Berta"]["role"], "PREMA Racing")
+
+        # 2. Combat sports card ({{MMAevent bout}} AND wikitable filtering methods like 'Unanimous decision')
         ufc_wt = (
             "== Results ==\n"
             "{{MMAevent bout\n|Light Heavyweight\n|[[Alex Pereira]] (c)\n|def.\n|[[Jamahal Hill]]\n|KO\n}}\n"
@@ -1404,6 +1420,22 @@ A történet 1956-ban játszódik Budapesten, amikor egy csapat fiatal elhatáro
             ["Alex Pereira", "Jamahal Hill", "Max Holloway", "Justin Gaethje"],
         )
         self.assertEqual(ufc_ents[0]["role"], "Light Heavyweight, UFC 300")
+
+        boxing_tbl = (
+            "== Fight card ==\n"
+            '{| class="wikitable"\n'
+            "! Weight class !! Fighter 1 !! Method !! Fighter 2 !! Round\n"
+            "|-\n"
+            "| Heavyweight || [[Oleksandr Usyk]] || Unanimous decision || [[Tyson Fury]] || 12\n"
+            "|-\n"
+            "| Middleweight || [[Fighter One]] || KO (head kick) || [[Fighter Two]] || 2\n"
+            "|}\n"
+        )
+        box_ents = parse_wikimedia_combat_card(boxing_tbl, "Boxing Night", season=2025)
+        box_names = [e["name"] for e in box_ents]
+        self.assertEqual(box_names, ["Oleksandr Usyk", "Tyson Fury", "Fighter One", "Fighter Two"])
+        self.assertNotIn("Unanimous decision", box_names)
+        self.assertNotIn("KO (head kick)", box_names)
 
         # 3. Local-language plain wikitable squad (e.g. Hungarian NB II club)
         hu_table = (

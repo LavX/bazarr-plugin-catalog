@@ -2495,6 +2495,15 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
         self.assertEqual(after_pin[0]["trust_tier"], "pinned")
         self.assertTrue(after_pin[0]["dnt"])
         self.assertEqual(after_pin[0]["target_term"], "")
+        self.assertEqual(after_pin[0]["note"], "Keep verbatim")
+
+        # 3c. Banning an entity and explicitly pinning it via add must promote it to pinned (not stay banned)
+        store.review_item("series:tvdb:889901", "ban", "entity", inbox_ents[0]["id"])
+        ent_pin = store.review_item("series:tvdb:889901", "add", "entity", None, {"name": "Starlight Nexus"})
+        self.assertTrue(ent_pin["ok"])
+        after_ent_pin = [e for e in store.get_title_entries("series:tvdb:889901")["entities"] if e["name"] == "Starlight Nexus"]
+        self.assertEqual(len(after_ent_pin), 1)
+        self.assertEqual(after_ent_pin[0]["trust_tier"], "pinned")
 
         # 4. Sports event translation (season=2026, episode=None) MUST NOT trigger TV cross-episode harvesting (no S2026E00)
         sports_res = self.plugin.translate_with_context(

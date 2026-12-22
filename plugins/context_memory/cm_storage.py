@@ -1485,7 +1485,11 @@ class ContextMemoryStore:
                 ):
                     effective_tier = "promoted"
                 if can_overwrite(ex_tier, effective_tier):
-                    new_tier = effective_tier if trust_rank(effective_tier) >= trust_rank(ex_tier) else ex_tier
+                    new_tier = (
+                        "pinned"
+                        if (ex_tier == "banned" and effective_tier == "pinned")
+                        else (effective_tier if trust_rank(effective_tier) >= trust_rank(ex_tier) else ex_tier)
+                    )
                     conn.execute(
                         """
                         UPDATE entities SET
@@ -1716,7 +1720,7 @@ class ContextMemoryStore:
                 if not can_overwrite(existing["trust_tier"], tier):
                     return int(existing["id"])
                 note_to_store = clean_note
-                if source_kind == "cross_episode" or existing["source_kind"] == "cross_episode":
+                if source_kind == "cross_episode":
                     ep_tags = set(re.findall(r"S\d{2}E\d{2}", str(existing["note"] or "")))
                     ep_tags.update(re.findall(r"S\d{2}E\d{2}", clean_note))
                     if int(episode) > 0:

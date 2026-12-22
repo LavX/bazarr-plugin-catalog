@@ -25,6 +25,7 @@ if _BUNDLE_DIR not in sys.path:
     sys.path.insert(0, _BUNDLE_DIR)
 
 from cs_adapters import (  # noqa: E402
+    _extract_matchup_teams,
     fetch_anilist,
     fetch_embeddings,
     fetch_external_glossary,
@@ -33,6 +34,7 @@ from cs_adapters import (  # noqa: E402
     fetch_wikidata,
     fetch_wikidata_sports,
     fetch_wikimedia_prose,
+    fetch_wikimedia_sports_rosters,
 )
 from cs_http import (  # noqa: E402
     ALLOWED_ORIGINS,
@@ -431,6 +433,13 @@ class ContextSourcesPluginImpl(ExtensionPlugin):
                 all_warnings.append(f"wikidata_error:{exc}")
 
         # 1b. TheSportsDB (sports leagues, teams, alternate names, and stadiums).
+        tsdb_matched_teams: list[str] = []
+        tsdb_player_counts: dict[str, int] = {}
+        raw_event_title = str(opts.get("event_title") or media_identity.get("event_title") or "").strip()
+        if not raw_event_title:
+            _raw_title = str(media_identity.get("title") or "").strip()
+            if _extract_matchup_teams(_raw_title):
+                raw_event_title = _raw_title
         if "thesportsdb" in requested_set and cfg["enable_thesportsdb"]:
             tsdb_key = str(sec.get("thesportsdb_api_key") or "").strip()
             try:
@@ -439,7 +448,7 @@ class ContextSourcesPluginImpl(ExtensionPlugin):
                     media_identity,
                     api_key=tsdb_key,
                     season=season,
-                    event_title=str(opts.get("event_title") or media_identity.get("event_title") or ""),
+                    event_title=raw_event_title,
                 )
                 if tsdb.get("found"):
                     sources_used.append("thesportsdb")
@@ -448,11 +457,50 @@ class ContextSourcesPluginImpl(ExtensionPlugin):
                         external_url = tsdb["external_url"]
                     all_entities.extend(tsdb.get("entities") or [])
                     all_cards.extend(tsdb.get("fact_cards") or [])
+                tsdb_matched_teams = list(tsdb.get("matched_teams") or [])
+                tsdb_player_counts = dict(tsdb.get("matched_player_counts") or {})
                 all_warnings.extend(tsdb.get("warnings") or [])
             except RateLimitedError as exc:
                 all_warnings.append(f"thesportsdb_rate_limited:{exc.retry_after}")
             except SourceHttpError as exc:
                 all_warnings.append(f"thesportsdb_error:{exc}")
+
+        # 1c. Free Wikipedia full-roster fallback for matchup events when free-tier TheSportsDB caps players at <= 10.
+        if is_sports and raw_event_title and (
+            "thesportsdb" in requested_set or "wikimedia" in requested_set or "wikidata" in requested_set
+        ):
+            candidate_teams = tsdb_matched_teams or _extract_matchup_teams(
+                raw_event_title, str(media_identity.get("title") or "")
+            )
+            teams_needing_rosters = [
+                t for t in candidate_teams[:2] if tsdb_player_counts.get(t, 0) <= 10
+            ]
+            if teams_needing_rosters:
+                try:
+                    wm_rosters = fetch_wikimedia_sports_rosters(
+                        client,
+                        teams_needing_rosters,
+                        season=season,
+                        sport=str(media_identity.get("sport") or media_identity.get("title") or ""),
+                    )
+                    if wm_rosters.get("found"):
+                        existing_names = {str(e.get("name") or "").strip().lower() for e in all_entities}
+                        added_wm_players = 0
+                        for pe in wm_rosters.get("entities") or []:
+                            pname_low = str(pe.get("name") or "").strip().lower()
+                            if pname_low and pname_low not in existing_names:
+                                existing_names.add(pname_low)
+                                all_entities.append(pe)
+                                added_wm_players += 1
+                        if added_wm_players > 0:
+                            licenses.add("CC BY-SA 4.0")
+                            if "wikimedia_roster" not in sources_used:
+                                sources_used.append("wikimedia_roster")
+                    all_warnings.extend(wm_rosters.get("warnings") or [])
+                except RateLimitedError as exc:
+                    all_warnings.append(f"wikimedia_roster_rate_limited:{exc.retry_after}")
+                except SourceHttpError as exc:
+                    all_warnings.append(f"wikimedia_roster_error:{exc}")
 
         # 2. AniList GraphQL (anime characters + native/romaji/non-spoiler aliases + season bindings).
         if "anilist" in requested_set and cfg["enable_anilist"]:

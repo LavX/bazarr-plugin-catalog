@@ -1164,6 +1164,131 @@ A történet 1956-ban játszódik Budapesten, amikor egy csapat fiatal elhatáro
         self.assertEqual(len(res_fuzzy["fuzzy_candidates"]), 1)
         self.assertEqual(res_fuzzy["fuzzy_candidates"][0]["external_id"], "Q1111")
 
+    def test_free_sports_matchup_bypasses_tsdb_caps_with_direct_team_and_wikimedia_rosters(self):
+        from cs_adapters import _extract_matchup_teams, parse_wikimedia_roster_players
+        from cs_http import HardenedHttpClient
+
+        # 1. Matchup opponent extraction across release filenames and sports formats
+        self.assertEqual(
+            _extract_matchup_teams(
+                "NHL - S2026E449 - San Jose Sharks vs Minnesota Wild - WEBDL-720p [] sportarr-ev-2590985",
+                "NHL",
+            ),
+            ["San Jose Sharks", "Minnesota Wild"],
+        )
+        self.assertEqual(
+            _extract_matchup_teams("NBA 2026 Los Angeles Lakers @ Boston Celtics", "NBA"),
+            ["Los Angeles Lakers", "Boston Celtics"],
+        )
+        self.assertEqual(
+            _extract_matchup_teams("Premier League: Arsenal v. Chelsea", "Premier League"),
+            ["Arsenal", "Chelsea"],
+        )
+
+        # 2. Multi-sport Wikipedia roster parser (NHL, NBA, NFL, MLB, Soccer) + HTML comment exclusion
+        nhl_wt = (
+            "{{Ice hockey team roster}}\n"
+            "<!-- {{Ice hockey team player | first = Traded | last = Ghost | pos = C }} -->\n"
+            "{{Ice hockey team player | first = Macklin | last = Celebrini | pos = C }}\n"
+            "{{Ice hockey team player | first = Yaroslav | last = Askarov | pos = G }}\n"
+            "===Coaching staff===\n"
+            "{{Ice hockey team player | first = Coach | last = Ignored | pos = HC }}\n"
+        )
+        nhl_p = parse_wikimedia_roster_players(nhl_wt, "San Jose Sharks")
+        self.assertEqual([p["name"] for p in nhl_p], ["Macklin Celebrini", "Yaroslav Askarov"])
+        self.assertEqual(nhl_p[0]["role"], "C, San Jose Sharks")
+        self.assertEqual(nhl_p[0]["trust_tier"], "external_structured")
+
+        nba_wt = "{{player2 | num = 77 | first = Luka | last = Dončić | pos = GF }}"
+        self.assertEqual([p["name"] for p in parse_wikimedia_roster_players(nba_wt, "Los Angeles Lakers")], ["Luka Dončić"])
+
+        soccer_wt = (
+            "{{Fs player|no=5|pos=MF|nat=ENG|name=[[Jude Bellingham]]}}\n"
+            "{{Fs player|no=2|pos=DF|nat=ESP|name=[[Raúl Asencio (footballer, born 2003)|Raúl Asencio]]}}\n"
+        )
+        self.assertEqual(
+            [p["name"] for p in parse_wikimedia_roster_players(soccer_wt, "Real Madrid")],
+            ["Jude Bellingham", "Raúl Asencio"],
+        )
+
+        nfl_wt = (
+            "{{NFL roster|Active=53|Inactive=13|Quarterbacks=\n"
+            "{{NFLplayer|15|Patrick Mahomes}}\n"
+            "|Practice Squad=\n"
+            "{{NFLplayer|99|Practice Only}}\n}}"
+        )
+        self.assertEqual([p["name"] for p in parse_wikimedia_roster_players(nfl_wt, "Kansas City Chiefs")], ["Patrick Mahomes"])
+
+        mlb_wt = "{{MLBplayer|53|[[David Bednar (baseball)|David Bednar]]}}\n{{MLBplayer|45|[[Gerrit Cole]]}}"
+        self.assertEqual([p["name"] for p in parse_wikimedia_roster_players(mlb_wt, "New York Yankees")], ["David Bednar", "Gerrit Cole"])
+
+        # 3. End-to-end free-key cap bypass: search_all_teams returns only Anaheim Ducks (A-D cap),
+        #    searchteams.php resolves San Jose Sharks & Minnesota Wild directly,
+        #    and api.wikimedia.org supplements the full roster beyond TheSportsDB's 10-player cap.
+        seen_paths: list[str] = []
+
+        def transport(method, scheme, host, port, path, headers, body, timeout):
+            del method, scheme, port, headers, body, timeout
+            seen_paths.append(f"{host}{path}")
+            if host == "www.thesportsdb.com":
+                if "search_all_teams.php" in path:
+                    return 200, {}, json.dumps({
+                        "teams": [
+                            {"idTeam": "100", "idLeague": "4380", "strLeague": "NHL", "strSport": "Ice Hockey", "strTeam": "Anaheim Ducks", "strStadium": "Honda Center"},
+                        ]
+                    }).encode()
+                if "searchteams.php" in path and "San+Jose+Sharks" in path:
+                    return 200, {}, json.dumps({
+                        "teams": [
+                            {"idTeam": "134853", "idLeague": "4380", "strLeague": "NHL", "strSport": "Ice Hockey", "strTeam": "San Jose Sharks", "strTeamShort": "SJS", "strStadium": "SAP Center at San Jose"},
+                        ]
+                    }).encode()
+                if "searchteams.php" in path and "Minnesota+Wild" in path:
+                    return 200, {}, json.dumps({
+                        "teams": [
+                            {"idTeam": "134857", "idLeague": "4380", "strLeague": "NHL", "strSport": "Ice Hockey", "strTeam": "Minnesota Wild", "strTeamShort": "MIN", "strStadium": "Grand Casino Arena"},
+                        ]
+                    }).encode()
+                if "lookup_all_players.php?id=134853" in path:
+                    return 200, {}, json.dumps({"player": [{"strPlayer": "Adam Gaudette", "strPosition": "Center"}]}).encode()
+                if "lookup_all_players.php?id=134857" in path:
+                    return 200, {}, json.dumps({"player": [{"strPlayer": "Brock Faber", "strPosition": "Defense"}]}).encode()
+                return 200, {}, json.dumps({"leagues": [], "events": []}).encode()
+            if host == "api.wikimedia.org":
+                if "Template%3ASan_Jose_Sharks_roster" in path:
+                    return 200, {}, json.dumps({"source": nhl_wt}).encode()
+                if "Template%3AMinnesota_Wild_roster" in path:
+                    wild_wt = (
+                        "{{Ice hockey team player | first = Brock | last = Faber | pos = D }}\n"
+                        "{{Ice hockey team player | first = Kirill | last = Kaprizov | pos = LW }}\n"
+                        "{{Ice hockey team player | first = Matt | last = Boldy | pos = RW }}\n"
+                    )
+                    return 200, {}, json.dumps({"source": wild_wt}).encode()
+                return 404, {}, b"{}"
+            return 404, {}, b"{}"
+
+        plugin = self.mod.ContextSourcesPluginImpl(http_client=HardenedHttpClient(transport=transport))
+        bundle = plugin.fetch_bundle(
+            {"media_type": "sports_event", "title": "NHL", "sport": "Ice Hockey", "event_title": "NHL - San Jose Sharks vs Minnesota Wild"},
+            "hu",
+            {"sources": ["thesportsdb"], "season": 2026},
+        )
+        by_name = {e["name"]: e for e in bundle["entities"]}
+        self.assertIn("San Jose Sharks", by_name)
+        self.assertIn("Minnesota Wild", by_name)
+        self.assertEqual(by_name["San Jose Sharks"]["prominence"], 40.0)
+        self.assertEqual(by_name["Minnesota Wild"]["prominence"], 40.0)
+        # Players from both TheSportsDB and Wikipedia full roster, deduplicated cleanly (Brock Faber once).
+        self.assertIn("Adam Gaudette", by_name)
+        self.assertIn("Macklin Celebrini", by_name)
+        self.assertIn("Yaroslav Askarov", by_name)
+        self.assertIn("Kirill Kaprizov", by_name)
+        self.assertIn("Matt Boldy", by_name)
+        self.assertEqual(sum(1 for e in bundle["entities"] if e["name"] == "Brock Faber"), 1)
+        self.assertIn("wikimedia_roster", bundle["sources_used"])
+        self.assertNotIn("Traded Ghost", by_name)
+        self.assertNotIn("Coach Ignored", by_name)
+
     def test_sdk_loopback_conformance(self):
         from bazarr_plugin_sdk.testing import LoopbackHost
 

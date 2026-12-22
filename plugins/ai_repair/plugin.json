@@ -1,6 +1,6 @@
 {
   "author": "LavX",
-  "bundle_sha256": "949e6f35f7b2b596d3f3241f1887f32f457190b0169d7214eebe8b68ae405495",
+  "bundle_sha256": "77d83d9a85e834b0d5bd6a25141c00279c25c706afda8fe7adde41076ebb073c",
   "dependencies": {
     "requirements": [
       {
@@ -17,7 +17,7 @@
   "entry_class": "AiRepairPlugin",
   "entry_module": "ai_repair",
   "files": {
-    "ai_repair.py": "25d8a14b38c9655805ea4c73883231366c02aa02e79cf81248a4cddb257a0859"
+    "ai_repair.py": "31e53ec3a887f5d64582010c67b71dba8ff4b3d66c83767a024c4bb772237646"
   },
   "id": "ai_repair",
   "kind": "post_processor",
@@ -180,7 +180,7 @@
         "type": "text"
       },
       {
-        "default": 40,
+        "default": 25,
         "description": "Target number of cues per batch (subject to backend model ceilings).",
         "key": "chunk_size",
         "label": "Chunk Size",
@@ -524,7 +524,7 @@
         "description": "Controls batching hints passed to the translator backend.",
         "fields": [
           {
-            "default": 40,
+            "default": 25,
             "description": "Target cues per batch, capped by the backend model output budget.",
             "key": "chunk_size",
             "label": "Chunk Size",

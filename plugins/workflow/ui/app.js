@@ -990,14 +990,10 @@
     dom.pickerCount.textContent = String(state.workflows.length);
     if (wf) {
       dom.pickerLabel.textContent = wf.name || wf.id;
-      dom.inputWfName.value = wf.name || "";
-      dom.inputWfName.disabled = false;
       setSwitchChecked(dom.toggleWfEnabled, wf.enabled !== false, instant);
       dom.toggleWfEnabled.disabled = false;
     } else {
       dom.pickerLabel.textContent = "No workflows";
-      dom.inputWfName.value = "";
-      dom.inputWfName.disabled = true;
       setSwitchChecked(dom.toggleWfEnabled, false, instant);
       dom.toggleWfEnabled.disabled = true;
     }
@@ -1694,16 +1690,6 @@
     dom.btnPlan.addEventListener("click", () => void validateAndPlan());
     dom.btnSave.addEventListener("click", () => void saveWorkflows());
 
-    dom.inputWfName.addEventListener("input", () => {
-      const wf = activeWorkflow();
-      if (!wf) return;
-      wf.name = dom.inputWfName.value;
-      dom.pickerLabel.textContent = wf.name || wf.id;
-      setDirty(true);
-      if (state.selection && state.selection.type === "node" && state.selection.id === "entry") {
-        renderInspector();
-      }
-    });
     dom.toggleWfEnabled.addEventListener("change", () => {
       const wf = activeWorkflow();
       if (!wf) return;
@@ -1903,7 +1889,7 @@
     const ids = [
       "btn-toggle-palette", "btn-toggle-inspector", "btn-workflow-picker", "picker-label",
       "picker-count", "picker-chevron", "workflow-menu", "workflow-menu-list",
-      "btn-menu-new", "btn-menu-preset", "input-wf-name", "toggle-wf-enabled",
+      "btn-menu-new", "btn-menu-preset", "toggle-wf-enabled",
       "save-status", "btn-presets", "btn-secret", "btn-json", "btn-plan", "btn-save",
       "palette-pane", "palette-search", "palette-list", "canvas-stage", "canvas-viewport",
       "edges-group", "draft-edge", "edge-controls-layer", "nodes-layer", "empty-state",

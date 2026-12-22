@@ -183,7 +183,7 @@ textarea:focus-visible,
   align-items: center;
   gap: 8px;
   height: 34px;
-  max-width: 240px;
+  max-width: 340px;
   padding: 0 10px;
   border-radius: 7px;
   border: 1px solid var(--border-strong);
@@ -816,6 +816,12 @@ textarea:focus-visible,
   line-height: 1.25;
 }
 
+.switch-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
 .node-summary {
   font-size: 12px;
   color: var(--text-secondary);
@@ -823,6 +829,10 @@ textarea:focus-visible,
   overflow: hidden;
   text-overflow: ellipsis;
   padding-top: 2px;
+}
+
+.node:has(.port-hint) .node-summary {
+  padding-right: 56px;
 }
 
 .node-error-text {
@@ -1031,7 +1041,7 @@ textarea:focus-visible,
 .toast {
   position: absolute;
   left: 50%;
-  bottom: 18px;
+  bottom: 68px;
   transform: translateX(-50%);
   padding: 8px 14px;
   border-radius: 8px;

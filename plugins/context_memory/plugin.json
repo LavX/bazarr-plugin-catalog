@@ -1,6 +1,6 @@
 {
   "author": "LavX",
-  "bundle_sha256": "99f7a59416aa9e24eb7512b225b1d8d75e9521164e323c589a77480da1f21bb7",
+  "bundle_sha256": "0fc39939b61ed5a0291e309ee52b42ffc84b17faf47789ae36da19f329391b00",
   "dependencies": {
     "requirements": []
   },
@@ -9,16 +9,16 @@
   "entry_class": "ContextMemoryStorePlugin",
   "entry_module": "context_memory",
   "files": {
-    "cm_matching.py": "7d94ef41f51e449844151009d9fb55ccc1ff4608d7f8fe5afa447070f47a8806",
-    "cm_retrieval.py": "2041fd15c9e93984d0007ebeacb7b33365df6feda926c99746f84b99d72d4c70",
+    "cm_matching.py": "83b1a55496cdffa9a14e7cef80c7e35da91c2f92ed07f7bf98a14f39995739d3",
+    "cm_retrieval.py": "691b20501c2e93c0ed269484c2d8830cdfdaab94d5e1592628ef42d83edb59fe",
     "cm_security.py": "81479cb3e67b2e704b0b0c25664259844f34f8062d5b84c4b3697a37618c3714",
-    "cm_storage.py": "d787fb301254d54fb2e81703cb739888e9bdc406c33f4cce694224817816db7d",
-    "cm_subtitles.py": "46a4e12e2b40b4d047acc590c1df19430da3e051deaa4080e80962816108a685",
+    "cm_storage.py": "813ae530c44953dfbb2730fa6432ccf3b941990481b3afaf69bcacb690b00eee",
+    "cm_subtitles.py": "f92de6facf55083ab2e50819f28515330e73a1491c2dd848ee47afec210d9f9f",
     "cm_tmdb.py": "bbcc7ed70a44242ccb38d7acedcb6d442d8f4e5fb3f68c98759c03ff74cc78ba",
-    "context_memory.py": "7972c82272709dc6be92422e5e27f4e2f0c2a2daefed883afcab2300370ef331",
-    "ui/app.js": "2f9352f37e90284b73c214aabd955c7c224e07b38f4022b1cc3bfa5cb51c082f",
-    "ui/index.html": "924fa7cee10314400ffbe17fa8a38870b05d81e403b01ba771a4fb7f139efdbb",
-    "ui/styles.css": "b35e69034203d588feea045551a89a879bfb8d0a840a3c54d7dce723ffe9d35f"
+    "context_memory.py": "dfd9fdb4d0feda4a69d0e9c40b3efc06cd814ed21449d5ebf2f5336f75488a87",
+    "ui/app.js": "5bc5fa4ca40078211000e39f9c00dc01c155b124d3794dbfb19f6b49ff7e9592",
+    "ui/index.html": "67391aa7e5840ad5221d89787e0119a98a41da88f5511b50d41454fdfa81010b",
+    "ui/styles.css": "60ee78202649a8c21ede8d44561b03e2488c032807963e9a2bd9a790be734aaa"
   },
   "id": "context_memory",
   "kind": "extension",

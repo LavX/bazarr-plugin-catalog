@@ -76,6 +76,8 @@ def strip_subtitle_markup(text: str) -> str:
 
 def fold_diacritics(text: str) -> str:
     """Fold Latin diacritics to ASCII equivalents for fallback matching on longer names."""
+    if not text or text.isascii():
+        return text
     decomposed = unicodedata.normalize("NFKD", text)
     return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
 

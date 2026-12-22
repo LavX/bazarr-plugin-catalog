@@ -319,7 +319,7 @@
       label: "Translate subtitle",
       kind: "translator",
       target: { engine: "default" },
-      params: { target_language: "$target_lang" },
+      params: { target_language: "$target_lang", use_context_memory: true },
       when: { source_lang_ne_target: true },
       on_error: "fail",
     };

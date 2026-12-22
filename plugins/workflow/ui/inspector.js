@@ -70,7 +70,7 @@
     return sel;
   }
 
-  function switchRow(label, checked, onChange) {
+  function switchRow(label, checked, onChange, hint) {
     const row = h("label", "switch-row");
     row.appendChild(h("span", "switch-text", label));
     const input = h("input", "switch-input");
@@ -82,7 +82,11 @@
     track.appendChild(h("span", "switch-thumb"));
     row.appendChild(input);
     row.appendChild(track);
-    return row;
+    if (!hint) return row;
+    const wrap = h("div", "switch-field");
+    wrap.appendChild(row);
+    wrap.appendChild(h("div", "field-help", hint));
+    return wrap;
   }
 
   function checkGrid(items, selectedList, onChange) {
@@ -813,6 +817,19 @@
         })),
       );
       cfg.appendChild(row);
+      cfg.appendChild(
+        switchRow(
+          "Use Context Memory (when installed)",
+          Boolean(params.use_context_memory),
+          (checked) => {
+            api.snapshot();
+            if (checked) params.use_context_memory = true;
+            else delete params.use_context_memory;
+            api.mutated({});
+          },
+          "Injects Per-Title Context Memory when installed; falls back to standard translation otherwise.",
+        ),
+      );
     }
     els.body.appendChild(cfg);
 

@@ -840,6 +840,7 @@ def build_contributions(workflows: Sequence[Mapping[str, Any]]) -> dict[str, Any
                 subtitle_actions.append(action)
             else:
                 media_actions.append(action)
+                subtitle_actions.append(dict(action, media_types=list(media_types)))
 
         if "provider" in modes:
             fallback_options.append({

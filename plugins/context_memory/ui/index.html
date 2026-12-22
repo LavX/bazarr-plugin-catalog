@@ -17,12 +17,6 @@
           <span id="media-meta" class="panel-meta">Waiting for host context</span>
         </div>
         <div class="header-right">
-          <div class="storage-inline">
-            <span id="storage-text" class="storage-value">0 KB / 64.0 MB</span>
-            <div class="storage-track" role="progressbar" aria-label="Context Memory storage usage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="storage-progressbar">
-              <div id="storage-fill" class="storage-fill"></div>
-            </div>
-          </div>
           <button id="btn-refresh" type="button" class="btn btn-secondary btn-sm">Refresh</button>
         </div>
       </div>
@@ -40,6 +34,16 @@
             <option value="">None (event only)</option>
           </select>
         </div>
+      </div>
+
+      <div id="scope-bar" class="scope-bar hidden">
+        <label id="scope-bar-label" for="scope-select" class="sports-bar-label">Scope</label>
+        <select id="scope-select" aria-label="Memory scope filter">
+          <option value="0">All seasons</option>
+        </select>
+        <input id="scope-custom-input" type="number" class="scope-custom-input hidden" min="1" max="2100" placeholder="Year or season">
+        <button id="btn-scope-apply" type="button" class="btn btn-secondary btn-sm hidden">Set</button>
+        <span id="scope-hint" class="scope-hint"></span>
       </div>
 
       <div id="drift-banner" class="alert alert-warning hidden" role="alert">
@@ -78,7 +82,7 @@
       <section id="panel-entities" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-entities">
         <div class="section-block">
           <div class="section-head">
-            <h2 class="section-title">Characters and Entities</h2>
+            <h2 id="entities-section-title" class="section-title">Characters and Entities</h2>
             <span id="count-entities" class="muted-count">0 items</span>
           </div>
           <div class="inline-form" aria-label="Add entity">
@@ -111,9 +115,13 @@
                 <option value="non_binary">Non-binary</option>
               </select>
             </div>
-            <div class="field-group grow">
+            <div class="field-group grow role-field">
               <label for="ent-role">Role</label>
               <input id="ent-role" type="text" maxlength="120" placeholder="Lead, Captain, Mentor">
+            </div>
+            <div class="field-group narrow scope-field-wrap hidden">
+              <label class="scope-field-label" for="ent-season">Season (0=All)</label>
+              <input id="ent-season" type="number" min="0" max="2100" value="0" placeholder="0 = All">
             </div>
             <button id="btn-add-entity" type="button" class="btn btn-primary">Add</button>
           </div>
@@ -135,12 +143,16 @@
               <input id="gl-target" type="text" maxlength="60" placeholder="Canonical translation">
             </div>
             <div class="field-group narrow">
-              <label for="gl-src-lang">Source lang</label>
+              <label for="gl-src-lang">Source language</label>
               <input id="gl-src-lang" type="text" maxlength="12" value="en" placeholder="en">
             </div>
             <div class="field-group narrow">
-              <label for="gl-tgt-lang">Target lang</label>
-              <input id="gl-tgt-lang" type="text" maxlength="12" value="hu" placeholder="hu">
+              <label for="gl-tgt-lang">Target language</label>
+              <input id="gl-tgt-lang" type="text" maxlength="12" value="en" placeholder="en">
+            </div>
+            <div class="field-group narrow scope-field-wrap hidden">
+              <label class="scope-field-label" for="gl-season">Season (0=All)</label>
+              <input id="gl-season" type="number" min="0" max="2100" value="0" placeholder="0 = All">
             </div>
             <div class="field-group check-group">
               <label class="checkbox-label">
@@ -153,7 +165,7 @@
           <div id="glossary-list" class="item-list"></div>
         </div>
 
-        <div class="section-block">
+        <div id="registers-section" class="section-block">
           <div class="section-head">
             <h2 class="section-title">Address Register Rules</h2>
             <span id="count-registers" class="muted-count">0 items</span>
@@ -168,8 +180,8 @@
               <input id="reg-to" type="text" maxlength="60" placeholder="To character">
             </div>
             <div class="field-group narrow">
-              <label for="reg-lang">Target lang</label>
-              <input id="reg-lang" type="text" maxlength="12" value="hu" placeholder="hu">
+              <label for="reg-lang">Target language</label>
+              <input id="reg-lang" type="text" maxlength="12" value="en" placeholder="en">
             </div>
             <div class="field-group">
               <label for="reg-value">Register</label>
@@ -179,6 +191,10 @@
                 <option value="honorific">Honorific</option>
               </select>
             </div>
+            <div class="field-group narrow scope-field-wrap hidden">
+              <label class="scope-field-label" for="reg-season">Season (0=All)</label>
+              <input id="reg-season" type="number" min="0" max="2100" value="0" placeholder="0 = All">
+            </div>
             <button id="btn-add-register" type="button" class="btn btn-primary">Add</button>
           </div>
           <div id="registers-list" class="item-list"></div>
@@ -186,7 +202,7 @@
 
         <div class="section-block">
           <div class="section-head">
-            <h2 class="section-title">Lore Fact Cards</h2>
+            <h2 id="facts-section-title" class="section-title">Lore Fact Cards</h2>
             <span id="count-facts" class="muted-count">0 items</span>
           </div>
           <div class="inline-form" aria-label="Add fact card">
@@ -203,9 +219,9 @@
                 <option value="style">Style</option>
               </select>
             </div>
-            <div class="field-group narrow">
-              <label for="fact-season">Season</label>
-              <input id="fact-season" type="number" min="0" max="99" value="0">
+            <div class="field-group narrow scope-field-wrap hidden">
+              <label id="fact-season-label" class="scope-field-label" for="fact-season">Season (0=All)</label>
+              <input id="fact-season" type="number" min="0" max="2100" value="0" placeholder="0 = All">
             </div>
             <div class="field-group grow">
               <label for="fact-summary">Summary (max 180 chars)</label>
@@ -238,8 +254,8 @@
           </div>
           <div id="tr-league-note" class="alert hidden" role="status">
             <div class="alert-body">
-              <div class="alert-title">League memory scope</div>
-              <div class="alert-text">Subtitle translation runs on individual sports event rows. You can preview this league's Context Pack below using optional sample cues.</div>
+              <div id="tr-container-note-title" class="alert-title">League memory scope</div>
+              <div id="tr-container-note-text" class="alert-text">Subtitle translation runs on individual event rows. You can preview this league's Context Pack below using optional sample cues.</div>
             </div>
           </div>
           <div id="tr-no-ai-banner" class="alert alert-warning hidden" role="status">
@@ -256,8 +272,8 @@
               </select>
             </div>
             <div class="field-group narrow">
-              <label for="tr-target-lang">Target lang</label>
-              <input id="tr-target-lang" type="text" maxlength="12" value="hu" placeholder="hu">
+              <label for="tr-target-lang">Target language</label>
+              <input id="tr-target-lang" type="text" maxlength="12" value="en" placeholder="en">
             </div>
             <div class="field-group grow">
               <label for="tr-connection">AI connection</label>
@@ -286,6 +302,15 @@
               <button id="btn-tr-run" type="button" class="btn btn-primary btn-sm">Translate with Context Memory</button>
             </div>
           </div>
+          <div id="tr-job-status" class="job-progress-box hidden" role="status" aria-live="polite">
+            <div class="job-progress-row">
+              <span id="tr-job-text">Translating...</span>
+              <span id="tr-job-pct" class="muted-count">0%</span>
+            </div>
+            <div class="job-progress-track">
+              <div id="tr-job-fill" class="job-progress-fill"></div>
+            </div>
+          </div>
           <div id="tr-preview-box" class="preview-box hidden">
             <div class="section-head">
               <h3 class="preview-title">Context Pack Preview</h3>
@@ -300,24 +325,6 @@
       </section>
 
       <section id="panel-actions" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-btn-actions">
-        <div class="section-block">
-          <h2 class="section-title">Enrich from TMDB</h2>
-          <div class="inline-form">
-            <div class="field-group narrow">
-              <label for="tmdb-lang">Target lang</label>
-              <input id="tmdb-lang" type="text" maxlength="12" value="hu" placeholder="hu">
-            </div>
-            <div id="tmdb-season-wrap" class="field-group narrow hidden">
-              <label for="tmdb-season">Max season</label>
-              <input id="tmdb-season" type="number" min="0" max="99" value="0">
-            </div>
-            <button id="btn-tmdb" type="button" class="btn btn-primary">Enrich from TMDB</button>
-          </div>
-          <p class="helper-text">
-            Fetches cast, character genders, cleaned aliases, and localized titles via the optional External Context Sources plugin when TMDB is enabled.
-          </p>
-        </div>
-
         <div id="prescan-section" class="section-block hidden">
           <h2 class="section-title">Season Pre-Scan</h2>
           <div class="inline-form">
@@ -337,25 +344,34 @@
         <div class="section-block">
           <h2 class="section-title">External Sources</h2>
           <div id="sources-unavailable-note" class="helper-text hidden">
-            Install and enable the optional External Context Sources plugin to fetch Wikidata, AniList, or Wikimedia metadata on demand.
+            Install and enable the optional External Context Sources plugin to fetch Wikidata, TMDB, AniList, TheSportsDB, or Wikimedia metadata on demand.
           </div>
           <div id="sources-controls" class="hidden">
             <div class="check-row">
-              <label class="checkbox-label">
+              <label id="src-wikidata-wrap" class="checkbox-label">
                 <input id="src-wikidata" type="checkbox" checked>
                 <span>Wikidata (CC0)</span>
               </label>
-              <label class="checkbox-label">
+              <label id="src-tmdb-wrap" class="checkbox-label">
+                <input id="src-tmdb" type="checkbox">
+                <span>TMDB (Cast and titles)</span>
+                <span id="src-tmdb-hint" class="inline-hint hidden">Enable TMDB in External Context Sources settings</span>
+              </label>
+              <label id="src-thesportsdb-wrap" class="checkbox-label">
                 <input id="src-thesportsdb" type="checkbox">
                 <span>TheSportsDB (Sports)</span>
               </label>
-              <label class="checkbox-label">
+              <label id="src-anilist-wrap" class="checkbox-label">
                 <input id="src-anilist" type="checkbox">
                 <span>AniList (Anime)</span>
               </label>
-              <label class="checkbox-label">
+              <label id="src-wikimedia-wrap" class="checkbox-label">
                 <input id="src-wikimedia" type="checkbox">
                 <span>Wikimedia REST (Wikipedia prose)</span>
+              </label>
+              <label id="src-glossary-wrap" class="checkbox-label">
+                <input id="src-glossary" type="checkbox">
+                <span>Wikipedia Glossary (Terminology)</span>
               </label>
             </div>
             <div id="wikimedia-spoiler-notice" class="alert alert-warning hidden">
@@ -366,18 +382,63 @@
             </div>
             <div class="inline-form">
               <div class="field-group narrow">
-                <label for="enrich-lang">Target lang</label>
-                <input id="enrich-lang" type="text" maxlength="12" value="hu" placeholder="hu">
+                <label for="enrich-lang">Target language</label>
+                <input id="enrich-lang" type="text" maxlength="12" value="en" placeholder="en">
               </div>
-              <div class="field-group">
+              <div id="enrich-anilist-id-wrap" class="field-group">
                 <label for="enrich-anilist-id">AniList ID (optional)</label>
                 <input id="enrich-anilist-id" type="number" min="1" placeholder="Exact ID">
               </div>
               <button id="btn-enrich" type="button" class="btn btn-primary">Enrich from External Sources</button>
             </div>
+            <div id="enrich-job-status" class="job-progress-box hidden" role="status" aria-live="polite">
+              <div class="job-progress-row">
+                <span id="enrich-job-text">Enriching...</span>
+                <span id="enrich-job-pct" class="muted-count">0%</span>
+              </div>
+              <div class="job-progress-track">
+                <div id="enrich-job-fill" class="job-progress-fill"></div>
+              </div>
+            </div>
             <div id="fuzzy-candidates-wrap" class="fuzzy-box hidden">
               <div class="alert-title">Select AniList match to confirm</div>
               <div id="fuzzy-candidates-list" class="item-list"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="section-block">
+          <div class="section-head">
+            <h2 class="section-title">Suggest Glossary with AI</h2>
+            <span id="suggest-no-ai-hint" class="muted-count hidden">No AI translator connection configured</span>
+          </div>
+          <div class="inline-form" aria-label="Suggest glossary terms with AI">
+            <div class="field-group narrow">
+              <label for="suggest-src-lang">Source language</label>
+              <input id="suggest-src-lang" type="text" maxlength="12" value="en" placeholder="en">
+            </div>
+            <div class="field-group narrow">
+              <label for="suggest-tgt-lang">Target language</label>
+              <input id="suggest-tgt-lang" type="text" maxlength="12" value="en" placeholder="hu">
+            </div>
+            <div class="field-group grow">
+              <label for="suggest-connection">AI connection</label>
+              <select id="suggest-connection">
+                <option value="">Host default AI connection</option>
+              </select>
+            </div>
+            <button id="btn-suggest-glossary" type="button" class="btn btn-primary">Suggest Glossary with AI</button>
+          </div>
+          <p class="helper-text">
+            Uses your configured AI subtitle translator to propose recurring domain jargon and localized terminology. Every suggestion is quarantined in the Review Inbox until you approve or pin it.
+          </p>
+          <div id="suggest-job-status" class="job-progress-box hidden" role="status" aria-live="polite">
+            <div class="job-progress-row">
+              <span id="suggest-job-text">Suggesting glossary terms...</span>
+              <span id="suggest-job-pct" class="muted-count">0%</span>
+            </div>
+            <div class="job-progress-track">
+              <div id="suggest-job-fill" class="job-progress-fill"></div>
             </div>
           </div>
         </div>
@@ -407,7 +468,15 @@
         </div>
 
         <div class="section-block danger-zone">
-          <h2 class="section-title">Maintenance and Reset</h2>
+          <div class="section-head">
+            <h2 class="section-title">Maintenance and Reset</h2>
+            <div class="storage-inline">
+              <span id="storage-text" class="storage-value">0 KB / 64.0 MB</span>
+              <div class="storage-track" role="progressbar" aria-label="Context Memory storage usage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="storage-progressbar">
+                <div id="storage-fill" class="storage-fill"></div>
+              </div>
+            </div>
+          </div>
           <div class="row-actions">
             <button id="btn-compact" type="button" class="btn btn-secondary">Compact Storage</button>
             <button id="btn-reset-arm" type="button" class="btn btn-danger">Reset Title Memory</button>

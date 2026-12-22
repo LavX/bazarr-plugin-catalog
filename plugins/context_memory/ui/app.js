@@ -14,6 +14,14 @@
     models: [],
     activeTab: "entities",
     editing: null,
+    selectedScope: 0,
+    scopeAutoInitialized: false,
+    customScopes: [],
+    domainDefaultsSet: false,
+    langDefaultsSet: false,
+    userPickedSourceSubKey: "",
+    translateBusy: false,
+    pollGeneration: 0,
   };
 
   function el(id) {
@@ -104,19 +112,68 @@
     var m = (state.data && state.data.media) || {};
     var mt = String(state.mediaType || m.media_type || "").toLowerCase();
     var ent = String(state.mediaEntity || m.entity || "").toLowerCase();
-    return mt === "sports" && ent === "league";
+    var sk = String(m.source_kind || "").toLowerCase();
+    return (mt === "sports" && ent === "league") || (mt === "source" && sk === "league");
   }
 
   function isSportsEventTarget() {
     var m = (state.data && state.data.media) || {};
     var mt = String(state.mediaType || m.media_type || "").toLowerCase();
     var ent = String(state.mediaEntity || m.entity || "").toLowerCase();
-    return mt === "sports_event" || (mt === "sports" && ent !== "league");
+    var sk = String(m.source_kind || "").toLowerCase();
+    return mt === "sports_event" || (mt === "sports" && ent !== "league") || (mt === "source" && sk === "sports_event");
+  }
+
+  function isSeriesOrEpisodeTarget() {
+    var m = (state.data && state.data.media) || {};
+    var mt = String(state.mediaType || m.media_type || "").toLowerCase();
+    var sk = String(m.source_kind || "").toLowerCase();
+    return mt === "series" || mt === "episode" || mt === "source_group" || (mt === "source" && (sk === "show" || sk === "episode"));
+  }
+
+  function isContainerTarget() {
+    var m = (state.data && state.data.media) || {};
+    var mt = String(state.mediaType || m.media_type || "").toLowerCase();
+    var ent = String(state.mediaEntity || m.entity || "").toLowerCase();
+    return isSportsLeagueTarget() || mt === "series" || (mt === "source" && ent === "group");
+  }
+
+  function supportsScopeBar() {
+    return isSportsLeagueTarget() || isSportsEventTarget() || isSeriesOrEpisodeTarget();
+  }
+
+  function formatScopePill(seasonVal) {
+    var n = Number(seasonVal || 0);
+    if (!n || n <= 0) return "";
+    if (isSportsLeagueTarget() || isSportsEventTarget() || n >= 1900) {
+      return String(n);
+    }
+    return "S" + String(n);
+  }
+
+  function matchesSelectedScope(itemSeason) {
+    var sel = Number(state.selectedScope || 0);
+    if (!sel || sel <= 0) return true;
+    var s = Number(itemSeason || 0);
+    if (!s || s <= 0) return true;
+    if (isSportsLeagueTarget() || isSportsEventTarget()) {
+      return s === sel;
+    }
+    return s <= sel;
   }
 
   function friendlyMediaKind(kind) {
+    var m = (state.data && state.data.media) || {};
+    var sk = String(m.source_kind || "").toLowerCase();
     var low = String(kind || "").toLowerCase();
-    if (low === "source") return "Local library";
+    if (low === "source") {
+      if (sk === "movie") return "Movie";
+      if (sk === "league") return "Sports League";
+      if (sk === "sports_event") return "Sports Event";
+      if (sk === "show") return "Series";
+      if (sk === "episode") return "Episode";
+      return "Local library";
+    }
     if (low === "movie") return "Movie";
     if (low === "series") return "Series";
     if (low === "episode") return "Episode";
@@ -183,6 +240,69 @@
     }
   }
 
+  function titleCaseToken(raw) {
+    var s = String(raw || "").trim();
+    if (!s) return "";
+    return s.replace(/_/g, " ").replace(/\b([a-z])/g, function (_m, c) { return c.toUpperCase(); });
+  }
+
+  function formatSourceKind(raw) {
+    var k = String(raw || "").trim().toLowerCase();
+    var map = {
+      wikimedia_cast: "Wikipedia",
+      wikimedia: "Wikipedia",
+      wikidata: "Wikidata",
+      wikipedia_glossary: "Wikipedia Glossary",
+      ai_glossary_suggest: "AI Suggest",
+      season_prescan: "Pre-Scan",
+      tmdb: "TMDB",
+      thesportsdb: "TheSportsDB",
+      anilist: "AniList",
+      user: "Manual",
+      human_sub: "Human Sub",
+      metadata: "Metadata",
+    };
+    return map[k] || titleCaseToken(k);
+  }
+
+  function formatEntityType(raw) {
+    var k = String(raw || "").trim().toLowerCase();
+    var map = {
+      person: "Person",
+      athlete: "Athlete",
+      team: "Team",
+      venue: "Venue",
+      jargon: "Jargon",
+      place: "Place",
+      org: "Organization",
+      faction: "Faction",
+      item: "Item",
+      idiom: "Idiom",
+      other: "Other",
+    };
+    return map[k] || titleCaseToken(k);
+  }
+
+  function formatGender(raw) {
+    var k = String(raw || "").trim().toLowerCase();
+    if (k === "non_binary") return "Non-binary";
+    return titleCaseToken(k);
+  }
+
+  function formatTrustTier(raw) {
+    var k = String(raw || "").trim().toLowerCase();
+    var map = {
+      pinned: "Pinned",
+      metadata: "Verified",
+      human_sub: "Verified",
+      external_structured: "Verified",
+      promoted: "Verified",
+      candidate: "Candidate",
+      banned: "Banned",
+    };
+    return map[k] || titleCaseToken(k);
+  }
+
   function makeBadge(label, variant) {
     var cls = "badge" + (variant ? " badge-" + variant : "");
     return make("span", cls, label);
@@ -193,6 +313,149 @@
     btn.type = "button";
     btn.addEventListener("click", onClick);
     return btn;
+  }
+
+  function renderScopeBar() {
+    var bar = el("scope-bar");
+    var lbl = el("scope-bar-label");
+    var sel = el("scope-select");
+    var hint = el("scope-hint");
+    if (!bar || !sel) return;
+
+    var show = supportsScopeBar();
+    bar.classList.toggle("hidden", !show);
+    if (!show) {
+      state.selectedScope = 0;
+      var hideWraps = document.querySelectorAll(".scope-field-wrap");
+      for (var hw = 0; hw < hideWraps.length; hw++) hideWraps[hw].classList.add("hidden");
+      return;
+    }
+
+    var data = state.data || {};
+    var isSportsAny = isSportsLeagueTarget() || isSportsEventTarget();
+    var activeSeason = Number(data.active_season || 0);
+    if (!state.scopeAutoInitialized && activeSeason > 0) {
+      state.selectedScope = activeSeason;
+      state.scopeAutoInitialized = true;
+    } else if (!state.scopeAutoInitialized) {
+      state.scopeAutoInitialized = true;
+    }
+
+    lbl.textContent = isSportsAny ? "Year" : "Scope";
+    var rawAvail = Array.isArray(data.available_seasons) ? data.available_seasons : [];
+    var rawHost = Array.isArray(data.host_seasons) ? data.host_seasons : [];
+    var seen = {};
+    var opts = [];
+    function pushOpt(v) {
+      var n = Number(v || 0);
+      if (n > 0 && !seen[n]) {
+        seen[n] = true;
+        opts.push(n);
+      }
+    }
+    for (var h = 0; h < rawHost.length; h++) pushOpt(rawHost[h]);
+    for (var i = 0; i < rawAvail.length; i++) pushOpt(rawAvail[i]);
+    for (var j = 0; j < state.customScopes.length; j++) pushOpt(state.customScopes[j]);
+    if (state.selectedScope > 0) pushOpt(state.selectedScope);
+    if (isSportsAny) {
+      opts.sort(function (a, b) { return b - a; });
+    } else {
+      opts.sort(function (a, b) { return a - b; });
+    }
+
+    clearNode(sel);
+    var allOpt = make("option", "", isSportsAny ? "All years" : "All seasons");
+    allOpt.value = "0";
+    sel.appendChild(allOpt);
+    for (var k = 0; k < opts.length; k++) {
+      var val = opts[k];
+      var o = make("option", "", isSportsAny ? String(val) : "Season " + String(val));
+      o.value = String(val);
+      sel.appendChild(o);
+    }
+    var customOpt = make("option", "", isSportsAny ? "Custom year..." : "Custom season...");
+    customOpt.value = "__custom__";
+    sel.appendChild(customOpt);
+    sel.value = String(state.selectedScope || 0);
+
+    var customIn = el("scope-custom-input");
+    if (customIn) {
+      customIn.placeholder = isSportsAny ? "e.g. 2026" : "e.g. 3";
+      customIn.min = isSportsAny ? "1900" : "1";
+      customIn.max = isSportsAny ? "2100" : "99";
+    }
+    // Sync explicit scope inputs on Add forms (so user can override to 0 = permanent at any time).
+    var scopeWraps = document.querySelectorAll(".scope-field-wrap");
+    for (var sw = 0; sw < scopeWraps.length; sw++) {
+      scopeWraps[sw].classList.toggle("hidden", !show);
+    }
+    var scopeLabels = document.querySelectorAll(".scope-field-label");
+    for (var sl = 0; sl < scopeLabels.length; sl++) {
+      scopeLabels[sl].textContent = isSportsAny ? "Year (0=All)" : "Season (0=All)";
+    }
+    var scopeInputs = ["ent-season", "gl-season", "reg-season", "fact-season"];
+    for (var si = 0; si < scopeInputs.length; si++) {
+      var inp = el(scopeInputs[si]);
+      if (inp && document.activeElement !== inp) {
+        inp.value = String(state.selectedScope || 0);
+      }
+    }
+    if (hint) {
+      if (state.selectedScope > 0) {
+        hint.textContent = isSportsAny
+          ? "Permanent + " + state.selectedScope + " roster (also sent to Enrich)"
+          : (state.selectedScope === 1 ? "Permanent + S1" : "Permanent + S1 to S" + state.selectedScope);
+      } else {
+        hint.textContent = isSportsAny
+          ? "Showing all years"
+          : "Showing all seasons";
+      }
+    }
+  }
+
+  function applyDomainCopyAndDefaults(isSportsAny) {
+    var data = state.data || {};
+    var entTitle = el("entities-section-title");
+    if (entTitle) entTitle.textContent = isSportsAny ? "Teams, Athletes, and Venues" : "Characters and Entities";
+    var entRole = el("ent-role");
+    if (entRole) entRole.placeholder = isSportsAny ? "Driver, Coach, Club, Circuit" : "Lead, Captain, Mentor";
+    var glSrc = el("gl-source");
+    if (glSrc) glSrc.placeholder = isSportsAny ? "e.g. undercut, Parc Fermé" : "e.g. the One";
+    var regSec = el("registers-section");
+    if (regSec) regSec.classList.toggle("hidden", isSportsAny);
+    var factTitle = el("facts-section-title");
+    if (factTitle) factTitle.textContent = isSportsAny ? "Sports Rules and Notes" : "Lore Fact Cards";
+    var factLbl = el("fact-season-label");
+    if (factLbl) factLbl.textContent = isSportsAny ? "Year (0=All)" : "Season (0=All)";
+    var factSum = el("fact-summary");
+    if (factSum) {
+      factSum.placeholder = isSportsAny
+        ? "Concise rule, roster note, or circuit detail"
+        : "Concise diegetic lore fact";
+    }
+    var cuesArea = el("tr-custom-cues");
+    if (cuesArea) {
+      cuesArea.placeholder = isSportsAny
+        ? "One cue per line, e.g. Max Verstappen dives inside Charles Leclerc at Sainte Dévote."
+        : "One cue per line, e.g. Paul Atreides walked across Arrakis.";
+    }
+    if (!state.domainDefaultsSet) {
+      if (el("ent-type")) el("ent-type").value = isSportsAny ? "athlete" : "person";
+      if (el("fact-cat")) el("fact-cat").value = isSportsAny ? "sports_rule" : "lore";
+      state.domainDefaultsSet = true;
+    }
+    if (!state.langDefaultsSet && data.default_target_lang) {
+      var defTgt = String(data.default_target_lang || "en");
+      var defSrc = String(data.default_source_lang || "en");
+      if (el("gl-src-lang")) el("gl-src-lang").value = defSrc;
+      if (el("gl-tgt-lang")) el("gl-tgt-lang").value = defTgt;
+      if (el("reg-lang")) el("reg-lang").value = defTgt;
+      if (el("tr-target-lang")) el("tr-target-lang").value = defTgt;
+      if (el("enrich-lang")) el("enrich-lang").value = defTgt;
+      if (el("suggest-src-lang")) el("suggest-src-lang").value = defSrc;
+      if (el("suggest-tgt-lang")) el("suggest-tgt-lang").value = defTgt;
+      state.langDefaultsSet = true;
+    }
   }
 
   async function refreshEntries() {
@@ -214,15 +477,24 @@
     el("media-title").textContent = titleText;
 
     var metaParts = [];
-    if (media.year) {
-      metaParts.push(String(media.year));
+    var yearVal = media.year || data.year;
+    if (yearVal) {
+      metaParts.push(String(yearVal));
     }
     if (data.sport) {
       metaParts.push(String(data.sport));
     }
-    var kindLabel = friendlyMediaKind(state.mediaType || media.media_type);
-    if (kindLabel) {
-      metaParts.push(kindLabel);
+    var seasonNum = Number(media.season != null ? media.season : (media.season_number != null ? media.season_number : (data.active_season || 0)));
+    var episodeNum = Number(media.episode != null ? media.episode : (media.episode_number != null ? media.episode_number : 0));
+    if (seasonNum > 0 && episodeNum > 0) {
+      var sPad = seasonNum < 10 ? "0" + seasonNum : String(seasonNum);
+      var ePad = episodeNum < 10 ? "0" + episodeNum : String(episodeNum);
+      metaParts.push("S" + sPad + "E" + ePad);
+    } else {
+      var kindLabel = friendlyMediaKind(state.mediaType || media.media_type);
+      if (kindLabel) {
+        metaParts.push(kindLabel);
+      }
     }
     var metaNode = el("media-meta");
     metaNode.textContent = metaParts.join(", ") || "Per-title memory store";
@@ -232,14 +504,15 @@
 
     var isLeague = isSportsLeagueTarget();
     var isSportEv = isSportsEventTarget();
+    var showLegacyLeagueForm = isLeague && !Boolean(data.host_title_resolved);
     var sportsBar = el("sports-league-bar");
     var leagueMetaForm = el("sports-league-meta-form");
     var eventLinkForm = el("sports-event-link-form");
     if (sportsBar && leagueMetaForm && eventLinkForm) {
-      sportsBar.classList.toggle("hidden", !isLeague && !isSportEv);
-      leagueMetaForm.classList.toggle("hidden", !isLeague);
+      sportsBar.classList.toggle("hidden", !showLegacyLeagueForm && !isSportEv);
+      leagueMetaForm.classList.toggle("hidden", !showLegacyLeagueForm);
       eventLinkForm.classList.toggle("hidden", !isSportEv);
-      if (isLeague) {
+      if (showLegacyLeagueForm) {
         if (document.activeElement !== el("sports-league-name")) {
           el("sports-league-name").value = data.title || media.title || "";
         }
@@ -265,24 +538,61 @@
         lSel.value = data.parent_title_key || "";
       }
     }
-    if ((isLeague || isSportEv) && el("src-thesportsdb") && !state.sourcesPrefSet) {
+    var isSportsAny = isLeague || isSportEv;
+    var tmdbWrap = el("src-tmdb-wrap");
+    var tmdbInput = el("src-tmdb");
+    var tmdbHint = el("src-tmdb-hint");
+    var tsdbWrap = el("src-thesportsdb-wrap");
+    var anilistWrap = el("src-anilist-wrap");
+    var anilistIdWrap = el("enrich-anilist-id-wrap");
+    if (tmdbWrap && tmdbInput) {
+      tmdbWrap.classList.toggle("hidden", isSportsAny);
+      var tmdbReady = Boolean(data.tmdb_configured);
+      tmdbInput.disabled = !tmdbReady;
+      if (!tmdbReady) tmdbInput.checked = false;
+      tmdbWrap.classList.toggle("is-disabled", !tmdbReady);
+      if (tmdbHint) tmdbHint.classList.toggle("hidden", tmdbReady || isSportsAny);
+    }
+    if (tsdbWrap) {
+      tsdbWrap.classList.toggle("hidden", !isSportsAny);
+    }
+    if (anilistWrap) {
+      anilistWrap.classList.toggle("hidden", isSportsAny);
+    }
+    if (anilistIdWrap) {
+      anilistIdWrap.classList.toggle("hidden", isSportsAny);
+    }
+    if (isSportsAny && el("src-thesportsdb") && !state.sourcesPrefSet) {
       el("src-thesportsdb").checked = true;
-      el("src-anilist").checked = false;
+      if (el("src-anilist")) el("src-anilist").checked = false;
+      if (tmdbInput) tmdbInput.checked = false;
+      state.sourcesPrefSet = true;
+    } else if (!isSportsAny && el("src-thesportsdb") && !state.sourcesPrefSet) {
+      el("src-thesportsdb").checked = false;
       state.sourcesPrefSet = true;
     }
 
-    var totalStored =
-      Number(stats.entities_count || 0) +
-      Number(stats.glossary_count || 0) +
-      Number(stats.registers_count || 0) +
-      Number(stats.fact_cards_count || 0);
+    // Compute tab count badges from the currently filtered scope so badges always match visible items.
+    renderScopeBar();
+    applyDomainCopyAndDefaults(isSportsAny);
+
+    var filteredEntCount = ((data.entities || []).filter(function (it) { return matchesSelectedScope(it.season); })).length;
+    var filteredGlCount = ((data.glossary || []).filter(function (it) { return matchesSelectedScope(it.season); })).length;
+    var filteredRegCount = isSportsAny
+      ? 0
+      : ((data.registers || []).filter(function (it) { return matchesSelectedScope(it.season); })).length;
+    var filteredFcCount = ((data.fact_cards || []).filter(function (it) { return matchesSelectedScope(it.season || it.season_from); })).length;
+    var totalStored = filteredEntCount + filteredGlCount + filteredRegCount + filteredFcCount;
     var entitiesBadge = el("entities-badge");
     if (entitiesBadge) {
       entitiesBadge.textContent = String(totalStored);
       entitiesBadge.classList.toggle("hidden", totalStored === 0);
     }
 
-    var pending = Number(stats.pending_review_count || 0);
+    var pending = ((data.review_inbox || []).filter(function (it) {
+      var p = it.payload || {};
+      return matchesSelectedScope(p.season || p.season_from);
+    })).length;
     var inboxBadge = el("inbox-badge");
     inboxBadge.textContent = String(pending);
     inboxBadge.classList.toggle("hidden", pending === 0);
@@ -313,12 +623,8 @@
       driftBanner.classList.add("hidden");
     }
 
-    var isSeries =
-      state.mediaType === "series" ||
-      state.mediaType === "source_group" ||
-      media.media_type === "series";
+    var isSeries = isSeriesOrEpisodeTarget();
     el("prescan-section").classList.toggle("hidden", !isSeries);
-    el("tmdb-season-wrap").classList.toggle("hidden", !isSeries);
 
     if (isSeries) {
       var select = el("prescan-season");
@@ -327,7 +633,9 @@
       var allOpt = make("option", "", "All seasons");
       allOpt.value = "0";
       select.appendChild(allOpt);
-      var seasons = Array.isArray(media.seasons) ? media.seasons : [];
+      var seasons = Array.isArray(data.host_seasons) && data.host_seasons.length
+        ? data.host_seasons
+        : (Array.isArray(data.available_seasons) ? data.available_seasons : []);
       for (var s = 0; s < seasons.length; s++) {
         var opt = make("option", "", "Season " + seasons[s]);
         opt.value = String(seasons[s]);
@@ -345,11 +653,32 @@
 
   function renderEditForm(itemType, item) {
     var box = make("div", "edit-row");
+    var showScope = supportsScopeBar();
+    var isSportsAny = isSportsLeagueTarget() || isSportsEventTarget();
+    function makeSeasonInput(val) {
+      var inp = make("input", "");
+      inp.type = "number";
+      inp.min = "0";
+      inp.max = "2100";
+      inp.style.width = "74px";
+      inp.value = String(Number(val || 0));
+      inp.placeholder = isSportsAny ? "Year (0=All)" : "Season (0=All)";
+      inp.title = isSportsAny ? "Year (0 = All years)" : "Season (0 = All seasons)";
+      return inp;
+    }
     if (itemType === "entity") {
       var nameIn = make("input", "");
       nameIn.type = "text";
       nameIn.value = item.name || "";
       nameIn.maxLength = 60;
+      var typeSel = make("select", "");
+      var types = ["person", "athlete", "team", "venue", "jargon", "place", "org", "faction", "item", "idiom", "other"];
+      for (var t = 0; t < types.length; t++) {
+        var to = make("option", "", types[t]);
+        to.value = types[t];
+        if ((item.entity_type || "person") === types[t]) to.selected = true;
+        typeSel.appendChild(to);
+      }
       var roleIn = make("input", "");
       roleIn.type = "text";
       roleIn.value = item.role || "";
@@ -365,16 +694,22 @@
         }
         gSel.appendChild(o);
       }
+      var entSeasonIn = showScope ? makeSeasonInput(item.season) : null;
       box.appendChild(nameIn);
+      box.appendChild(typeSel);
       box.appendChild(gSel);
       box.appendChild(roleIn);
+      if (entSeasonIn) box.appendChild(entSeasonIn);
       box.appendChild(
         makeButton("Save", "btn-primary", function () {
-          runReview("edit", "entity", item.id, {
+          var payload = {
             name: nameIn.value,
+            entity_type: typeSel.value,
             gender: gSel.value,
             role: roleIn.value,
-          });
+          };
+          if (entSeasonIn) payload.season = parseInt(entSeasonIn.value || "0", 10) || 0;
+          runReview("edit", "entity", item.id, payload);
         })
       );
     } else if (itemType === "glossary") {
@@ -388,6 +723,7 @@
       noteIn.value = item.note || "";
       noteIn.maxLength = 120;
       noteIn.placeholder = "Note";
+      var glSeasonIn = showScope ? makeSeasonInput(item.season) : null;
       var dntLbl = make("label", "checkbox-label");
       var dntBox = make("input", "");
       dntBox.type = "checkbox";
@@ -396,14 +732,17 @@
       dntLbl.appendChild(make("span", "", "DNT"));
       box.appendChild(tgtIn);
       box.appendChild(noteIn);
+      if (glSeasonIn) box.appendChild(glSeasonIn);
       box.appendChild(dntLbl);
       box.appendChild(
         makeButton("Save", "btn-primary", function () {
-          runReview("edit", "glossary", item.id, {
+          var payload = {
             target_term: tgtIn.value,
             note: noteIn.value,
             dnt: dntBox.checked,
-          });
+          };
+          if (glSeasonIn) payload.season = parseInt(glSeasonIn.value || "0", 10) || 0;
+          runReview("edit", "glossary", item.id, payload);
         })
       );
     } else if (itemType === "register") {
@@ -421,29 +760,47 @@
       rNote.type = "text";
       rNote.value = item.note || "";
       rNote.placeholder = "Note";
+      var regSeasonIn = showScope ? makeSeasonInput(item.season) : null;
       box.appendChild(regSel);
       box.appendChild(rNote);
+      if (regSeasonIn) box.appendChild(regSeasonIn);
       box.appendChild(
         makeButton("Save", "btn-primary", function () {
-          runReview("edit", "register", item.id, {
+          var payload = {
             register: regSel.value,
             note: rNote.value,
-          });
+          };
+          if (regSeasonIn) payload.season = parseInt(regSeasonIn.value || "0", 10) || 0;
+          runReview("edit", "register", item.id, payload);
         })
       );
     } else if (itemType === "fact_card") {
+      var catSel = make("select", "");
+      var cats = ["lore", "roster", "sports_rule", "faction", "location", "rule", "arc", "style"];
+      for (var c = 0; c < cats.length; c++) {
+        var co = make("option", "", cats[c]);
+        co.value = cats[c];
+        if ((item.category || "lore") === cats[c]) co.selected = true;
+        catSel.appendChild(co);
+      }
+      var fcSeasonIn = showScope ? makeSeasonInput(item.season || item.season_from) : null;
       var sumIn = make("input", "");
       sumIn.type = "text";
       sumIn.value = item.summary || "";
       sumIn.maxLength = 180;
       sumIn.style.flex = "1";
+      box.appendChild(catSel);
+      if (fcSeasonIn) box.appendChild(fcSeasonIn);
       box.appendChild(sumIn);
       box.appendChild(
         makeButton("Save", "btn-primary", function () {
-          runReview("edit", "fact_card", item.id, {
+          var payload = {
+            category: catSel.value,
             summary: sumIn.value,
             subject_entities: item.subject_entities || [],
-          });
+          };
+          if (fcSeasonIn) payload.season_from = parseInt(fcSeasonIn.value || "0", 10) || 0;
+          runReview("edit", "fact_card", item.id, payload);
         })
       );
     }
@@ -463,7 +820,8 @@
   function renderEntities() {
     var container = el("entities-list");
     clearNode(container);
-    var items = (state.data && state.data.entities) || [];
+    var allItems = (state.data && state.data.entities) || [];
+    var items = allItems.filter(function (it) { return matchesSelectedScope(it.season); });
     el("count-entities").textContent = items.length + " items";
     if (!items.length) {
       container.appendChild(make("div", "list-empty", "No entities stored for this title yet."));
@@ -480,8 +838,8 @@
         var main = make("div", "row-main");
         main.appendChild(make("div", "row-primary", item.name));
         var details = [];
-        if (item.entity_type) details.push(item.entity_type);
-        if (item.gender) details.push(item.gender);
+        if (item.entity_type) details.push(formatEntityType(item.entity_type));
+        if (item.gender) details.push(formatGender(item.gender));
         if (item.role) details.push(item.role);
         if (item.aliases && item.aliases.length > 1) {
           var aliasNames = [];
@@ -498,9 +856,11 @@
         }
         var badges = make("div", "badge-row");
         if (item.inherited) badges.appendChild(makeBadge("League", "inherited"));
-        badges.appendChild(makeBadge(item.trust_tier, item.trust_tier));
+        var entScope = formatScopePill(item.season);
+        if (entScope) badges.appendChild(makeBadge(entScope, "scope"));
+        badges.appendChild(makeBadge(formatTrustTier(item.trust_tier), item.trust_tier));
         if (item.provenance && item.provenance.source_kind) {
-          badges.appendChild(makeBadge(item.provenance.source_kind, ""));
+          badges.appendChild(makeBadge(formatSourceKind(item.provenance.source_kind), ""));
         }
         main.appendChild(badges);
 
@@ -528,7 +888,8 @@
   function renderGlossary() {
     var container = el("glossary-list");
     clearNode(container);
-    var items = (state.data && state.data.glossary) || [];
+    var allItems = (state.data && state.data.glossary) || [];
+    var items = allItems.filter(function (it) { return matchesSelectedScope(it.season); });
     el("count-glossary").textContent = items.length + " items";
     if (!items.length) {
       container.appendChild(make("div", "list-empty", "No glossary rules stored yet."));
@@ -552,9 +913,11 @@
 
         var badges = make("div", "badge-row");
         if (item.inherited) badges.appendChild(makeBadge("League", "inherited"));
-        badges.appendChild(makeBadge(item.trust_tier, item.trust_tier));
+        var glScope = formatScopePill(item.season);
+        if (glScope) badges.appendChild(makeBadge(glScope, "scope"));
+        badges.appendChild(makeBadge(formatTrustTier(item.trust_tier), item.trust_tier));
         if (item.dnt) badges.appendChild(makeBadge("DNT", ""));
-        if (item.provenance && item.provenance.source_kind) badges.appendChild(makeBadge(item.provenance.source_kind, ""));
+        if (item.provenance && item.provenance.source_kind) badges.appendChild(makeBadge(formatSourceKind(item.provenance.source_kind), ""));
         main.appendChild(badges);
 
         var actions = make("div", "row-actions");
@@ -579,7 +942,8 @@
   function renderRegisters() {
     var container = el("registers-list");
     clearNode(container);
-    var items = (state.data && state.data.registers) || [];
+    var allItems = (state.data && state.data.registers) || [];
+    var items = allItems.filter(function (it) { return matchesSelectedScope(it.season); });
     el("count-registers").textContent = items.length + " items";
     if (!items.length) {
       container.appendChild(make("div", "list-empty", "No pairwise address register rules stored yet."));
@@ -600,16 +964,21 @@
         main.appendChild(make("div", "row-secondary", sub.join(", ")));
 
         var badges = make("div", "badge-row");
-        badges.appendChild(makeBadge(item.trust_tier, item.trust_tier));
+        if (item.inherited) badges.appendChild(makeBadge("League", "inherited"));
+        var regScope = formatScopePill(item.season);
+        if (regScope) badges.appendChild(makeBadge(regScope, "scope"));
+        badges.appendChild(makeBadge(formatTrustTier(item.trust_tier), item.trust_tier));
         main.appendChild(badges);
 
         var actions = make("div", "row-actions");
-        if (item.trust_tier !== "pinned") {
-          actions.appendChild(makeButton("Pin", "btn-secondary", function () { runReview("pin", "register", item.id); }));
+        if (!item.inherited) {
+          if (item.trust_tier !== "pinned") {
+            actions.appendChild(makeButton("Pin", "btn-secondary", function () { runReview("pin", "register", item.id); }));
+          }
+          actions.appendChild(makeButton("Edit", "btn-secondary", function () { state.editing = { type: "register", id: item.id }; renderAll(); }));
+          actions.appendChild(makeButton("Ban", "btn-secondary", function () { runReview("ban", "register", item.id); }));
+          actions.appendChild(makeButton("Delete", "btn-secondary", function () { runReview("delete", "register", item.id); }));
         }
-        actions.appendChild(makeButton("Edit", "btn-secondary", function () { state.editing = { type: "register", id: item.id }; renderAll(); }));
-        actions.appendChild(makeButton("Ban", "btn-secondary", function () { runReview("ban", "register", item.id); }));
-        actions.appendChild(makeButton("Delete", "btn-secondary", function () { runReview("delete", "register", item.id); }));
 
         row.appendChild(main);
         row.appendChild(actions);
@@ -621,7 +990,8 @@
   function renderFactCards() {
     var container = el("facts-list");
     clearNode(container);
-    var items = (state.data && state.data.fact_cards) || [];
+    var allItems = (state.data && state.data.fact_cards) || [];
+    var items = allItems.filter(function (it) { return matchesSelectedScope(it.season || it.season_from); });
     el("count-facts").textContent = items.length + " items";
     if (!items.length) {
       container.appendChild(make("div", "list-empty", "No lore Fact Cards stored yet."));
@@ -638,23 +1008,25 @@
         var main = make("div", "row-main");
         main.appendChild(make("div", "row-primary", item.summary));
         var badges = make("div", "badge-row");
-        badges.appendChild(makeBadge(item.trust_tier, item.trust_tier));
-        badges.appendChild(makeBadge(item.category, ""));
-        if (item.season_from) {
-          badges.appendChild(makeBadge("S" + String(item.season_from).padStart(2, "0") + "+", ""));
-        }
+        if (item.inherited) badges.appendChild(makeBadge("League", "inherited"));
+        var fcScope = formatScopePill(item.season || item.season_from);
+        if (fcScope) badges.appendChild(makeBadge(fcScope, "scope"));
+        badges.appendChild(makeBadge(formatTrustTier(item.trust_tier), item.trust_tier));
+        badges.appendChild(makeBadge(titleCaseToken(item.category), ""));
         if (item.provenance && item.provenance.source_kind) {
-          badges.appendChild(makeBadge(item.provenance.source_kind, ""));
+          badges.appendChild(makeBadge(formatSourceKind(item.provenance.source_kind), ""));
         }
         main.appendChild(badges);
 
         var actions = make("div", "row-actions");
-        if (item.trust_tier !== "pinned") {
-          actions.appendChild(makeButton("Pin", "btn-secondary", function () { runReview("pin", "fact_card", item.id); }));
+        if (!item.inherited) {
+          if (item.trust_tier !== "pinned") {
+            actions.appendChild(makeButton("Pin", "btn-secondary", function () { runReview("pin", "fact_card", item.id); }));
+          }
+          actions.appendChild(makeButton("Edit", "btn-secondary", function () { state.editing = { type: "fact_card", id: item.id }; renderAll(); }));
+          actions.appendChild(makeButton("Ban", "btn-secondary", function () { runReview("ban", "fact_card", item.id); }));
+          actions.appendChild(makeButton("Delete", "btn-secondary", function () { runReview("delete", "fact_card", item.id); }));
         }
-        actions.appendChild(makeButton("Edit", "btn-secondary", function () { state.editing = { type: "fact_card", id: item.id }; renderAll(); }));
-        actions.appendChild(makeButton("Ban", "btn-secondary", function () { runReview("ban", "fact_card", item.id); }));
-        actions.appendChild(makeButton("Delete", "btn-secondary", function () { runReview("delete", "fact_card", item.id); }));
 
         row.appendChild(main);
         row.appendChild(actions);
@@ -666,7 +1038,11 @@
   function renderInbox() {
     var container = el("inbox-list");
     clearNode(container);
-    var items = (state.data && state.data.review_inbox) || [];
+    var allItems = (state.data && state.data.review_inbox) || [];
+    var items = allItems.filter(function (it) {
+      var p = it.payload || {};
+      return matchesSelectedScope(p.season || p.season_from);
+    });
     el("count-inbox").textContent = items.length + " pending";
     if (!items.length) {
       container.appendChild(make("div", "list-empty", "No pending candidates in Review Inbox."));
@@ -675,13 +1051,27 @@
     for (var i = 0; i < items.length; i++) {
       (function (item) {
         var row = make("div", "list-row");
+        var inboxPayload = item.payload || {};
+        if (isEditing("inbox_" + item.item_type, item.id)) {
+          row.appendChild(renderEditForm(item.item_type, inboxPayload));
+          container.appendChild(row);
+          return;
+        }
         var main = make("div", "row-main");
         main.appendChild(make("div", "row-primary", item.summary));
+        if (inboxPayload.note) {
+          main.appendChild(make("div", "row-secondary", inboxPayload.note));
+        }
         var badges = make("div", "badge-row");
-        badges.appendChild(makeBadge(item.item_type, ""));
+        var inboxScope = formatScopePill(inboxPayload.season || inboxPayload.season_from);
+        if (inboxScope) badges.appendChild(makeBadge(inboxScope, "scope"));
+        badges.appendChild(makeBadge(titleCaseToken(item.item_type), ""));
+        if (inboxPayload.dnt || inboxPayload.do_not_translate) {
+          badges.appendChild(makeBadge("DNT", "dnt"));
+        }
         var prov = item.provenance || {};
-        if (prov.origin) badges.appendChild(makeBadge(prov.origin, ""));
-        if (prov.source_kind) badges.appendChild(makeBadge(prov.source_kind, ""));
+        if (prov.origin) badges.appendChild(makeBadge(titleCaseToken(prov.origin), ""));
+        if (prov.source_kind) badges.appendChild(makeBadge(formatSourceKind(prov.source_kind), ""));
         if (prov.model_id) badges.appendChild(makeBadge(prov.model_id, ""));
         if (prov.stale) badges.appendChild(makeBadge("Stale", "stale"));
         main.appendChild(badges);
@@ -690,6 +1080,12 @@
         actions.appendChild(
           makeButton("Approve", "btn-primary", function () {
             runReview("approve", item.item_type, item.id);
+          })
+        );
+        actions.appendChild(
+          makeButton("Edit", "btn-secondary", function () {
+            state.editing = { type: "inbox_" + item.item_type, id: item.id };
+            renderAll();
           })
         );
         actions.appendChild(
@@ -716,20 +1112,31 @@
     var aiAvail = Boolean(data.ai_available && conns.length > 0);
 
     var isLeague = isSportsLeagueTarget();
+    var isContainer = isContainerTarget();
     var leagueNote = el("tr-league-note");
     if (leagueNote) {
-      leagueNote.classList.toggle("hidden", !isLeague);
+      leagueNote.classList.toggle("hidden", !isContainer);
+      var noteTitle = el("tr-container-note-title");
+      var noteText = el("tr-container-note-text");
+      if (noteTitle && noteText) {
+        if (isLeague) {
+          noteTitle.textContent = "League memory scope";
+          noteText.textContent = "Subtitle translation runs on individual sports event rows. You can preview this league's Context Pack below using optional sample cues.";
+        } else {
+          noteTitle.textContent = "Series memory scope";
+          noteText.textContent = "Subtitle translation runs on individual episode rows. You can preview this series's Context Pack below using optional sample cues.";
+        }
+      }
     }
-    el("tr-no-ai-banner").classList.toggle("hidden", aiAvail || isLeague);
-    el("tr-ai-status").textContent = isLeague
-      ? "Preview only (league)"
+    el("tr-no-ai-banner").classList.toggle("hidden", aiAvail || isContainer);
+    el("tr-ai-status").textContent = isContainer
+      ? (isLeague ? "Preview only (league)" : "Preview only (series)")
       : aiAvail
         ? conns.length + (conns.length === 1 ? " AI connection" : " AI connections")
         : "No AI connection";
-    el("btn-tr-run").disabled = !aiAvail || isLeague;
+    syncTranslateButtonState();
 
     var subSel = el("tr-source-sub");
-    var prevSub = subSel.value;
     clearNode(subSel);
     if (subs.length === 0) {
       var noneOpt = make("option", "", "No external subtitle indexed");
@@ -746,9 +1153,7 @@
         opt.value = String(i);
         subSel.appendChild(opt);
       }
-      if (prevSub && Number(prevSub) < subs.length) {
-        subSel.value = prevSub;
-      }
+      syncSourceSubSelection();
     }
 
     var connSel = el("tr-connection");
@@ -798,6 +1203,220 @@
         modelSel.value = prevModel;
       }
     }
+    var sugConnSel = el("suggest-connection");
+    var sugBtn = el("btn-suggest-glossary");
+    var sugHint = el("suggest-no-ai-hint");
+    if (sugConnSel) {
+      var prevSugConn = sugConnSel.value;
+      clearNode(sugConnSel);
+      if (!aiAvail) {
+        var noSugOpt = make("option", "", "No AI connections available");
+        noSugOpt.value = "";
+        sugConnSel.appendChild(noSugOpt);
+        sugConnSel.disabled = true;
+      } else {
+        sugConnSel.disabled = false;
+        var defSugOpt = make("option", "", "Host default AI connection");
+        defSugOpt.value = "";
+        sugConnSel.appendChild(defSugOpt);
+        for (var sc = 0; sc < conns.length; sc++) {
+          var sConn = conns[sc];
+          var scOpt = make("option", "", sConn.label || sConn.model || sConn.id);
+          scOpt.value = String(sConn.id || "");
+          sugConnSel.appendChild(scOpt);
+        }
+        if (prevSugConn) sugConnSel.value = prevSugConn;
+      }
+    }
+    if (sugBtn) sugBtn.disabled = !aiAvail;
+    if (sugHint) sugHint.classList.toggle("hidden", aiAvail);
+  }
+
+  var ISO3_TO_2 = {
+    eng: "en", hun: "hu", fra: "fr", fre: "fr", deu: "de", ger: "de",
+    spa: "es", ita: "it", por: "pt", rus: "ru", jpn: "ja", kor: "ko",
+    zho: "zh", chi: "zh", pol: "pl", nld: "nl", dut: "nl", ces: "cs",
+    cze: "cs", slk: "sk", slo: "sk", ron: "ro", rum: "ro", tur: "tr",
+    ara: "ar", ukr: "uk", swe: "sv", nor: "no", dan: "da", fin: "fi",
+    ell: "el", gre: "el", heb: "he", hin: "hi", vie: "vi", tha: "th",
+    ind: "id", hrv: "hr", srp: "sr", bul: "bg", cat: "ca",
+  };
+
+  function normalizeBaseLang(code) {
+    var raw = String(code || "").trim().toLowerCase().replace(/_/g, "-");
+    if (!raw) return "";
+    var base = raw.split("-")[0];
+    return ISO3_TO_2[base] || base;
+  }
+
+  function subKey(s) {
+    if (!s) return "";
+    return [
+      s.path || "",
+      s.id !== undefined && s.id !== null ? String(s.id) : "",
+      normalizeBaseLang(s.language || ""),
+      s.hi ? "1" : "0",
+      s.forced ? "1" : "0",
+      s.format || "",
+    ].join("|");
+  }
+
+  function syncTranslateButtonState() {
+    var btn = el("btn-tr-run");
+    if (!btn) return;
+    var data = state.data || {};
+    var conns = Array.isArray(data.ai_connections) ? data.ai_connections : [];
+    var aiAvail = Boolean(data.ai_available && conns.length > 0);
+    btn.disabled = Boolean(state.translateBusy) || !aiAvail || isContainerTarget();
+  }
+
+  function syncSourceSubSelection() {
+    var subSel = el("tr-source-sub");
+    if (!subSel) return;
+    var data = state.data || {};
+    var subs = Array.isArray(data.subtitles) ? data.subtitles : [];
+    if (!subs.length) return;
+    if (state.userPickedSourceSubKey) {
+      for (var i = 0; i < subs.length; i++) {
+        if (subKey(subs[i]) === state.userPickedSourceSubKey) {
+          subSel.value = String(i);
+          return;
+        }
+      }
+      state.userPickedSourceSubKey = "";
+    }
+    var tgtLangBase = normalizeBaseLang(el("tr-target-lang") ? el("tr-target-lang").value : "");
+    var mediaOrigLang = normalizeBaseLang(
+      (data.media && (data.media.original_language || data.media.source_lang)) || ""
+    );
+    subSel.value = String(pickDefaultSourceSubIndex(subs, tgtLangBase, mediaOrigLang));
+  }
+
+  function pickDefaultSourceSubIndex(subs, targetLangBase, mediaOrigLang) {
+    if (!Array.isArray(subs) || !subs.length) return 0;
+    var bestIdx = 0;
+    var bestScore = -1000;
+    for (var i = 0; i < subs.length; i++) {
+      var s = subs[i] || {};
+      var lang = normalizeBaseLang(s.language || "");
+      var score = 0;
+      if (targetLangBase && lang && lang !== targetLangBase) {
+        score += 100;
+      } else if (targetLangBase && lang === targetLangBase) {
+        score -= 100;
+      }
+      if (mediaOrigLang && lang === mediaOrigLang) {
+        score += 30;
+      } else if (lang === "en") {
+        score += 20;
+      }
+      if (!s.hi) score += 5;
+      if (!s.forced) score += 5;
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  }
+
+  function setTranslateProgress(visible, text, pct) {
+    state.translateBusy = Boolean(visible);
+    var box = el("tr-job-status");
+    if (box) {
+      box.classList.toggle("hidden", !visible);
+      if (visible) {
+        var clamped = Math.max(5, Math.min(100, Math.round(Number(pct) || 0)));
+        el("tr-job-text").textContent = text || "Translating...";
+        el("tr-job-pct").textContent = clamped + "%";
+        el("tr-job-fill").style.width = clamped + "%";
+      }
+    }
+    syncTranslateButtonState();
+  }
+
+  function showTranslateOutcome(res, fallbackTargetLang) {
+    if (!res || res.ok === false) {
+      showFeedback("Translation failed: " + ((res && res.error) || "unknown error"), "error");
+      return;
+    }
+    var msg =
+      "Translated " + (res.cue_count || 0) + " cues into " + (res.target_lang || fallbackTargetLang || "") +
+      (res.model ? " via " + res.model : "") +
+      (res.written ? " (saved to disk)." : " (preview only).");
+    if (res.extraction && res.extraction.added) {
+      var ex = res.extraction.added;
+      var totalEx = (ex.entities || 0) + (ex.glossary || 0) + (ex.registers || 0) + (ex.fact_cards || 0);
+      if (totalEx > 0) {
+        msg += " Quarantined " + totalEx + " new candidate(s) in Review Inbox.";
+      }
+    }
+    hideFeedback();
+    el("tr-result-text").textContent = msg;
+    el("tr-result-box").classList.remove("hidden");
+    if (state.bridge && typeof state.bridge.toast === "function") {
+      state.bridge.toast(msg, "success", "Context Memory");
+    }
+  }
+
+  async function pollTranslateJob(jobId, runId, fallbackTargetLang) {
+    var gen = state.pollGeneration;
+    setTranslateProgress(true, "Translating (Job #" + jobId + "): queued...", 5);
+    var attempts = 0;
+    var consecutiveErrors = 0;
+    while (attempts < 1200) {
+      if (state.pollGeneration !== gen) {
+        setTranslateProgress(false);
+        return;
+      }
+      attempts += 1;
+      await new Promise(function (resolve) { setTimeout(resolve, 1000); });
+      if (state.pollGeneration !== gen) {
+        setTranslateProgress(false);
+        return;
+      }
+      var st = null;
+      try {
+        st = await callRpc("job_status", { job_id: jobId, run_id: runId });
+        consecutiveErrors = 0;
+      } catch (_pollErr) {
+        consecutiveErrors += 1;
+        if (consecutiveErrors >= 5) {
+          setTranslateProgress(false);
+          showFeedback("Lost connection while polling translation job #" + jobId + ". Check the Jobs drawer.", "warning");
+          return;
+        }
+        continue;
+      }
+      var prog = st && st.progress;
+      var pct = 10;
+      if (typeof prog === "number") {
+        pct = prog <= 1 ? Math.round(prog * 100) : Math.round(prog);
+      } else if (prog && typeof prog.fraction === "number") {
+        pct = Math.round(prog.fraction * 100);
+      } else if (st && st.status === "running") {
+        pct = Math.min(90, 15 + Math.floor(attempts / 3) * 5);
+      }
+      var label = "Translating (Job #" + jobId + "): " + ((st && st.message) || (st && st.status) || "running");
+      setTranslateProgress(true, label, pct);
+      if (st && st.terminal) {
+        setTranslateProgress(false);
+        var stLow = String(st.status || "").toLowerCase();
+        if (stLow === "cancelled" || stLow === "canceled") {
+          showFeedback("Translation job #" + jobId + " was cancelled.", "warning");
+        } else if (st.result) {
+          showTranslateOutcome(st.result, fallbackTargetLang);
+        } else if (st.error) {
+          showFeedback("Translation job #" + jobId + " failed: " + st.error, "error");
+        } else {
+          showFeedback("Translation job #" + jobId + " finished with no summary.", "warning");
+        }
+        await refreshEntries();
+        return;
+      }
+    }
+    setTranslateProgress(false);
+    showFeedback("Translation job #" + jobId + " is still running in the Jobs drawer.", "warning");
   }
 
   async function loadModelsForConnection(connectionId) {
@@ -822,11 +1441,14 @@
     var subIdx = el("tr-source-sub").value;
     var targetLang = el("tr-target-lang").value.trim();
     var payload = {
-      target_lang: targetLang || "hu",
+      target_lang: targetLang || "en",
       dry_run: Boolean(dryRun),
       write: !dryRun,
       extract_candidates: !dryRun && el("tr-extract").checked,
     };
+    if (state.selectedScope > 0) {
+      payload.season = state.selectedScope;
+    }
     var connId = el("tr-connection").value;
     if (connId) {
       payload.connection_id = connId;
@@ -868,7 +1490,8 @@
         fields: fields || {},
       });
       if (res && res.ok === false) {
-        showFeedback("Action rejected: " + (res.error || "invalid input"), "error");
+        var rejReason = (res.error || (res.updated && res.updated.error)) || "invalid input";
+        showFeedback("Action rejected: " + rejReason, "error");
         return;
       }
       state.editing = null;
@@ -904,20 +1527,36 @@
       (function (cand) {
         var row = make("div", "list-row");
         var main = make("div", "row-main");
-        var label = cand.title_english || cand.title_romaji || cand.title_native || ("ID " + cand.anilist_id);
+        var isWikidata = cand.source === "wikidata" || (cand.external_id && !cand.anilist_id);
+        var label;
+        var meta = [];
+        var actions = make("div", "row-actions");
+        if (isWikidata) {
+          var qid = String(cand.external_id || "").trim();
+          label = cand.title || qid;
+          if (cand.description) meta.push(String(cand.description));
+          if (qid) meta.push("Wikidata " + qid);
+          actions.appendChild(
+            makeButton("Use " + (qid || "match"), "btn-primary", function () {
+              wrap.classList.add("hidden");
+              runEnrich({ wikidataQid: qid, confirmFuzzy: true });
+            })
+          );
+        } else {
+          label = cand.title_english || cand.title_romaji || cand.title_native || ("ID " + cand.anilist_id);
+          meta = [cand.format || "", cand.year ? String(cand.year) : "", cand.episodes ? cand.episodes + " eps" : ""].filter(Boolean);
+          actions.appendChild(
+            makeButton("Use ID " + cand.anilist_id, "btn-primary", function () {
+              el("enrich-anilist-id").value = String(cand.anilist_id);
+              wrap.classList.add("hidden");
+              runEnrich({ anilistId: cand.anilist_id, confirmFuzzy: true });
+            })
+          );
+        }
         main.appendChild(make("div", "row-primary", label));
-        var meta = [cand.format || "", cand.year ? String(cand.year) : "", cand.episodes ? cand.episodes + " eps" : ""].filter(Boolean);
         if (meta.length) {
           main.appendChild(make("div", "row-secondary", meta.join(", ")));
         }
-        var actions = make("div", "row-actions");
-        actions.appendChild(
-          makeButton("Use ID " + cand.anilist_id, "btn-primary", function () {
-            el("enrich-anilist-id").value = String(cand.anilist_id);
-            wrap.classList.add("hidden");
-            runEnrich(cand.anilist_id, true);
-          })
-        );
         row.appendChild(main);
         row.appendChild(actions);
         list.appendChild(row);
@@ -925,46 +1564,346 @@
     }
   }
 
-  async function runEnrich(explicitAnilistId, confirmFuzzy) {
+  function formatEnrichWarning(code) {
+    if (code === "sports_missing_league_title") {
+      return "Set a League name above before enriching.";
+    }
+    if (code === "sports_event_missing_league_title") {
+      return "Link this event to a parent league with a title before enriching.";
+    }
+    if (code === "thesportsdb_current_roster_only") {
+      return "TheSportsDB only provides current-year rosters; teams were tagged with the current year.";
+    }
+    if (code === "tmdb_api_key_missing") {
+      return "TMDB is disabled or missing an API key in External Context Sources settings.";
+    }
+    if (code === "context_sources_unavailable") {
+      return "External Context Sources plugin is not enabled.";
+    }
+    if (code === "wikidata_no_exact_id_match" || code === "wikidata_sports_not_found") {
+      return "Wikidata found no matching entry for this title.";
+    }
+    if (code === "thesportsdb_not_found") {
+      return "TheSportsDB found no teams for this league name.";
+    }
+    if (code === "anilist_no_match") {
+      return "AniList found no matching anime for this title.";
+    }
+    if (
+      code === "glossary_page_not_found" ||
+      code === "glossary_not_found" ||
+      code === "glossary_parse_empty" ||
+      code === "glossary_page_empty"
+    ) {
+      return "No matching Wikipedia glossary page was found for this title or sport.";
+    }
+    if (code === "glossary_missing_title" || code === "glossary_missing_query") {
+      return "Set a title or sport name before looking up Wikipedia glossaries.";
+    }
+    return String(code || "");
+  }
+
+  function setEnrichProgress(visible, text, pct) {
+    var box = el("enrich-job-status");
+    var btn = el("btn-enrich");
+    if (!box) return;
+    box.classList.toggle("hidden", !visible);
+    if (btn) btn.disabled = Boolean(visible);
+    if (visible) {
+      var clamped = Math.max(5, Math.min(100, Math.round(Number(pct) || 0)));
+      el("enrich-job-text").textContent = text || "Enriching...";
+      el("enrich-job-pct").textContent = clamped + "%";
+      el("enrich-job-fill").style.width = clamped + "%";
+    }
+  }
+
+  function showEnrichOutcome(res) {
+    if (res && Array.isArray(res.fuzzy_candidates) && res.fuzzy_candidates.length) {
+      renderFuzzyCandidates(res.fuzzy_candidates);
+      showFeedback("Confirm a match below to continue.", "warning");
+      return;
+    }
+    renderFuzzyCandidates([]);
+    var added = (res && (res.added || res.ingested)) || {};
+    var dedup = (res && res.deduplicated) || {};
+    var addedE = Number(added.entities || 0);
+    var addedG = Number(added.glossary || 0);
+    var addedF = Number(added.fact_cards || 0);
+    var totalAdded = addedE + addedG + addedF;
+    var totalDedup =
+      Number(dedup.entities || 0) +
+      Number(dedup.glossary || 0) +
+      Number(dedup.fact_cards || 0);
+
+    var perSourceParts = [];
+    var ps = (res && res.per_source) || {};
+    var psKeys = Object.keys(ps);
+    for (var i = 0; i < psKeys.length; i++) {
+      var k = psKeys[i];
+      var s = ps[k] || {};
+      var hits = Number(s.entities || 0) + Number(s.glossary || 0) + Number(s.fact_cards || 0);
+      perSourceParts.push(k + ": " + hits);
+    }
+    var srcSuffix = perSourceParts.length ? " (" + perSourceParts.join(", ") + ")" : "";
+    var rawWarns = Array.isArray(res && res.warnings) ? res.warnings : [];
+    var warnMsgs = rawWarns
+      .filter(function (w) { return w !== "wikimedia_spoiler_notice"; })
+      .map(formatEnrichWarning)
+      .filter(Boolean);
+
+    if (!res || res.ok === false) {
+      var errText = (res && res.error ? formatEnrichWarning(res.error) : "") || warnMsgs.join(" ") || "Enrichment failed.";
+      showFeedback(errText, "error");
+      return;
+    }
+    if (totalAdded > 0) {
+      var msg =
+        "Added " +
+        plural(addedE, "entity", "entities") + ", " +
+        plural(addedG, "glossary term", "glossary terms") + ", " +
+        plural(addedF, "fact card", "fact cards") +
+        srcSuffix + ".";
+      if (totalDedup > 0) {
+        msg += " " + totalDedup + " already stored.";
+      }
+      if (warnMsgs.length) {
+        msg += " Notes: " + warnMsgs.join(" ");
+      }
+      showFeedback(msg, "success");
+      return;
+    }
+    if (totalDedup > 0) {
+      showFeedback(
+        "No new entries added: all " + totalDedup + " matched item(s) are already stored" + srcSuffix + ".",
+        "warning"
+      );
+      return;
+    }
+    var reason = warnMsgs.length ? warnMsgs.join(" ") : "No matching entries returned by selected sources" + srcSuffix + ".";
+    showFeedback("Enrichment returned 0 items. " + reason, "warning");
+  }
+
+  async function pollEnrichJob(jobId, runId) {
+    var gen = state.pollGeneration;
+    setEnrichProgress(true, "Enriching (Job #" + jobId + "): queued...", 15);
+    var attempts = 0;
+    while (attempts < 90) {
+      if (state.pollGeneration !== gen) {
+        setEnrichProgress(false);
+        return;
+      }
+      attempts += 1;
+      await new Promise(function (resolve) { setTimeout(resolve, 700); });
+      if (state.pollGeneration !== gen) {
+        setEnrichProgress(false);
+        return;
+      }
+      var st = await callRpc("job_status", { job_id: jobId, run_id: runId });
+      var prog = st && st.progress;
+      var pct = 25;
+      if (typeof prog === "number") {
+        pct = prog <= 1 ? Math.round(prog * 100) : Math.round(prog);
+      } else if (prog && typeof prog.fraction === "number") {
+        pct = Math.round(prog.fraction * 100);
+      } else if (st && st.status === "running") {
+        pct = Math.min(85, 20 + attempts * 8);
+      }
+      var label = "Enriching (Job #" + jobId + "): " + ((st && st.message) || (st && st.status) || "running");
+      setEnrichProgress(true, label, pct);
+      if (st && st.terminal) {
+        await refreshEntries();
+        setEnrichProgress(false);
+        if (st.result) {
+          showEnrichOutcome(st.result);
+        } else if (st.error) {
+          showFeedback("Enrichment job #" + jobId + " failed: " + st.error, "error");
+        } else {
+          showFeedback("Enrichment job #" + jobId + " finished with no summary.", "warning");
+        }
+        return;
+      }
+    }
+    setEnrichProgress(false);
+    showFeedback("Enrichment job #" + jobId + " is still running in the Jobs drawer.", "warning");
+  }
+
+  async function runEnrich(opts) {
+    var options = opts && typeof opts === "object" ? opts : {};
+    var explicitAnilistId = options.anilistId || null;
+    var explicitWikidataQid = options.wikidataQid ? String(options.wikidataQid).trim() : "";
+    var confirmFuzzy = Boolean(options.confirmFuzzy);
+    var isSportsAny = isSportsLeagueTarget() || isSportsEventTarget();
     var sources = [];
-    if (el("src-wikidata").checked) sources.push("wikidata");
-    if (el("src-thesportsdb") && el("src-thesportsdb").checked) sources.push("thesportsdb");
-    if (el("src-anilist").checked) sources.push("anilist");
-    if (el("src-wikimedia").checked) sources.push("wikimedia");
+    if (el("src-wikidata") && el("src-wikidata").checked) sources.push("wikidata");
+    if (!isSportsAny && el("src-tmdb") && !el("src-tmdb").disabled && el("src-tmdb").checked) sources.push("tmdb");
+    if (isSportsAny && el("src-thesportsdb") && el("src-thesportsdb").checked) sources.push("thesportsdb");
+    if (!isSportsAny && el("src-anilist") && el("src-anilist").checked) sources.push("anilist");
+    if (el("src-wikimedia") && el("src-wikimedia").checked) sources.push("wikimedia");
+    if (el("src-glossary") && el("src-glossary").checked) sources.push("glossary");
     if (!sources.length) {
       showFeedback("Select at least one external source.", "warning");
       return;
     }
-    var rawId = explicitAnilistId || (el("enrich-anilist-id").value ? parseInt(el("enrich-anilist-id").value, 10) : null);
+    var rawId = explicitAnilistId || (el("enrich-anilist-id") && el("enrich-anilist-id").value ? parseInt(el("enrich-anilist-id").value, 10) : null);
     var payload = {
-      action: "enrich",
       sources: sources,
       target_lang: el("enrich-lang").value.trim(),
-      include_wikimedia_prose: el("src-wikimedia").checked,
-      confirm_fuzzy: Boolean(confirmFuzzy),
+      include_wikimedia_prose: Boolean(el("src-wikimedia") && el("src-wikimedia").checked),
+      confirm_fuzzy: confirmFuzzy,
     };
     if (rawId) {
       payload.anilist_id = rawId;
     }
+    if (explicitWikidataQid) {
+      payload.wikidata_qid = explicitWikidataQid;
+    }
+    if (state.selectedScope > 0) {
+      payload.season = state.selectedScope;
+    }
     try {
-      var res = await callRpc("ingest", payload);
-      if (res && Array.isArray(res.fuzzy_candidates) && res.fuzzy_candidates.length) {
-        renderFuzzyCandidates(res.fuzzy_candidates);
-        showFeedback("Confirm an AniList match below to continue.", "warning");
-      } else {
-        renderFuzzyCandidates([]);
-        var ing = (res && res.ingested) || {};
-        showFeedback(
-          "External enrichment finished: " +
-            (ing.entities || 0) + " entities, " +
-            (ing.glossary || 0) + " glossary, " +
-            (ing.fact_cards || 0) + " fact cards.",
-          res && res.ok ? "success" : "warning"
-        );
+      setEnrichProgress(true, "Starting enrichment...", 10);
+      var res = await callRpc("enrich", payload);
+      if (res && res.queued && res.job_id) {
+        await pollEnrichJob(res.job_id, res.run_id || "");
+        return;
       }
+      setEnrichProgress(false);
+      showEnrichOutcome(res);
       await refreshEntries();
     } catch (err) {
+      setEnrichProgress(false);
       showFeedback("External enrichment failed: " + (err.message || String(err)), "error");
+    }
+  }
+
+  function setSuggestProgress(visible, text, pct) {
+    var box = el("suggest-job-status");
+    var btn = el("btn-suggest-glossary");
+    if (!box) return;
+    box.classList.toggle("hidden", !visible);
+    if (btn) btn.disabled = Boolean(visible);
+    if (visible) {
+      var clamped = Math.max(5, Math.min(100, Math.round(Number(pct) || 0)));
+      el("suggest-job-text").textContent = text || "Suggesting glossary terms...";
+      el("suggest-job-pct").textContent = clamped + "%";
+      el("suggest-job-fill").style.width = clamped + "%";
+    }
+  }
+
+  function formatSuggestError(code) {
+    if (code === "same_source_and_target_lang") {
+      return "Source language and target language must be different.";
+    }
+    if (code === "no_ai_connection" || code === "ai_transform_unavailable") {
+      return "No AI Subtitle Translator connection is available.";
+    }
+    if (code === "missing_language") {
+      return "Enter both source and target language codes (for example, en and hu).";
+    }
+    if (code === "invalid_suggestion_json") {
+      return "AI returned an unexpected format. Try again or pick another model.";
+    }
+    return String(code || "Glossary suggestion failed.");
+  }
+
+  function showSuggestOutcome(res) {
+    if (!res || res.ok === false) {
+      showFeedback(formatSuggestError(res && res.error), "error");
+      return;
+    }
+    var added = Number(res.added || 0);
+    var dedup = Number(res.deduplicated || 0);
+    if (added > 0) {
+      var msg = "Added " + plural(added, "glossary candidate", "glossary candidates") + " to Review Inbox";
+      if (dedup > 0) msg += " (" + dedup + " already stored)";
+      msg += ".";
+      showFeedback(msg, "success");
+      return;
+    }
+    if (dedup > 0) {
+      showFeedback("No new glossary candidates added: all " + dedup + " suggested term(s) are already stored.", "warning");
+      return;
+    }
+    showFeedback("AI returned 0 new glossary candidates.", "warning");
+  }
+
+  async function pollSuggestJob(jobId, runId) {
+    var gen = state.pollGeneration;
+    setSuggestProgress(true, "Suggesting glossary (Job #" + jobId + "): queued...", 15);
+    var attempts = 0;
+    while (attempts < 90) {
+      if (state.pollGeneration !== gen) {
+        setSuggestProgress(false);
+        return;
+      }
+      attempts += 1;
+      await new Promise(function (resolve) { setTimeout(resolve, 700); });
+      if (state.pollGeneration !== gen) {
+        setSuggestProgress(false);
+        return;
+      }
+      var st = await callRpc("job_status", { job_id: jobId, run_id: runId });
+      var prog = st && st.progress;
+      var pct = 25;
+      if (typeof prog === "number") {
+        pct = prog <= 1 ? Math.round(prog * 100) : Math.round(prog);
+      } else if (prog && typeof prog.fraction === "number") {
+        pct = Math.round(prog.fraction * 100);
+      } else if (st && st.status === "running") {
+        pct = Math.min(85, 20 + attempts * 8);
+      }
+      var label = "Suggesting glossary (Job #" + jobId + "): " + ((st && st.message) || (st && st.status) || "running");
+      setSuggestProgress(true, label, pct);
+      if (st && st.terminal) {
+        await refreshEntries();
+        setSuggestProgress(false);
+        if (st.result) {
+          showSuggestOutcome(st.result);
+        } else if (st.error) {
+          showFeedback("Glossary suggestion job #" + jobId + " failed: " + st.error, "error");
+        } else {
+          showFeedback("Glossary suggestion job #" + jobId + " finished with no summary.", "warning");
+        }
+        return;
+      }
+    }
+    setSuggestProgress(false);
+    showFeedback("Glossary suggestion job #" + jobId + " is still running in the Jobs drawer.", "warning");
+  }
+
+  async function runSuggestGlossary() {
+    var srcLang = (el("suggest-src-lang") && el("suggest-src-lang").value.trim()) || "en";
+    var tgtLang = (el("suggest-tgt-lang") && el("suggest-tgt-lang").value.trim()) || "";
+    if (!tgtLang) {
+      showFeedback("Enter a target language code (for example, hu).", "warning");
+      return;
+    }
+    if (srcLang.toLowerCase() === tgtLang.toLowerCase()) {
+      showFeedback("Source language and target language must be different.", "warning");
+      return;
+    }
+    var payload = {
+      source_lang: srcLang,
+      target_lang: tgtLang,
+      max_terms: 12,
+    };
+    var connId = el("suggest-connection") && el("suggest-connection").value;
+    if (connId) {
+      payload.connection_id = connId;
+    }
+    try {
+      setSuggestProgress(true, "Starting glossary suggestion...", 10);
+      var res = await callRpc("suggest_glossary", payload);
+      if (res && res.queued && res.job_id) {
+        await pollSuggestJob(res.job_id, res.run_id || "");
+        return;
+      }
+      await refreshEntries();
+      setSuggestProgress(false);
+      showSuggestOutcome(res);
+    } catch (err) {
+      setSuggestProgress(false);
+      showFeedback("Glossary suggestion failed: " + (err.message || String(err)), "error");
     }
   }
 
@@ -1016,14 +1955,49 @@
     el("btn-drift-rebind").addEventListener("click", function () { resolveDrift("rebind"); });
     el("btn-drift-reset").addEventListener("click", function () { resolveDrift("reset"); });
 
+    var scopeSel = el("scope-select");
+    var scopeCustomIn = el("scope-custom-input");
+    var scopeApplyBtn = el("btn-scope-apply");
+    if (scopeSel && scopeCustomIn && scopeApplyBtn) {
+      scopeSel.addEventListener("change", function () {
+        if (scopeSel.value === "__custom__") {
+          scopeCustomIn.classList.remove("hidden");
+          scopeApplyBtn.classList.remove("hidden");
+          scopeCustomIn.focus();
+          return;
+        }
+        scopeCustomIn.classList.add("hidden");
+        scopeApplyBtn.classList.add("hidden");
+        state.selectedScope = parseInt(scopeSel.value || "0", 10) || 0;
+        renderAll();
+      });
+      scopeApplyBtn.addEventListener("click", function () {
+        var val = parseInt(scopeCustomIn.value || "0", 10) || 0;
+        if (val > 0) {
+          if (state.customScopes.indexOf(val) === -1) {
+            state.customScopes.push(val);
+          }
+          state.selectedScope = val;
+        } else {
+          state.selectedScope = 0;
+        }
+        scopeCustomIn.value = "";
+        scopeCustomIn.classList.add("hidden");
+        scopeApplyBtn.classList.add("hidden");
+        renderAll();
+      });
+    }
+
     el("btn-add-entity").addEventListener("click", function () {
       var name = el("ent-name").value.trim();
       if (!name) return;
+      var entSeason = el("ent-season") ? (parseInt(el("ent-season").value || "0", 10) || 0) : 0;
       runReview("add", "entity", null, {
         name: name,
         entity_type: el("ent-type").value,
         gender: el("ent-gender").value,
         role: el("ent-role").value.trim(),
+        season: entSeason,
       });
       el("ent-name").value = "";
       el("ent-role").value = "";
@@ -1033,12 +2007,14 @@
       var src = el("gl-source").value.trim();
       var tgtLang = el("gl-tgt-lang").value.trim();
       if (!src || !tgtLang) return;
+      var glSeason = el("gl-season") ? (parseInt(el("gl-season").value || "0", 10) || 0) : 0;
       runReview("add", "glossary", null, {
         source_term: src,
         target_term: el("gl-target").value.trim(),
         source_lang: el("gl-src-lang").value.trim(),
         target_lang: tgtLang,
         dnt: el("gl-dnt").checked,
+        season: glSeason,
       });
       el("gl-source").value = "";
       el("gl-target").value = "";
@@ -1050,11 +2026,13 @@
       var toE = el("reg-to").value.trim();
       var lang = el("reg-lang").value.trim();
       if (!fromE || !toE || !lang) return;
+      var regSeason = el("reg-season") ? (parseInt(el("reg-season").value || "0", 10) || 0) : 0;
       runReview("add", "register", null, {
         from_entity: fromE,
         to_entity: toE,
         target_lang: lang,
         register: el("reg-value").value,
+        season: regSeason,
       });
       el("reg-from").value = "";
       el("reg-to").value = "";
@@ -1063,35 +2041,13 @@
     el("btn-add-fact").addEventListener("click", function () {
       var sum = el("fact-summary").value.trim();
       if (!sum) return;
+      var explicitSeason = parseInt(el("fact-season").value || "0", 10) || 0;
       runReview("add", "fact_card", null, {
         category: el("fact-cat").value,
-        season_from: parseInt(el("fact-season").value || "0", 10) || 0,
+        season_from: explicitSeason,
         summary: sum,
       });
       el("fact-summary").value = "";
-    });
-
-    el("btn-tmdb").addEventListener("click", async function () {
-      try {
-        var maxSeason = parseInt(el("tmdb-season").value || "0", 10);
-        var payload = {
-          include_tmdb: true,
-          target_lang: el("tmdb-lang").value.trim(),
-        };
-        if (maxSeason > 0) payload.season = maxSeason;
-        var res = await callRpc("bootstrap", payload);
-        var added = (res && res.added) || {};
-        showFeedback(
-          "TMDB enrichment complete: " +
-            (added.entities || 0) + " entities, " +
-            (added.glossary || 0) + " glossary, " +
-            (added.fact_cards || 0) + " fact cards.",
-          "success"
-        );
-        await refreshEntries();
-      } catch (err) {
-        showFeedback("TMDB enrichment failed: " + (err.message || String(err)), "error");
-      }
     });
 
     el("btn-prescan").addEventListener("click", async function () {
@@ -1105,13 +2061,18 @@
         };
         if (season > 0) payload.season = season;
         var res = await callRpc("bootstrap", payload);
-        var added = (res && res.added) || {};
-        showFeedback(
-          "Season Pre-Scan complete: " +
-            (added.entities || 0) + " promoted entities, " +
-            (added.candidates || 0) + " candidates.",
-          "success"
-        );
+        var scanned = Number((res && res.prescan_episodes) || 0);
+        if (scanned === 0) {
+          showFeedback("Season Pre-Scan found 0 episodes with indexed source subtitles.", "warning");
+        } else {
+          var added = (res && res.added) || {};
+          showFeedback(
+            "Season Pre-Scan scanned " + plural(scanned, "episode", "episodes") + ": " +
+              plural(added.entities || 0, "promoted entity", "promoted entities") + ", " +
+              plural(added.candidates || 0, "candidate", "candidates") + ".",
+            "success"
+          );
+        }
         await refreshEntries();
       } catch (err) {
         showFeedback("Season Pre-Scan failed: " + (err.message || String(err)), "error");
@@ -1123,11 +2084,30 @@
     });
 
     el("btn-enrich").addEventListener("click", function () {
-      runEnrich(null, false);
+      runEnrich({});
     });
+
+    if (el("btn-suggest-glossary")) {
+      el("btn-suggest-glossary").addEventListener("click", function () {
+        runSuggestGlossary();
+      });
+    }
 
     el("tr-connection").addEventListener("change", function () {
       loadModelsForConnection(el("tr-connection").value);
+    });
+
+    el("tr-source-sub").addEventListener("change", function () {
+      var data = state.data || {};
+      var subs = Array.isArray(data.subtitles) ? data.subtitles : [];
+      var idx = Number(el("tr-source-sub").value);
+      state.userPickedSourceSubKey = subs[idx] ? subKey(subs[idx]) : "";
+    });
+
+    el("tr-target-lang").addEventListener("input", function () {
+      if (!state.userPickedSourceSubKey) {
+        syncSourceSubSelection();
+      }
     });
 
     el("btn-tr-preview").addEventListener("click", async function () {
@@ -1155,33 +2135,21 @@
     });
 
     el("btn-tr-run").addEventListener("click", async function () {
-      var btn = el("btn-tr-run");
-      btn.disabled = true;
+      var payload = buildTranslatePayload(false);
+      el("tr-result-box").classList.add("hidden");
+      setTranslateProgress(true, "Starting translation...", 5);
       try {
-        var payload = buildTranslatePayload(false);
         var res = await callRpc("translate", payload);
-        var msg =
-          "Translated " + (res.cue_count || 0) + " cues into " + (res.target_lang || payload.target_lang) +
-          (res.model ? " via " + res.model : "") +
-          (res.written ? " (saved to disk)." : " (preview only).");
-        if (res.extraction && res.extraction.added) {
-          var ex = res.extraction.added;
-          var totalEx = (ex.entities || 0) + (ex.glossary || 0) + (ex.registers || 0) + (ex.fact_cards || 0);
-          if (totalEx > 0) {
-            msg += " Quarantined " + totalEx + " new candidate(s) in Review Inbox.";
-          }
+        if (res && res.queued && res.job_id) {
+          await pollTranslateJob(res.job_id, res.run_id || "", payload.target_lang);
+          return;
         }
-        el("tr-result-text").textContent = msg;
-        el("tr-result-box").classList.remove("hidden");
-        showFeedback(msg, "success");
-        if (state.bridge && typeof state.bridge.toast === "function") {
-          state.bridge.toast(msg, "success", "Context Memory");
-        }
+        setTranslateProgress(false);
+        showTranslateOutcome(res, payload.target_lang);
         await refreshEntries();
       } catch (err) {
+        setTranslateProgress(false);
         showFeedback("Translation failed: " + (err.message || String(err)), "error");
-      } finally {
-        btn.disabled = false;
       }
     });
 
@@ -1302,10 +2270,24 @@
       if (typeof bridge.onUpdate === "function") {
         bridge.onUpdate(function (update) {
           if (update && update.target) {
-            state.mediaType = update.target.media_type || state.mediaType;
-            state.mediaId = update.target.id || state.mediaId;
+            state.mediaType = update.target.media_type || "";
+            state.mediaEntity = update.target.entity || "";
+            state.mediaId = update.target.id || 0;
             state.arrInstanceId =
-              update.target.arr_instance_id !== undefined ? update.target.arr_instance_id : state.arrInstanceId;
+              update.target.arr_instance_id !== undefined ? update.target.arr_instance_id : null;
+            state.selectedScope = 0;
+            state.scopeAutoInitialized = false;
+            state.sourcesPrefSet = false;
+            state.domainDefaultsSet = false;
+            state.langDefaultsSet = false;
+            state.userPickedSourceSubKey = "";
+            state.customScopes = [];
+            state.editing = null;
+            state.pollGeneration += 1;
+            setEnrichProgress(false);
+            setSuggestProgress(false);
+            setTranslateProgress(false);
+            hideFeedback();
           }
           refreshEntries();
         });

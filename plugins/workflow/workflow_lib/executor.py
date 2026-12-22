@@ -516,6 +516,7 @@ async def execute_workflow(
                         **encoded,
                         "format": state["format"],
                         "language": state["source_lang"] or state["target_lang"],
+                        "target": target_dict,
                         "media": media_info,
                         "params": params,
                         "dry_run": False,
@@ -534,14 +535,6 @@ async def execute_workflow(
             dst_lang = str(params.get("target_language") or state["target_lang"]).strip()
             src_lang = str(params.get("source_language") or state["source_lang"] or "auto").strip()
             encoded = _encode_subtitle(state["content"])
-            tr_payload: dict[str, Any] = {
-                "op": "translate",
-                "target": target_dict,
-                **encoded,
-                "format": state["format"],
-                "source_language": src_lang,
-                "target_language": dst_lang,
-            }
             explicit_engine = str(step_target.get("engine") or "").strip()
             if explicit_engine and explicit_engine.lower() not in ("default", "auto"):
                 raise PluginError(
@@ -549,6 +542,7 @@ async def execute_workflow(
                     f"Translator engine '{explicit_engine}' is not supported by host translate (use 'default', 'auto', or connection_id).",
                     reason="unsupported_target",
                 )
+            conn_id_int: int | None = None
             raw_conn_id = step_target.get("connection_id")
             if raw_conn_id in (None, ""):
                 raw_conn_id = step_target.get("engine_id")
@@ -565,6 +559,87 @@ async def execute_workflow(
                         f"Step '{step['id']}' connection_id must be a positive integer.",
                         reason="invalid_input",
                     ) from exc
+
+            # Optional Per-Title Context Memory translation when opted in and installed.
+            if bool(params.get("use_context_memory", False)) and (
+                not explicit_engine or explicit_engine.lower() in ("default", "auto")
+            ):
+                cm_id = ""
+                try:
+                    listed = await ctx.host_call(
+                        "host.plugins.v1",
+                        {"op": "list", "provides": "context_memory.v1"},
+                        timeout=5.0,
+                        cancellable=True,
+                    )
+                    plugins_list = listed.get("plugins") if isinstance(listed, Mapping) else []
+                    for p_item in plugins_list or ():
+                        if isinstance(p_item, Mapping) and str(p_item.get("id") or "").strip():
+                            cm_id = str(p_item["id"]).strip()
+                            break
+                except PluginError as exc:
+                    if is_abort_error(exc):
+                        raise
+                    cm_id = ""
+                except Exception:
+                    cm_id = ""
+
+                if cm_id:
+                    cm_req: dict[str, Any] = {
+                        "op": "translate_with_context",
+                        "sync": True,
+                        "write": False,
+                        "return_content": True,
+                        **encoded,
+                        "format": state["format"],
+                        "source_lang": "" if src_lang.lower() == "auto" else src_lang,
+                        "target_lang": dst_lang,
+                        "target": target_dict,
+                        "media": media_info,
+                    }
+                    if conn_id_int is not None:
+                        cm_req["connection_id"] = str(conn_id_int)
+                    try:
+                        cm_res = await ctx.host_call(
+                            "host.plugins.v1",
+                            {
+                                "op": "call",
+                                "plugin_id": cm_id,
+                                "target_op": "run",
+                                "timeout": step_timeout,
+                                "request": cm_req,
+                            },
+                            timeout=step_timeout,
+                            cancellable=True,
+                        )
+                        if isinstance(cm_res, Mapping) and (cm_res.get("content_b64") or cm_res.get("content")):
+                            state["content"] = _decode_subtitle(cm_res)
+                            state["format"] = str(cm_res.get("format") or state["format"]).strip().lstrip(".").lower()
+                            state["source_lang"] = dst_lang.lower()
+                            return
+                        # Older context_memory.v1 providers may ignore return_content=True and return only
+                        # translated_cues without serialized subtitle content; fall back to standard translation.
+                    except PluginError as exc:
+                        if is_abort_error(exc):
+                            raise
+                        if exc.code in (NOT_FOUND, DEPENDENCY_UNAVAILABLE) or exc.reason in (
+                            "capability_unavailable",
+                            "no_provider",
+                            "plugin_not_found",
+                        ):
+                            pass
+                        else:
+                            raise
+
+            tr_payload: dict[str, Any] = {
+                "op": "translate",
+                "target": target_dict,
+                **encoded,
+                "format": state["format"],
+                "source_language": src_lang,
+                "target_language": dst_lang,
+            }
+            if conn_id_int is not None:
                 tr_payload["connection_id"] = conn_id_int
             res = await ctx.host_call(
                 "host.subtitles.v1",

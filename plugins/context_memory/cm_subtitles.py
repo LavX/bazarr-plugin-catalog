@@ -191,6 +191,7 @@ def render_translation_system_prompt(
     target_lang: str = "",
     title: str = "",
     media_type: str = "",
+    source_kind: str = "",
 ) -> str:
     """Build a strict, injection-hardened translation system prompt embedding context_pack."""
     lines: list[str] = [
@@ -213,9 +214,13 @@ def render_translation_system_prompt(
     registers = list(context_pack.get("relationships") or context_pack.get("registers") or [])
     notes = list(context_pack.get("notes") or [])
 
-    is_sports = str(media_type or "").strip().lower() in ("sports", "sports_event") or any(
-        str(e.get("type") or e.get("entity_type") or "").strip().lower() in ("team", "athlete", "venue", "jargon")
-        for e in characters
+    is_sports = (
+        str(media_type or "").strip().lower() in ("sports", "sports_event")
+        or str(source_kind or "").strip().lower() in ("league", "sports_event")
+        or any(
+            str(e.get("type") or e.get("entity_type") or "").strip().lower() in ("team", "athlete", "venue", "jargon")
+            for e in characters
+        )
     )
     if is_sports:
         lines.extend([
@@ -227,7 +232,7 @@ def render_translation_system_prompt(
         lines.append("")
         lines.append("<TITLE_CONTEXT_REFERENCE>")
         if glossary:
-            lines.append("Glossary:")
+            glossary_lines: list[str] = []
             for g in glossary:
                 src = str(g.get("source") or "").strip()
                 tgt = str(g.get("target") or "").strip()
@@ -235,10 +240,22 @@ def render_translation_system_prompt(
                 note = str(g.get("note") or "").strip()
                 if not src:
                     continue
-                rule = f"- {src} => DO NOT TRANSLATE (keep '{tgt or src}')" if dnt else f"- {src} => {tgt}"
-                if note:
-                    rule += f" ({note})"
-                lines.append(rule)
+                if dnt:
+                    rule = f"- {src} => DO NOT TRANSLATE (keep '{tgt or src}')"
+                    if note:
+                        rule += f" ({note})"
+                elif tgt:
+                    rule = f"- {src} => {tgt}"
+                    if note:
+                        rule += f" ({note})"
+                elif note:
+                    rule = f"- {src} (context: {note})"
+                else:
+                    continue
+                glossary_lines.append(rule)
+            if glossary_lines:
+                lines.append("Glossary:")
+                lines.extend(glossary_lines)
         if characters:
             lines.append("Characters and Entities:")
             for e in characters:

@@ -1,6 +1,6 @@
 {
   "author": "LavX",
-  "bundle_sha256": "61be025a3766bb78e4a7e8eb5d6bd5c3ede3d4ec548ab47af83f9f453193da4b",
+  "bundle_sha256": "b938873975315aaae5c8b16346015737bdc4a4b3a71c40457d8bdfbe5e24de3f",
   "dependencies": {
     "requirements": []
   },
@@ -18,9 +18,10 @@
   "entry_class": "ContextSourcesPluginImpl",
   "entry_module": "context_sources",
   "files": {
-    "context_sources.py": "d392104f9eead487c237c6a0abf854490094e446f1218699b565cad805625719",
-    "cs_adapters.py": "737514b24311006d7f83aad2d2d66a855780ec24fec405ad4469f12ccc925f44",
-    "cs_http.py": "0846bf37fe0f831ce25653613edccb36334e85d68a086acd13e29a5bac65d597"
+    "context_sources.py": "e6308addde4ea488e1be99a88637b262eb4af07427245836369b82da2051addc",
+    "cs_adapters.py": "d6376df3df990574eb8fa206c80d27f85ffe42b7b27d6e2a7d3594e0c6b4c134",
+    "cs_http.py": "0846bf37fe0f831ce25653613edccb36334e85d68a086acd13e29a5bac65d597",
+    "cs_sports_rosters.py": "1fc4c661978aba6cbce09cb2b36361bf5c9ace4729c68224dd6f3b4a4a2388d4"
   },
   "id": "context_sources",
   "kind": "extension",
@@ -83,6 +84,13 @@
         "description": "Enable Wikimedia REST API (Wikipedia CC BY-SA 4.0) diegetic lore fetching via Wikidata sitelinks. Off by default because wiki prose may contain series spoilers.",
         "key": "enable_wikimedia",
         "label": "Enable Wikimedia REST (Spoiler Opt-In)",
+        "type": "toggle"
+      },
+      {
+        "default": true,
+        "description": "Enable Wikipedia Glossary and Wikidata multilingual terminology lookup (safe, non-spoiler, quarantined in Review Inbox).",
+        "key": "enable_glossary",
+        "label": "Enable Wikipedia Glossary (Terminology)",
         "type": "toggle"
       },
       {
@@ -199,6 +207,13 @@
             "description": "Opt-in only: fetches diegetic Wikipedia sections via api.wikimedia.org using Wikidata sitelinks. Wiki prose may include spoilers and is always quarantined in the Review Inbox.",
             "key": "enable_wikimedia",
             "label": "Enable Wikimedia REST (Spoiler Opt-In)",
+            "type": "toggle"
+          },
+          {
+            "default": true,
+            "description": "Looks up Wikipedia domain glossaries via api.wikimedia.org and resolves multilingual CC0 labels via www.wikidata.org. All candidates are quarantined in the Review Inbox.",
+            "key": "enable_glossary",
+            "label": "Enable Wikipedia Glossary (Terminology)",
             "type": "toggle"
           },
           {

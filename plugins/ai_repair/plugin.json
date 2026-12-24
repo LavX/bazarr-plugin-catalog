@@ -1,6 +1,6 @@
 {
   "author": "LavX",
-  "bundle_sha256": "db943f1d39ad2e31c450c1148e10c393a030f8149c3dff9ef8cb2397daf7c96e",
+  "bundle_sha256": "e416f677fc33415f9d8d6ed096ba2807a0f0ab442c793c20bc87ce02cd161986",
   "dependencies": {
     "requirements": [
       {
@@ -17,7 +17,7 @@
   "entry_class": "AiRepairPlugin",
   "entry_module": "ai_repair",
   "files": {
-    "ai_repair.py": "3d8ade54c651eabe8364e61bafd0bec7e8a29f7eca4a21c4327e5aeb126e36f7"
+    "ai_repair.py": "75cbcf929b40821f9a02ec96c17254bd7a71def5516f4c74cdbc64c35126bd55"
   },
   "id": "ai_repair",
   "kind": "post_processor",

@@ -766,6 +766,21 @@ async def _query_optional_context_memory(
     token_budget: int = 750,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Discover and query optional context_memory.v1 via host.plugins.v1; degrade silently if unavailable."""
+    target_media = dict(media or {})
+    if isinstance(target, Mapping):
+        mtype = str(target.get("media_type") or target_media.get("media_type") or "").strip().lower()
+        if mtype:
+            target_media["media_type"] = mtype
+        if target.get("id") is not None:
+            target_media.setdefault("media_id", target.get("id"))
+            target_media.setdefault("id", target.get("id"))
+        if target.get("arr_instance_id") is not None:
+            target_media.setdefault("arr_instance_id", target.get("arr_instance_id"))
+        if target.get("entity"):
+            target_media.setdefault("entity", target.get("entity"))
+    if not target_media:
+        return None, None
+
     try:
         listed = await ctx.host_call(
             "host.plugins.v1",
@@ -782,21 +797,6 @@ async def _query_optional_context_memory(
             cm_id = str(item["id"]).strip()
             break
     if not cm_id:
-        return None, None
-
-    target_media = dict(media or {})
-    if isinstance(target, Mapping):
-        mtype = str(target.get("media_type") or target_media.get("media_type") or "").strip().lower()
-        if mtype:
-            target_media["media_type"] = mtype
-        if target.get("id") is not None:
-            target_media.setdefault("media_id", target.get("id"))
-            target_media.setdefault("id", target.get("id"))
-        if target.get("arr_instance_id") is not None:
-            target_media.setdefault("arr_instance_id", target.get("arr_instance_id"))
-        if target.get("entity"):
-            target_media.setdefault("entity", target.get("entity"))
-    if not target_media:
         return None, None
 
     non_empty_cues = [str(c) for c in (cues or []) if str(c).strip()]
@@ -1209,6 +1209,17 @@ class AiRepairPlugin(PostProcessorPlugin):
         llm_batch_count = 0
         had_partial_fallback = False
         if needs_llm:
+            raw_timeout = req.get("timeout")
+            if raw_timeout is None:
+                call_timeout = DEFAULT_TIMEOUT_SECONDS
+            else:
+                if isinstance(raw_timeout, bool) or not isinstance(raw_timeout, (int, float)):
+                    raise PluginError(DECLINED, "timeout must be a positive finite number.", reason="invalid_input")
+                call_timeout = float(raw_timeout)
+                if not math.isfinite(call_timeout) or call_timeout <= 0.0:
+                    raise PluginError(DECLINED, "timeout must be a positive finite number.", reason="invalid_input")
+            call_timeout = _bounded_timeout(ctx, call_timeout)
+
             cm_section = ""
             if use_context_memory:
                 cm_pack, cm_tk = await _query_optional_context_memory(
@@ -1254,15 +1265,6 @@ class AiRepairPlugin(PostProcessorPlugin):
 
             call_params["lines"] = shielded_lines
 
-            raw_timeout = req.get("timeout")
-            if raw_timeout is None:
-                call_timeout = DEFAULT_TIMEOUT_SECONDS
-            else:
-                if isinstance(raw_timeout, bool) or not isinstance(raw_timeout, (int, float)):
-                    raise PluginError(DECLINED, "timeout must be a positive finite number.", reason="invalid_input")
-                call_timeout = float(raw_timeout)
-                if not math.isfinite(call_timeout) or call_timeout <= 0.0:
-                    raise PluginError(DECLINED, "timeout must be a positive finite number.", reason="invalid_input")
             call_timeout = _bounded_timeout(ctx, call_timeout)
             llm_batch_count = max(1, (len(shielded_lines) + chunk_size - 1) // chunk_size)
             t_llm_start = time.monotonic()

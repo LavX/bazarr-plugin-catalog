@@ -120,7 +120,7 @@ PLUGIN_PLATFORMS = frozenset({
 PLUGIN_RUNTIMES = frozenset({
     ("python", "worker"), ("archive", "worker"), ("archive", "daemon"), ("oci", "daemon"), ("none", "external"),
 })
-PLUGIN_PERMISSIONS = frozenset({"network", "media_read", "data_dir", "binaries", "docker", "interactive_login"})
+PLUGIN_PERMISSIONS = frozenset({"network", "media_read", "media_write", "data_dir", "binaries", "docker", "interactive_login"})
 PLUGIN_LOGIN_KEYS = frozenset({"argv", "flow", "paths"})
 PLUGIN_LOGIN_FLOWS = frozenset({"device_code", "paste_code"})
 PLUGIN_SETTING_TYPES = frozenset({

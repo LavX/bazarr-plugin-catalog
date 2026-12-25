@@ -31,7 +31,7 @@
   "runtime": {
     "artifact": "oci",
     "image": "ghcr.io/lavx/bazarr-ai-harness",
-    "index_digest": "sha256:b3247f26140ced9913a6da6f70543640987f227e40f7c77d81148a4507eeddae",
+    "index_digest": "sha256:d3f683fe4b85fb433b9588b22bd0f1c1c94bcdb801b143e09020f9e17a011a1b",
     "process": "daemon"
   },
   "schema_version": 2,
@@ -65,5 +65,5 @@
     "repo": "LavX/bazarr-plugin-catalog",
     "type": "github"
   },
-  "version": "0.1.1"
+  "version": "0.1.2"
 }

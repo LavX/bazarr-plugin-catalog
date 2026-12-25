@@ -1,0 +1,488 @@
+{
+  "author": "LavX",
+  "bundle_sha256": "9eb780490c2438f72af96a6d789bed4b9f69362f4a4291e84f1e62fb3cd4c35a",
+  "dependencies": {
+    "requirements": []
+  },
+  "description": "Safely remux external sidecar subtitles into MKV video containers using mkvmerge or ffmpeg with disk-space guards, container verification, and atomic swap.",
+  "endpoints": [],
+  "entry_class": "MkvRemuxPlugin",
+  "entry_module": "mkv_remux",
+  "files": {
+    "mkv_engine.py": "1dc2478afd4eee374ac603f7c12219192e4836ac46056a71ab216b06b28faa17",
+    "mkv_probe.py": "58ec93354dfe41da570f2ebe7588668343623a136d68e1deae6ce1566efe0110",
+    "mkv_remux.py": "734239249eeaf54981cb0eddcf8552c5ca03274297abcf47e4122a8b975a5ee5"
+  },
+  "id": "mkv_remux",
+  "kind": "post_processor",
+  "kind_api": "bazarr.post_processor.v1",
+  "min_host_version": "2.8.3",
+  "name": "MKV Subtitle Remux",
+  "permissions": [
+    "binaries",
+    "media_read",
+    "media_write"
+  ],
+  "platforms": [
+    "any"
+  ],
+  "provides": [
+    "subtitle.mkv_remux.v1"
+  ],
+  "python_tags": [
+    "py3"
+  ],
+  "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/mkv_remux",
+  "requires": [
+    "host.subtitles.v1"
+  ],
+  "runtime": {
+    "artifact": "python",
+    "process": "worker"
+  },
+  "schema_version": 2,
+  "settings": {
+    "fields": [
+      {
+        "choices": [
+          {
+            "label": "Auto (prefer mkvmerge, fall back to ffmpeg)",
+            "value": "auto"
+          },
+          {
+            "label": "mkvmerge (MKVToolNix)",
+            "value": "mkvmerge"
+          },
+          {
+            "label": "ffmpeg (with ffprobe)",
+            "value": "ffmpeg"
+          }
+        ],
+        "default": "auto",
+        "description": "Preferred muxer backend used to inspect and remux MKV containers.",
+        "key": "engine_preference",
+        "label": "Muxer Engine",
+        "type": "choice"
+      },
+      {
+        "default": "mkvmerge",
+        "description": "Executable name on PATH (default: mkvmerge) or full path to mkvmerge.",
+        "key": "mkvmerge_path",
+        "label": "mkvmerge Path",
+        "type": "text"
+      },
+      {
+        "default": "ffmpeg",
+        "description": "Executable name on PATH (default: ffmpeg) or full path to ffmpeg. ffprobe is resolved alongside ffmpeg or on PATH.",
+        "key": "ffmpeg_path",
+        "label": "ffmpeg Path",
+        "type": "text"
+      },
+      {
+        "default": 600,
+        "description": "Maximum duration in seconds allowed for a single MKV remux operation.",
+        "key": "timeout_seconds",
+        "label": "Remux Timeout (seconds)",
+        "max": 7200,
+        "min": 30,
+        "type": "integer"
+      },
+      {
+        "choices": [
+          {
+            "label": "Skip if matching track exists",
+            "value": "skip"
+          },
+          {
+            "label": "Replace existing matching track",
+            "value": "replace"
+          },
+          {
+            "label": "Append alongside existing tracks",
+            "value": "append"
+          }
+        ],
+        "default": "skip",
+        "description": "Behavior when the MKV already contains an embedded subtitle with the same language, forced, and hearing-impaired flags.",
+        "key": "duplicate_policy",
+        "label": "Duplicate Track Policy",
+        "type": "choice"
+      },
+      {
+        "default": false,
+        "description": "Mark the newly embedded subtitle track as the Matroska default subtitle track.",
+        "key": "mark_as_default",
+        "label": "Set Default Track Flag",
+        "type": "toggle"
+      },
+      {
+        "default": "",
+        "description": "Optional track title for embedded subtitles. Supports {lang}, {lang_iso}, {forced}, and {hi} placeholders.",
+        "key": "track_title",
+        "label": "Track Title",
+        "type": "text"
+      },
+      {
+        "default": false,
+        "description": "Delete the external sidecar subtitle file after the remuxed MKV has been verified and atomically swapped. Disabled by default to preserve Bazarr sidecar tracking and avoid unexpected Sonarr/Radarr file-size or hash mismatches.",
+        "key": "remove_sidecar",
+        "label": "Remove Sidecar Subtitle After Remux",
+        "type": "toggle"
+      },
+      {
+        "default": 64,
+        "description": "Minimum extra free disk space in MiB required in the target folder beyond the full MKV and subtitle copy size.",
+        "key": "min_free_margin_mb",
+        "label": "Minimum Free Space Margin (MiB)",
+        "max": 4096,
+        "min": 16,
+        "type": "integer"
+      },
+      {
+        "default": 5.0,
+        "description": "Extra free disk space percentage of the MKV size required before remuxing. The larger of MiB and percentage margins is enforced.",
+        "key": "free_margin_percent",
+        "label": "Free Space Margin (%)",
+        "max": 50.0,
+        "min": 0.0,
+        "type": "number"
+      },
+      {
+        "default": false,
+        "description": "Automatically remux sidecar subtitles into their parent MKV after download or upgrade.",
+        "key": "auto_run_on_download",
+        "label": "Run Automatically on Download",
+        "type": "toggle"
+      },
+      {
+        "default": "",
+        "description": "Optional comma-separated language codes to remux automatically. Leave blank for all languages.",
+        "key": "auto_run_languages",
+        "label": "Languages",
+        "type": "text"
+      },
+      {
+        "default": "",
+        "description": "Optional comma-separated media types (episode, movie, sports, source). Leave blank for all.",
+        "key": "auto_run_media_types",
+        "label": "Media Types",
+        "type": "text"
+      },
+      {
+        "default": 0,
+        "description": "Minimum subtitle score (0 to 100) eligible for automatic remux.",
+        "key": "auto_run_min_score",
+        "label": "Minimum Score",
+        "max": 100,
+        "min": 0,
+        "type": "integer"
+      },
+      {
+        "default": 100,
+        "description": "Maximum subtitle score (0 to 100) eligible for automatic remux.",
+        "key": "auto_run_max_score",
+        "label": "Maximum Score",
+        "max": 100,
+        "min": 0,
+        "type": "integer"
+      },
+      {
+        "default": false,
+        "description": "Skip subtitles created by generated-subtitle or auto-translation providers.",
+        "key": "auto_run_skip_generated",
+        "label": "Skip Generated Subtitles",
+        "type": "toggle"
+      },
+      {
+        "default": false,
+        "description": "Skip subtitles downloaded manually by a user.",
+        "key": "auto_run_skip_manual",
+        "label": "Skip Manual Downloads",
+        "type": "toggle"
+      },
+      {
+        "default": false,
+        "description": "Skip subtitles downloaded as upgrades over an existing subtitle.",
+        "key": "auto_run_skip_upgrade",
+        "label": "Skip Upgrades",
+        "type": "toggle"
+      }
+    ]
+  },
+  "settings_page": {
+    "description": "Embed sidecar subtitles into MKV video containers without re-encoding video or audio streams.",
+    "sections": [
+      {
+        "description": "Choose which muxing tool to use and configure binary paths and timeouts.",
+        "fields": [
+          {
+            "default": "auto",
+            "description": "Auto uses mkvmerge when installed and falls back to ffmpeg with ffprobe.",
+            "key": "engine_preference",
+            "label": "Muxer Engine",
+            "options": [
+              {
+                "description": "Prefer mkvmerge when installed; otherwise fall back to ffmpeg and ffprobe.",
+                "label": "Auto (prefer mkvmerge, fall back to ffmpeg)",
+                "value": "auto"
+              },
+              {
+                "description": "Require MKVToolNix mkvmerge for probing and remuxing.",
+                "label": "mkvmerge (MKVToolNix)",
+                "value": "mkvmerge"
+              },
+              {
+                "description": "Use ffmpeg for stream-copy Matroska muxing and ffprobe for verification.",
+                "label": "ffmpeg (with ffprobe)",
+                "value": "ffmpeg"
+              }
+            ],
+            "required": true,
+            "type": "choice"
+          },
+          {
+            "default": "mkvmerge",
+            "description": "Executable name on PATH (default: mkvmerge) or full path to mkvmerge.",
+            "executable_names": [
+              "mkvmerge",
+              "mkvmerge.exe"
+            ],
+            "grant": "executable",
+            "key": "mkvmerge_path",
+            "label": "mkvmerge Path",
+            "type": "text",
+            "visible_when": {
+              "engine_preference": [
+                "auto",
+                "mkvmerge"
+              ]
+            }
+          },
+          {
+            "companion_names": [
+              "ffprobe",
+              "ffprobe.exe"
+            ],
+            "default": "ffmpeg",
+            "description": "Executable name on PATH (default: ffmpeg) or full path to ffmpeg. ffprobe is resolved alongside ffmpeg or on PATH.",
+            "executable_names": [
+              "ffmpeg",
+              "ffmpeg.exe"
+            ],
+            "grant": "executable",
+            "key": "ffmpeg_path",
+            "label": "ffmpeg Path",
+            "type": "text",
+            "visible_when": {
+              "engine_preference": [
+                "auto",
+                "ffmpeg"
+              ]
+            }
+          },
+          {
+            "default": 600,
+            "description": "Maximum duration in seconds allowed for a single MKV remux operation.",
+            "key": "timeout_seconds",
+            "label": "Remux Timeout (seconds)",
+            "max": 7200,
+            "min": 30,
+            "step": 30,
+            "type": "integer"
+          }
+        ],
+        "id": "engine",
+        "title": "Muxer Engine and Paths"
+      },
+      {
+        "description": "Control embedded track metadata, duplicate handling, and sidecar cleanup.",
+        "fields": [
+          {
+            "default": "skip",
+            "description": "How to handle an MKV that already contains an embedded subtitle matching the same language, forced, and hearing-impaired flags.",
+            "key": "duplicate_policy",
+            "label": "Duplicate Track Policy",
+            "options": [
+              {
+                "description": "Leave the MKV untouched when a matching embedded track already exists.",
+                "label": "Skip if matching track exists",
+                "value": "skip"
+              },
+              {
+                "description": "Remove matching embedded subtitle tracks and insert the new subtitle while keeping all other tracks.",
+                "label": "Replace existing matching track",
+                "value": "replace"
+              },
+              {
+                "description": "Always add the new subtitle track alongside any existing embedded tracks.",
+                "label": "Append alongside existing tracks",
+                "value": "append"
+              }
+            ],
+            "required": true,
+            "type": "choice"
+          },
+          {
+            "default": false,
+            "description": "Set the Matroska default flag on the newly embedded subtitle track.",
+            "key": "mark_as_default",
+            "label": "Set Default Track Flag",
+            "type": "toggle"
+          },
+          {
+            "default": "",
+            "description": "Optional track title applied to the embedded subtitle. Supports {lang}, {lang_iso}, {forced}, and {hi} placeholders.",
+            "key": "track_title",
+            "label": "Track Title",
+            "max_length": 128,
+            "placeholder": "{lang} {hi} {forced}",
+            "type": "text"
+          },
+          {
+            "default": false,
+            "description": "Delete the external sidecar subtitle file after the remuxed MKV has been verified and atomically swapped. Note: remuxing changes the MKV file size and hash tracked by Sonarr/Radarr; keeping sidecars enabled (off) is safest for Bazarr tracking.",
+            "key": "remove_sidecar",
+            "label": "Remove Sidecar Subtitle After Remux",
+            "type": "toggle"
+          }
+        ],
+        "id": "track_behavior",
+        "title": "Track Metadata and Sidecar Policy"
+      },
+      {
+        "description": "Guards checked before writing the hidden staging copy next to the MKV.",
+        "fields": [
+          {
+            "default": 64,
+            "description": "Minimum extra free disk space in MiB required beyond the full MKV and subtitle copy size.",
+            "key": "min_free_margin_mb",
+            "label": "Minimum Free Space Margin (MiB)",
+            "max": 4096,
+            "min": 16,
+            "step": 16,
+            "type": "integer"
+          },
+          {
+            "default": 5.0,
+            "description": "Extra free disk space percentage of the MKV size required before remuxing. The larger of MiB and percentage margins is enforced.",
+            "key": "free_margin_percent",
+            "label": "Free Space Margin (%)",
+            "max": 50.0,
+            "min": 0.0,
+            "step": 1.0,
+            "type": "number"
+          }
+        ],
+        "id": "safety",
+        "title": "Disk Space Guardrails"
+      },
+      {
+        "description": "Optionally remux sidecar subtitles into MKV files automatically after download or upgrade.",
+        "fields": [
+          {
+            "default": false,
+            "description": "Subscribe to subtitle download and upgrade events (runs after AI Subtitle Repair when both are active).",
+            "key": "auto_run_on_download",
+            "label": "Run Automatically on Download",
+            "type": "toggle"
+          },
+          {
+            "default": "",
+            "description": "Comma-separated language codes (for example en, hu). Leave blank for all languages.",
+            "key": "auto_run_languages",
+            "label": "Languages",
+            "placeholder": "en, hu",
+            "type": "text",
+            "visible_when": {
+              "auto_run_on_download": true
+            }
+          },
+          {
+            "default": "",
+            "description": "Comma-separated media types (episode, movie, sports, source). Leave blank for all.",
+            "key": "auto_run_media_types",
+            "label": "Media Types",
+            "placeholder": "episode, movie",
+            "type": "text",
+            "visible_when": {
+              "auto_run_on_download": true
+            }
+          },
+          {
+            "default": 0,
+            "description": "Minimum subtitle score eligible for automatic remux.",
+            "key": "auto_run_min_score",
+            "label": "Minimum Score",
+            "max": 100,
+            "min": 0,
+            "step": 1,
+            "type": "integer",
+            "visible_when": {
+              "auto_run_on_download": true
+            }
+          },
+          {
+            "default": 100,
+            "description": "Maximum subtitle score eligible for automatic remux.",
+            "key": "auto_run_max_score",
+            "label": "Maximum Score",
+            "max": 100,
+            "min": 0,
+            "step": 1,
+            "type": "integer",
+            "visible_when": {
+              "auto_run_on_download": true
+            }
+          },
+          {
+            "default": false,
+            "description": "Skip generated subtitles and outputs marked to skip auto-translation.",
+            "key": "auto_run_skip_generated",
+            "label": "Skip Generated Subtitles",
+            "type": "toggle",
+            "visible_when": {
+              "auto_run_on_download": true
+            }
+          },
+          {
+            "default": false,
+            "description": "Skip subtitles downloaded manually.",
+            "key": "auto_run_skip_manual",
+            "label": "Skip Manual Downloads",
+            "type": "toggle",
+            "visible_when": {
+              "auto_run_on_download": true
+            }
+          },
+          {
+            "default": false,
+            "description": "Skip subtitles downloaded as upgrades.",
+            "key": "auto_run_skip_upgrade",
+            "label": "Skip Upgrades",
+            "type": "toggle",
+            "visible_when": {
+              "auto_run_on_download": true
+            }
+          }
+        ],
+        "id": "auto_run",
+        "title": "Automatic Post-Download"
+      }
+    ],
+    "slug": "mkv_remux",
+    "test_action": {
+      "label": "Test Muxer Binaries",
+      "op": "test"
+    },
+    "title": "MKV Subtitle Remux"
+  },
+  "settings_version": 1,
+  "source": {
+    "commit": "0000000000000000000000000000000000000000",
+    "path": "plugins/mkv_remux",
+    "ref": "main",
+    "repo": "LavX/bazarr-plugin-catalog",
+    "type": "github"
+  },
+  "version": "0.1.0"
+}

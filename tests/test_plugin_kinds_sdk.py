@@ -49,6 +49,7 @@ class SdkKindAndFieldTests(unittest.TestCase):
     def test_accepts_post_processor_workflow_and_extension_kinds(self):
         for kind, reqs, perms in (
             ("post_processor", ["host.ai_transform.v1", "host.subtitles.v1"], []),
+            ("post_processor", ["host.subtitles.v1"], ["binaries", "media_read", "media_write"]),
             ("workflow", ["host.media.v1", "host.subtitles.v1", "host.plugins.v1", "host.jobs.v1"], ["data_dir"]),
             ("extension", ["host.media.v1", "host.jobs.v1"], ["data_dir"]),
         ):

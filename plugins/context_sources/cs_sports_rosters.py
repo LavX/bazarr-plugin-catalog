@@ -15,12 +15,15 @@ Covers all major Sportarr archetypes without paid API keys or hardcoded league l
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import logging
 import re
 import unicodedata
 import urllib.parse
 from typing import Any
 
 from cs_http import HardenedHttpClient, RateLimitedError
+
+logger = logging.getLogger("bazarr_plugin_sdk.plugin.context_sources.sports_rosters")
 
 _WS_RE = re.compile(r"\s+")
 _VALID_WIKI_LANG_RE = re.compile(r"^[a-z]{2,3}(?:-[a-z0-9]{2,8})?$")
@@ -184,7 +187,8 @@ def resolve_wikidata_individual_athletes(
             })
         except RateLimitedError:
             break
-        except Exception:
+        except Exception as exc:
+            logger.warning("Wikidata athlete search failed for %r: %s", clean_n, exc)
             continue
     return out
 
@@ -975,7 +979,8 @@ def fetch_wikimedia_sports_rosters(
         except RateLimitedError:
             warnings.append("wikimedia_roster_rate_limited")
             break
-        except Exception:
+        except Exception as exc:
+            logger.warning("Wikimedia team roster fetch failed for %r: %s", team, exc)
             continue
 
     return {
@@ -1132,8 +1137,8 @@ def fetch_wikimedia_season_grid(
                             return {"source": "wikimedia_roster", "found": True, "entities": ents, "warnings": []}
     except RateLimitedError:
         return {"source": "wikimedia_roster", "found": False, "entities": [], "warnings": ["wikimedia_roster_rate_limited"]}
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Wikimedia season grid lookup failed for %r: %s", title, exc)
 
     return {"source": "wikimedia_roster", "found": False, "entities": [], "warnings": []}
 
@@ -1258,8 +1263,8 @@ def fetch_wikimedia_combat_card(
                     return {"source": "wikimedia_roster", "found": True, "entities": ents, "warnings": []}
     except RateLimitedError:
         return {"source": "wikimedia_roster", "found": False, "entities": [], "warnings": ["wikimedia_roster_rate_limited"]}
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Wikimedia combat card lookup failed for %r: %s", clean_ev, exc)
     return {"source": "wikimedia_roster", "found": False, "entities": [], "warnings": []}
 
 
@@ -1334,6 +1339,7 @@ def fetch_thesportsdb_individual_matchup(
             })
         except RateLimitedError:
             break
-        except Exception:
+        except Exception as exc:
+            logger.warning("TheSportsDB individual player lookup failed for %r: %s", clean_n, exc)
             continue
     return out

@@ -14,6 +14,7 @@ HostClient capabilities:
 from __future__ import annotations
 
 import base64
+import logging
 import os
 import sys
 import uuid
@@ -69,6 +70,8 @@ from cm_tmdb import parse_raw_tmdb_response  # noqa: E402
 PLUGIN_ID = "context_memory"
 PLUGIN_VERSION = "1.0.0"
 SOURCES_CAPABILITY = "context_sources.v1"
+
+logger = logging.getLogger("bazarr_plugin_sdk.plugin.context_memory")
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "auto_translate_opt_in": False,
@@ -223,7 +226,8 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                 pid = str(item.get("id") or "").strip()
                 if pid and pid != PLUGIN_ID:
                     return pid
-        except Exception:
+        except Exception as exc:
+            logger.debug("Failed to discover %s plugin: %s", SOURCES_CAPABILITY, exc)
             return None
         return None
 
@@ -259,8 +263,8 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                     "embed_configured": bool(status.get("embed_configured", False)),
                     "embed_provider": str(status.get("embed_provider") or "none"),
                 }
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Failed to probe status for plugin %s: %s", pid, exc)
         return {
             "available": True,
             "plugin_id": pid,
@@ -296,7 +300,8 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                     timeout=20.0,
                 )
                 return res if isinstance(res, dict) else {"available": False}
-            except Exception:
+            except Exception as exc:
+                logger.debug("Embedding call via plugin %s failed: %s", pid, exc)
                 return {"available": False}
 
         return _embed
@@ -344,7 +349,8 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                         "model": res.get("model") or res.get("model_used") or "",
                     }
                 return res
-            except Exception:
+            except Exception as exc:
+                logger.debug("AI transform call failed (task_tag=%s): %s", payload.get("task_tag"), exc)
                 return {"available": False}
 
         return _transform
@@ -453,8 +459,8 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                     raw_subs = item.get("subtitles")
                     if isinstance(raw_subs, list):
                         subtitles = [dict(s) for s in raw_subs if isinstance(s, Mapping)]
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("host.media.v1 lookup failed for target %s: %s", target, exc)
 
         # Normalize active season/episode fields from host metadata.
         if media.get("season") is None and media.get("season_number") is not None:
@@ -502,8 +508,8 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                     for id_key in ("tmdb_id", "tvdb_id", "imdb_id"):
                         if stored.get(id_key) and not media.get(id_key):
                             media[id_key] = stored[id_key]
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Fallback store metadata hydration failed: %s", exc)
         return media, subtitles
 
     def _list_ai_connections(self, ctx: PluginContext | None) -> dict[str, Any]:
@@ -534,7 +540,8 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                     if mid:
                         out.append(mid)
             return out
-        except Exception:
+        except Exception as exc:
+            logger.debug("list_models failed for connection %s: %s", connection_id, exc)
             return []
 
     # ------------------------------------------------------------------ ExtensionPlugin lifecycle
@@ -959,8 +966,12 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                     "title_key": title_key,
                     "job_name": job_name,
                 }
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning(
+                "host.jobs.v1 enqueue failed for translate_start (%s); falling back to synchronous execution: %s",
+                title_key,
+                exc,
+            )
         return self.translate_with_context(req, ctx, target=target, config=config)
 
     def translate_job(
@@ -1471,8 +1482,12 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                     cues = parsed.cues
                     if not source_lang and sub_ref.get("language"):
                         source_lang = str(sub_ref["language"])
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to read subtitle cue sample for query (%s): %s",
+                        title_key,
+                        exc,
+                    )
 
         config = req.get("config") or {}
         token_budget = req.get("token_budget") or config.get("default_token_budget")
@@ -1814,13 +1829,22 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                                                     if a_src and a_tgt:
                                                         ep_entry["aligned_source_cues"] = a_src
                                                         ep_entry["target_cues"] = a_tgt
-                                            except Exception:
-                                                pass
+                                            except Exception as exc:
+                                                logger.debug(
+                                                    "Failed to read aligned target subtitle during prescan (%s): %s",
+                                                    title_key,
+                                                    exc,
+                                                )
                                     prescan_episodes.append(ep_entry)
                                     scanned_count += 1
                                     if scanned_count >= 24:
                                         break
-                            except Exception:
+                            except Exception as exc:
+                                logger.debug(
+                                    "Skipping episode during prescan (%s) after read/parse error: %s",
+                                    title_key,
+                                    exc,
+                                )
                                 continue
                     except Exception:
                         warnings.append("host_episode_list_unavailable")
@@ -1958,8 +1982,8 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         if callable(fn):
             try:
                 fn(done, total, message)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Progress callback failed (%s/%s): %s", done, total, exc)
 
     def _hydrate_media_from_store(
         self,
@@ -2056,9 +2080,13 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                     "title_key": title_key,
                     "job_name": f"Context Memory: Enrich {display_title[:64]}",
                 }
-        except Exception:
+        except Exception as exc:
             # Fall back to synchronous execution if host.jobs.v1 is unavailable in this environment.
-            pass
+            logger.warning(
+                "host.jobs.v1 enqueue failed for enrich_start (%s); falling back to synchronous execution: %s",
+                title_key,
+                exc,
+            )
         return self.enrich(req, ctx, target=tgt)
 
     def enrich_job(
@@ -2575,8 +2603,12 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                     "title_key": title_key,
                     "job_name": job_name,
                 }
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning(
+                "host.jobs.v1 enqueue failed for suggest_glossary_start (%s); falling back to synchronous execution: %s",
+                title_key,
+                exc,
+            )
         return self.suggest_glossary(req, ctx, target=tgt)
 
     def suggest_glossary_job(

@@ -1,6 +1,6 @@
 {
   "author": "LavX",
-  "bundle_sha256": "b938873975315aaae5c8b16346015737bdc4a4b3a71c40457d8bdfbe5e24de3f",
+  "bundle_sha256": "979fd274c6083c072cb116bc0287fcaa029215cb9138ed008a7d79e1141405c1",
   "dependencies": {
     "requirements": []
   },
@@ -19,9 +19,9 @@
   "entry_module": "context_sources",
   "files": {
     "context_sources.py": "e6308addde4ea488e1be99a88637b262eb4af07427245836369b82da2051addc",
-    "cs_adapters.py": "d6376df3df990574eb8fa206c80d27f85ffe42b7b27d6e2a7d3594e0c6b4c134",
+    "cs_adapters.py": "ba5e471db0d5cd4d977cc49173d0ce3a0d5cfd0bd2b2306c03fbaa14cbfac417",
     "cs_http.py": "0846bf37fe0f831ce25653613edccb36334e85d68a086acd13e29a5bac65d597",
-    "cs_sports_rosters.py": "1fc4c661978aba6cbce09cb2b36361bf5c9ace4729c68224dd6f3b4a4a2388d4"
+    "cs_sports_rosters.py": "fb9befa29ace41696abc8046795039a8575e2a15e3ea1534f51d6f342383a5a8"
   },
   "id": "context_sources",
   "kind": "extension",

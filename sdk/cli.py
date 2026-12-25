@@ -655,11 +655,11 @@ _SETTINGS_PAGE_TEMPLATE_RE = re.compile(r"\{([^{}]*)\}")
 _FALLBACK_KIND_API_METHODS = {
     "bazarr.extension.v1": frozenset({
         "describe", "validate", "migrate", "contributions", "options", "test", "run", "on_task", "on_event",
-        "on_webhook", "run_action",
+        "on_webhook", "run_action", "on_install", "on_upgrade", "on_uninstall", "on_enable", "on_disable",
     }),
     "bazarr.post_processor.v1": frozenset({
         "describe", "validate", "migrate", "contributions", "options", "test", "process", "on_task", "on_event",
-        "on_webhook", "run_action",
+        "on_webhook", "run_action", "on_install", "on_upgrade", "on_uninstall", "on_enable", "on_disable",
     }),
     "bazarr.subtitle_provider.v1": frozenset({
         "describe", "validate", "test", "search", "download",
@@ -669,10 +669,12 @@ _FALLBACK_KIND_API_METHODS = {
         "describe", "validate", "options", "test", "detect_language", "transcribe", "download_model",
         "delete_model",
     }),
-    "bazarr.translator.v1": frozenset({"describe", "validate", "migrate", "options", "test", "translate"}),
+    "bazarr.translator.v1": frozenset({
+        "describe", "validate", "migrate", "options", "resolve_model_pricing", "test", "translate",
+    }),
     "bazarr.workflow.v1": frozenset({
         "describe", "validate", "migrate", "contributions", "options", "test", "match", "run", "on_task", "on_event",
-        "on_webhook", "run_action",
+        "on_webhook", "run_action", "on_install", "on_upgrade", "on_uninstall", "on_enable", "on_disable",
     }),
 }
 # The wire parameters of the methods an action can call, per kind API. An action input or param may only reuse a
@@ -685,6 +687,7 @@ _FALLBACK_KIND_API_METHOD_PARAMS = {
         "run": frozenset({"request"}),
         "on_task": frozenset({"task_id"}),
         "on_event": frozenset({"event"}),
+        "on_upgrade": frozenset({"from_version"}),
         "on_webhook": frozenset({"request"}),
         "run_action": frozenset({"action"}),
     },
@@ -694,6 +697,7 @@ _FALLBACK_KIND_API_METHOD_PARAMS = {
         "process": frozenset({"request"}),
         "on_task": frozenset({"task_id"}),
         "on_event": frozenset({"event"}),
+        "on_upgrade": frozenset({"from_version"}),
         "on_webhook": frozenset({"request"}),
         "run_action": frozenset({"action"}),
     },
@@ -712,6 +716,7 @@ _FALLBACK_KIND_API_METHOD_PARAMS = {
     "bazarr.translator.v1": {
         "migrate": frozenset({"from_version", "settings", "connections"}),
         "options": frozenset({"field"}),
+        "resolve_model_pricing": frozenset({"backend_type", "model", "settings"}),
         "translate": frozenset({"request"}),
     },
     "bazarr.workflow.v1": {
@@ -721,6 +726,7 @@ _FALLBACK_KIND_API_METHOD_PARAMS = {
         "run": frozenset({"request"}),
         "on_task": frozenset({"task_id"}),
         "on_event": frozenset({"event"}),
+        "on_upgrade": frozenset({"from_version"}),
         "on_webhook": frozenset({"request"}),
         "run_action": frozenset({"action"}),
     },

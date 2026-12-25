@@ -4,11 +4,14 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import html
+import logging
 import re
 import urllib.parse
 from typing import Any
 
 from cs_http import HardenedHttpClient, RateLimitedError, ResponseTooLargeError, SourceHttpError
+
+logger = logging.getLogger("bazarr_plugin_sdk.plugin.context_sources.adapters")
 
 BUNDLE_SCHEMA = "bazarr.context_facts.v1"
 
@@ -1822,7 +1825,8 @@ def fetch_thesportsdb(
         except RateLimitedError:
             tsdb_warnings.append("thesportsdb_teams_rate_limited")
             break
-        except Exception:
+        except Exception as exc:
+            logger.warning("TheSportsDB direct team lookup failed: %s", exc)
             continue
 
     ordered_teams = [(t, True) for t in matched_teams] + [(t, False) for t in other_teams]
@@ -1946,7 +1950,8 @@ def fetch_thesportsdb(
         except RateLimitedError:
             tsdb_warnings.append("thesportsdb_players_rate_limited")
             break
-        except Exception:
+        except Exception as exc:
+            logger.warning("TheSportsDB player lookup failed for team %r: %s", tname, exc)
             continue
 
     # Bounded league overview Fact Card + recent/upcoming event venues.
@@ -1973,8 +1978,8 @@ def fetch_thesportsdb(
                                 "external_url": "https://www.thesportsdb.com",
                                 "license_info": "TheSportsDB API",
                             })
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("TheSportsDB league overview lookup failed for league_id=%s: %s", league_id, exc)
         for ep in ("eventspastleague.php", "eventsnextleague.php"):
             try:
                 e_qs = urllib.parse.urlencode({"id": league_id})
@@ -2000,7 +2005,8 @@ def fetch_thesportsdb(
                             "source_kind": "thesportsdb",
                             "license_info": "TheSportsDB API",
                         })
-            except Exception:
+            except Exception as exc:
+                logger.warning("TheSportsDB %s lookup failed for league_id=%s: %s", ep, league_id, exc)
                 continue
 
     return {
@@ -2350,7 +2356,8 @@ def fetch_external_glossary(
                         src_lbl = _clean_sports_term(((ent.get("labels") or {}).get(src_l) or {}).get("value"))
                         if src_lbl:
                             translations_by_key[src_lbl.lower()] = tgt_lbl
-            except Exception:
+            except Exception as exc:
+                logger.warning("Wikidata glossary label batch lookup failed (%s->%s): %s", src_l, tgt_l, exc)
                 continue
 
     page_url = f"https://{src_l}.wikipedia.org/wiki/{encoded_key}"

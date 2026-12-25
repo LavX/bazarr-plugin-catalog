@@ -70,10 +70,6 @@ class AiRepairContextMemoryTests(unittest.TestCase):
         self.assertEqual(manifest["bundle_sha256"], cli.bundle_sha256(manifest, PLUGIN_DIR))
 
     def test_stage_a_fallback_when_context_memory_not_installed(self):
-        try:
-            import pysubs2  # noqa: F401
-        except ImportError:
-            self.skipTest("pysubs2 not installed in host test python")
         mod = _load_ai_repair()
         plugin = mod.AiRepairPlugin()
         ctx = _AsyncFakeCtx(cm_installed=False)
@@ -95,10 +91,6 @@ class AiRepairContextMemoryTests(unittest.TestCase):
         self.assertNotIn("CONTEXT_MEMORY_REFERENCE", ctx.seen_system_prompts[0])
 
     def test_stage_b_skips_context_memory_when_disabled_and_stage_c_injects_when_enabled(self):
-        try:
-            import pysubs2  # noqa: F401
-        except ImportError:
-            self.skipTest("pysubs2 not installed in host test python")
         mod = _load_ai_repair()
         plugin = mod.AiRepairPlugin()
         pack = {
@@ -153,10 +145,6 @@ class AiRepairContextMemoryTests(unittest.TestCase):
         self.assertIn("undercut", ctx_c.seen_system_prompts[0])
 
     def test_ai_repair_forwards_target_and_cues_to_context_memory(self):
-        try:
-            import pysubs2  # noqa: F401
-        except ImportError:
-            self.skipTest("pysubs2 not installed in host test python")
         mod = _load_ai_repair()
         ctx = _AsyncFakeCtx(cm_installed=True, cm_pack={"characters": [{"name": "Edward Elric"}]})
         tgt = {"media_type": "source", "id": 1}
@@ -247,27 +235,9 @@ class AiRepairContextMemoryTests(unittest.TestCase):
         self.assertIn("_PARTIAL_CUES_MISSING_RE", src)
         self.assertIn("_evaluate_partial_error_fallback", src)
 
-        # Exercise the exact helper logic across all 3 formats & edge cases (including without pysubs2).
-        import ast as _ast
-        import re as _re
-
-        tree = _ast.parse(src)
-        ns: dict[str, object] = {"re": _re, "Any": object}
-        wanted = {
-            "_PARTIAL_ALL_FAILED_RE",
-            "_PARTIAL_BATCHES_FAILED_RE",
-            "_PARTIAL_BATCHES_ATTEMPTED_RE",
-            "_PARTIAL_CUES_MISSING_RE",
-            "_evaluate_partial_error_fallback",
-        }
-        for node in tree.body:
-            if isinstance(node, _ast.Assign):
-                names = [t.id for t in node.targets if isinstance(t, _ast.Name)]
-                if any(n in wanted for n in names):
-                    exec(compile(_ast.Module(body=[node], type_ignores=[]), "ai_repair.py", "exec"), ns)
-            elif isinstance(node, _ast.FunctionDef) and node.name in wanted:
-                exec(compile(_ast.Module(body=[node], type_ignores=[]), "ai_repair.py", "exec"), ns)
-        eval_fn = ns["_evaluate_partial_error_fallback"]
+        # Exercise the exact helper logic across all 3 formats and edge cases via direct module import.
+        mod = _load_ai_repair()
+        eval_fn = mod._evaluate_partial_error_fallback
 
         # Format A: X of Y batches failed (including "All endpoints timed out" inside reason!)
         ok, warn = eval_fn("1 of 54 batches failed: All endpoints timed out for batch 12", ["Repaired", ""], 2)
@@ -287,17 +257,8 @@ class AiRepairContextMemoryTests(unittest.TestCase):
         self.assertFalse(eval_fn("1 of 10 batches failed", ["", "   "], 2)[0])
 
     def test_format_context_memory_section_preserves_same_language_correction_arrow(self):
-        src = (ROOT / "plugins" / "ai_repair" / "ai_repair.py").read_text(encoding="utf-8")
-        import ast as _ast
-        from collections.abc import Mapping as _Mapping
-
-        tree = _ast.parse(src)
-        ns: dict[str, object] = {"Mapping": _Mapping, "Any": object}
-        for node in tree.body:
-            if isinstance(node, _ast.FunctionDef) and node.name == "_format_context_memory_section":
-                exec(compile(_ast.Module(body=[node], type_ignores=[]), "ai_repair.py", "exec"), ns)
-                break
-        fmt_fn = ns["_format_context_memory_section"]
+        mod = _load_ai_repair()
+        fmt_fn = mod._format_context_memory_section
 
         section, count = fmt_fn(
             {
@@ -317,20 +278,8 @@ class AiRepairContextMemoryTests(unittest.TestCase):
         self.assertIn("- sleeve", section)
 
     def test_ai_repair_throughput_advisory_and_manifest_hints(self):
-        src = (ROOT / "plugins" / "ai_repair" / "ai_repair.py").read_text(encoding="utf-8")
-        import ast as _ast
-
-        tree = _ast.parse(src)
-        ns: dict[str, object] = {}
-        wanted = {"SLOW_BATCH_ADVISORY_SECONDS", "SLOW_BATCH_MIN_BATCHES", "_build_throughput_advisory"}
-        for node in tree.body:
-            if isinstance(node, _ast.Assign):
-                names = [t.id for t in node.targets if isinstance(t, _ast.Name)]
-                if any(n in wanted for n in names):
-                    exec(compile(_ast.Module(body=[node], type_ignores=[]), "ai_repair.py", "exec"), ns)
-            elif isinstance(node, _ast.FunctionDef) and node.name in wanted:
-                exec(compile(_ast.Module(body=[node], type_ignores=[]), "ai_repair.py", "exec"), ns)
-        adv_fn = ns["_build_throughput_advisory"]
+        mod = _load_ai_repair()
+        adv_fn = mod._build_throughput_advisory
 
         # Partial fallback triggers concise actionable advisory
         adv_partial = adv_fn(elapsed_seconds=12.0, batch_count=2, had_partial_fallback=True)

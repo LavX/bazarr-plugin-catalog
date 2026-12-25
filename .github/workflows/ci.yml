@@ -44,6 +44,11 @@ jobs:
           python3 -m pip install --quiet --require-hashes --only-binary=:all: -r "$RUNNER_TEMP/whisper-test-deps.txt"
           python3 -c "import json;[print(r['name'] + '==' + r['version'] + ' ' + ' '.join('--hash=' + h for h in r['hashes'])) for r in json.load(open('plugins/ai_repair/plugin.json'))['dependencies']['requirements'] if r['name'] == 'pysubs2']" > "$RUNNER_TEMP/ai-repair-test-deps.txt"
           python3 -m pip install --quiet --require-hashes --only-binary=:all: -r "$RUNNER_TEMP/ai-repair-test-deps.txt"
+      - name: Install system test dependencies (ffmpeg)
+        # plugins/mkv_remux E2E tests exercise real ffmpeg/ffprobe remuxing.
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg
       - name: Run test suite
         run: |
           python3 -B scripts/run_tests.py \

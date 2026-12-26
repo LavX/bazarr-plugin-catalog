@@ -1,16 +1,18 @@
 {
   "channel": "beta",
-  "expires": "2027-03-19T18:26:39Z",
+  "expires": "2027-03-26T12:12:33Z",
   "name": "Bazarr+ Plugin Catalog",
-  "not_before": "2026-12-19T18:26:39Z",
+  "not_before": "2026-12-26T12:12:33Z",
   "plugins": [
     {
       "manifest": {
+        "author": "LavX",
         "bundle_sha256": "5a0526133c4ee4d55f5d86be0976b7b1ec619b0285aa627c9870f8abd935d66b",
         "dependencies": {
           "requirements": []
         },
         "description": "Runs Claude Code, Codex CLI, and OpenCode translators inside an isolated managed container.",
+        "docs_url": "https://lavx.github.io/bazarr/guides/managed-services.html",
         "endpoints": [],
         "files": {
           "README.md": "9769e5c4a344e0d6d701d6a2ea07313101bbc2cf5e9aaac293cda87c01b2fca0"
@@ -31,6 +33,7 @@
         "provides": [
           "ai_harness.v1"
         ],
+        "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/ai_harness",
         "requires": [],
         "runtime": {
           "artifact": "oci",
@@ -74,7 +77,8 @@
     },
     {
       "manifest": {
-        "bundle_sha256": "949e6f35f7b2b596d3f3241f1887f32f457190b0169d7214eebe8b68ae405495",
+        "author": "LavX",
+        "bundle_sha256": "e416f677fc33415f9d8d6ed096ba2807a0f0ab442c793c20bc87ce02cd161986",
         "dependencies": {
           "requirements": [
             {
@@ -91,7 +95,7 @@
         "entry_class": "AiRepairPlugin",
         "entry_module": "ai_repair",
         "files": {
-          "ai_repair.py": "25d8a14b38c9655805ea4c73883231366c02aa02e79cf81248a4cddb257a0859"
+          "ai_repair.py": "75cbcf929b40821f9a02ec96c17254bd7a71def5516f4c74cdbc64c35126bd55"
         },
         "id": "ai_repair",
         "kind": "post_processor",
@@ -108,6 +112,7 @@
         "python_tags": [
           "py3"
         ],
+        "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/ai_repair",
         "requires": [
           "host.ai_transform.v1",
           "host.plugins.v1",
@@ -122,7 +127,7 @@
           "fields": [
             {
               "default": "",
-              "description": "Translator connection to use for repair. Leave blank to follow the AI Subtitle Translator default and failover order.",
+              "description": "Translator connection to use for repair. Leave blank to follow the AI Subtitle Translator default and failover order. Fast non-reasoning models are recommended for long ASR and sports tracks.",
               "key": "connection_id",
               "label": "Connection",
               "type": "options"
@@ -253,8 +258,8 @@
               "type": "text"
             },
             {
-              "default": 40,
-              "description": "Target number of cues per batch (subject to backend model ceilings).",
+              "default": 25,
+              "description": "Target number of cues per batch (subject to backend model ceilings). For dense ASR or sports tracks, 15 to 25 with a fast non-reasoning model gives the most reliable throughput.",
               "key": "chunk_size",
               "label": "Chunk Size",
               "max": 200,
@@ -403,7 +408,7 @@
               "fields": [
                 {
                   "default": "",
-                  "description": "Leave blank to follow the AI Subtitle Translator default and failover order.",
+                  "description": "Leave blank to follow the AI Subtitle Translator default and failover order. Fast non-reasoning models are recommended for long ASR and sports tracks.",
                   "key": "connection_id",
                   "label": "Connection",
                   "options_autoload": true,
@@ -597,8 +602,8 @@
               "description": "Controls batching hints passed to the translator backend.",
               "fields": [
                 {
-                  "default": 40,
-                  "description": "Target cues per batch, capped by the backend model output budget.",
+                  "default": 25,
+                  "description": "Target cues per batch, capped by the backend model output budget. Use 15 to 25 with a fast non-reasoning model for dense ASR or sports tracks.",
                   "key": "chunk_size",
                   "label": "Chunk Size",
                   "max": 200,
@@ -808,6 +813,7 @@
     },
     {
       "manifest": {
+        "author": "LavX",
         "bundle_sha256": "e3ccd1c706c6335685cc20a3817e837ee2e96efe7703e9278b8cd5b321925091",
         "dependencies": {
           "requirements": [
@@ -946,6 +952,7 @@
           ]
         },
         "description": "Translate subtitles with Claude (Anthropic), OpenRouter, Google Gemini, OpenAI-compatible servers, or managed AI CLI harnesses.",
+        "docs_url": "https://lavx.github.io/bazarr/guides/ai-translation.html",
         "endpoints": [
           "https://api.anthropic.com:443",
           "https://generativelanguage.googleapis.com:443",
@@ -982,6 +989,7 @@
           "cp314",
           "cp315"
         ],
+        "repository": "https://github.com/LavX/ai-subtitle-translator",
         "runtime": {
           "artifact": "python",
           "process": "worker"
@@ -2012,7 +2020,7 @@
                   "secret": false,
                   "show_if": {
                     "equals": "smartfast",
-                    "field": "routing"
+                    "key": "routing"
                   },
                   "type": "text"
                 },
@@ -2204,7 +2212,8 @@
     },
     {
       "manifest": {
-        "bundle_sha256": "99f7a59416aa9e24eb7512b225b1d8d75e9521164e323c589a77480da1f21bb7",
+        "author": "LavX",
+        "bundle_sha256": "f49724392ef2ba02dea05ccabc97a649efe92b1ba7d04bfceaeffe8287a966af",
         "dependencies": {
           "requirements": []
         },
@@ -2213,16 +2222,16 @@
         "entry_class": "ContextMemoryStorePlugin",
         "entry_module": "context_memory",
         "files": {
-          "cm_matching.py": "7d94ef41f51e449844151009d9fb55ccc1ff4608d7f8fe5afa447070f47a8806",
-          "cm_retrieval.py": "2041fd15c9e93984d0007ebeacb7b33365df6feda926c99746f84b99d72d4c70",
-          "cm_security.py": "81479cb3e67b2e704b0b0c25664259844f34f8062d5b84c4b3697a37618c3714",
-          "cm_storage.py": "d787fb301254d54fb2e81703cb739888e9bdc406c33f4cce694224817816db7d",
-          "cm_subtitles.py": "46a4e12e2b40b4d047acc590c1df19430da3e051deaa4080e80962816108a685",
+          "cm_matching.py": "4a332b068d2a324cc872833f9b36a61c162626b577895dd0c5561778e835d314",
+          "cm_retrieval.py": "691b20501c2e93c0ed269484c2d8830cdfdaab94d5e1592628ef42d83edb59fe",
+          "cm_security.py": "f8c2701320ca1b6187aaa158e144158921253d34f60e97fb0f857420637cc359",
+          "cm_storage.py": "2a1c5ce24fbbf61f0d414ef392db816a1e10b8e0f6bc026c6bd5e981689a2a6e",
+          "cm_subtitles.py": "7ebb68386e34b8fe130788d3a4651460974ee25b7f00a8d9509b658de798e2a7",
           "cm_tmdb.py": "bbcc7ed70a44242ccb38d7acedcb6d442d8f4e5fb3f68c98759c03ff74cc78ba",
-          "context_memory.py": "7972c82272709dc6be92422e5e27f4e2f0c2a2daefed883afcab2300370ef331",
-          "ui/app.js": "2f9352f37e90284b73c214aabd955c7c224e07b38f4022b1cc3bfa5cb51c082f",
-          "ui/index.html": "924fa7cee10314400ffbe17fa8a38870b05d81e403b01ba771a4fb7f139efdbb",
-          "ui/styles.css": "b35e69034203d588feea045551a89a879bfb8d0a840a3c54d7dce723ffe9d35f"
+          "context_memory.py": "a2b983f32922b08911eb99c33b385cf1f663adad4ca62efa64df671e27a96e37",
+          "ui/app.js": "e1f1907358f8a4b6c53cb61c0d4f07a5d10dc4e8a8cc00f19206a111c735c8a0",
+          "ui/index.html": "67391aa7e5840ad5221d89787e0119a98a41da88f5511b50d41454fdfa81010b",
+          "ui/styles.css": "60ee78202649a8c21ede8d44561b03e2488c032807963e9a2bd9a790be734aaa"
         },
         "id": "context_memory",
         "kind": "extension",
@@ -2242,6 +2251,7 @@
         "python_tags": [
           "py3"
         ],
+        "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/context_memory",
         "requires": [
           "host.ai_transform.v1",
           "host.events.v1",
@@ -2481,7 +2491,8 @@
     },
     {
       "manifest": {
-        "bundle_sha256": "61be025a3766bb78e4a7e8eb5d6bd5c3ede3d4ec548ab47af83f9f453193da4b",
+        "author": "LavX",
+        "bundle_sha256": "979fd274c6083c072cb116bc0287fcaa029215cb9138ed008a7d79e1141405c1",
         "dependencies": {
           "requirements": []
         },
@@ -2499,9 +2510,10 @@
         "entry_class": "ContextSourcesPluginImpl",
         "entry_module": "context_sources",
         "files": {
-          "context_sources.py": "d392104f9eead487c237c6a0abf854490094e446f1218699b565cad805625719",
-          "cs_adapters.py": "737514b24311006d7f83aad2d2d66a855780ec24fec405ad4469f12ccc925f44",
-          "cs_http.py": "0846bf37fe0f831ce25653613edccb36334e85d68a086acd13e29a5bac65d597"
+          "context_sources.py": "e6308addde4ea488e1be99a88637b262eb4af07427245836369b82da2051addc",
+          "cs_adapters.py": "ba5e471db0d5cd4d977cc49173d0ce3a0d5cfd0bd2b2306c03fbaa14cbfac417",
+          "cs_http.py": "0846bf37fe0f831ce25653613edccb36334e85d68a086acd13e29a5bac65d597",
+          "cs_sports_rosters.py": "fb9befa29ace41696abc8046795039a8575e2a15e3ea1534f51d6f342383a5a8"
         },
         "id": "context_sources",
         "kind": "extension",
@@ -2521,6 +2533,7 @@
         "python_tags": [
           "py3"
         ],
+        "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/context_sources",
         "requires": [],
         "runtime": {
           "artifact": "python",
@@ -2563,6 +2576,13 @@
               "description": "Enable Wikimedia REST API (Wikipedia CC BY-SA 4.0) diegetic lore fetching via Wikidata sitelinks. Off by default because wiki prose may contain series spoilers.",
               "key": "enable_wikimedia",
               "label": "Enable Wikimedia REST (Spoiler Opt-In)",
+              "type": "toggle"
+            },
+            {
+              "default": true,
+              "description": "Enable Wikipedia Glossary and Wikidata multilingual terminology lookup (safe, non-spoiler, quarantined in Review Inbox).",
+              "key": "enable_glossary",
+              "label": "Enable Wikipedia Glossary (Terminology)",
               "type": "toggle"
             },
             {
@@ -2682,6 +2702,13 @@
                   "type": "toggle"
                 },
                 {
+                  "default": true,
+                  "description": "Looks up Wikipedia domain glossaries via api.wikimedia.org and resolves multilingual CC0 labels via www.wikidata.org. All candidates are quarantined in the Review Inbox.",
+                  "key": "enable_glossary",
+                  "label": "Enable Wikipedia Glossary (Terminology)",
+                  "type": "toggle"
+                },
+                {
                   "default": false,
                   "description": "Fetches structured cast and localized title metadata from api.themoviedb.org when a TMDB API key is provided.",
                   "key": "enable_tmdb",
@@ -2786,11 +2813,13 @@
     },
     {
       "manifest": {
+        "author": "FlareSolverr",
         "bundle_sha256": "fdf585bd3fb7bceb8c8479eab8bd93d5dcaef08c40f61415440024254247e3f9",
         "dependencies": {
           "requirements": []
         },
         "description": "Solves Cloudflare challenges for subtitle providers inside an isolated managed container.",
+        "docs_url": "https://lavx.github.io/bazarr/guides/managed-services.html",
         "endpoints": [],
         "files": {
           "README.md": "07241faa8b8267a3a16e1987b36bb854c6a76b79c9c9972c7db5cc66504e1744"
@@ -2813,6 +2842,7 @@
         "provides": [
           "flaresolverr.v1"
         ],
+        "repository": "https://github.com/FlareSolverr/FlareSolverr",
         "requires": [],
         "runtime": {
           "artifact": "oci",
@@ -2856,6 +2886,7 @@
     },
     {
       "manifest": {
+        "author": "LavX",
         "bundle_sha256": "9a08498532a4de22107d24b54682afa4c9a9285e6294dd605f70ca4b6df3b75f",
         "dependencies": {
           "requirements": [
@@ -2964,6 +2995,7 @@
         "python_tags": [
           "py3"
         ],
+        "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/google_translate",
         "runtime": {
           "artifact": "python",
           "process": "worker"
@@ -2981,7 +3013,498 @@
     },
     {
       "manifest": {
-        "bundle_sha256": "1d67402eb831ce809e9839227fcc0159deca76d27eb08a3a603bbc171ae300ed",
+        "author": "LavX",
+        "bundle_sha256": "9eb780490c2438f72af96a6d789bed4b9f69362f4a4291e84f1e62fb3cd4c35a",
+        "dependencies": {
+          "requirements": []
+        },
+        "description": "Safely remux external sidecar subtitles into MKV video containers using mkvmerge or ffmpeg with disk-space guards, container verification, and atomic swap.",
+        "endpoints": [],
+        "entry_class": "MkvRemuxPlugin",
+        "entry_module": "mkv_remux",
+        "files": {
+          "mkv_engine.py": "1dc2478afd4eee374ac603f7c12219192e4836ac46056a71ab216b06b28faa17",
+          "mkv_probe.py": "58ec93354dfe41da570f2ebe7588668343623a136d68e1deae6ce1566efe0110",
+          "mkv_remux.py": "734239249eeaf54981cb0eddcf8552c5ca03274297abcf47e4122a8b975a5ee5"
+        },
+        "id": "mkv_remux",
+        "kind": "post_processor",
+        "kind_api": "bazarr.post_processor.v1",
+        "min_host_version": "2.8.3",
+        "name": "MKV Subtitle Remux",
+        "permissions": [
+          "binaries",
+          "media_read",
+          "media_write"
+        ],
+        "platforms": [
+          "any"
+        ],
+        "provides": [
+          "subtitle.mkv_remux.v1"
+        ],
+        "python_tags": [
+          "py3"
+        ],
+        "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/mkv_remux",
+        "requires": [
+          "host.subtitles.v1"
+        ],
+        "runtime": {
+          "artifact": "python",
+          "process": "worker"
+        },
+        "schema_version": 2,
+        "settings": {
+          "fields": [
+            {
+              "choices": [
+                {
+                  "label": "Auto (prefer mkvmerge, fall back to ffmpeg)",
+                  "value": "auto"
+                },
+                {
+                  "label": "mkvmerge (MKVToolNix)",
+                  "value": "mkvmerge"
+                },
+                {
+                  "label": "ffmpeg (with ffprobe)",
+                  "value": "ffmpeg"
+                }
+              ],
+              "default": "auto",
+              "description": "Preferred muxer backend used to inspect and remux MKV containers.",
+              "key": "engine_preference",
+              "label": "Muxer Engine",
+              "type": "choice"
+            },
+            {
+              "default": "mkvmerge",
+              "description": "Executable name on PATH (default: mkvmerge) or full path to mkvmerge.",
+              "key": "mkvmerge_path",
+              "label": "mkvmerge Path",
+              "type": "text"
+            },
+            {
+              "default": "ffmpeg",
+              "description": "Executable name on PATH (default: ffmpeg) or full path to ffmpeg. ffprobe is resolved alongside ffmpeg or on PATH.",
+              "key": "ffmpeg_path",
+              "label": "ffmpeg Path",
+              "type": "text"
+            },
+            {
+              "default": 600,
+              "description": "Maximum duration in seconds allowed for a single MKV remux operation.",
+              "key": "timeout_seconds",
+              "label": "Remux Timeout (seconds)",
+              "max": 7200,
+              "min": 30,
+              "type": "integer"
+            },
+            {
+              "choices": [
+                {
+                  "label": "Skip if matching track exists",
+                  "value": "skip"
+                },
+                {
+                  "label": "Replace existing matching track",
+                  "value": "replace"
+                },
+                {
+                  "label": "Append alongside existing tracks",
+                  "value": "append"
+                }
+              ],
+              "default": "skip",
+              "description": "Behavior when the MKV already contains an embedded subtitle with the same language, forced, and hearing-impaired flags.",
+              "key": "duplicate_policy",
+              "label": "Duplicate Track Policy",
+              "type": "choice"
+            },
+            {
+              "default": false,
+              "description": "Mark the newly embedded subtitle track as the Matroska default subtitle track.",
+              "key": "mark_as_default",
+              "label": "Set Default Track Flag",
+              "type": "toggle"
+            },
+            {
+              "default": "",
+              "description": "Optional track title for embedded subtitles. Supports {lang}, {lang_iso}, {forced}, and {hi} placeholders.",
+              "key": "track_title",
+              "label": "Track Title",
+              "type": "text"
+            },
+            {
+              "default": false,
+              "description": "Delete the external sidecar subtitle file after the remuxed MKV has been verified and atomically swapped. Disabled by default to preserve Bazarr sidecar tracking and avoid unexpected Sonarr/Radarr file-size or hash mismatches.",
+              "key": "remove_sidecar",
+              "label": "Remove Sidecar Subtitle After Remux",
+              "type": "toggle"
+            },
+            {
+              "default": 64,
+              "description": "Minimum extra free disk space in MiB required in the target folder beyond the full MKV and subtitle copy size.",
+              "key": "min_free_margin_mb",
+              "label": "Minimum Free Space Margin (MiB)",
+              "max": 4096,
+              "min": 16,
+              "type": "integer"
+            },
+            {
+              "default": 5.0,
+              "description": "Extra free disk space percentage of the MKV size required before remuxing. The larger of MiB and percentage margins is enforced.",
+              "key": "free_margin_percent",
+              "label": "Free Space Margin (%)",
+              "max": 50.0,
+              "min": 0.0,
+              "type": "number"
+            },
+            {
+              "default": false,
+              "description": "Automatically remux sidecar subtitles into their parent MKV after download or upgrade.",
+              "key": "auto_run_on_download",
+              "label": "Run Automatically on Download",
+              "type": "toggle"
+            },
+            {
+              "default": "",
+              "description": "Optional comma-separated language codes to remux automatically. Leave blank for all languages.",
+              "key": "auto_run_languages",
+              "label": "Languages",
+              "type": "text"
+            },
+            {
+              "default": "",
+              "description": "Optional comma-separated media types (episode, movie, sports, source). Leave blank for all.",
+              "key": "auto_run_media_types",
+              "label": "Media Types",
+              "type": "text"
+            },
+            {
+              "default": 0,
+              "description": "Minimum subtitle score (0 to 100) eligible for automatic remux.",
+              "key": "auto_run_min_score",
+              "label": "Minimum Score",
+              "max": 100,
+              "min": 0,
+              "type": "integer"
+            },
+            {
+              "default": 100,
+              "description": "Maximum subtitle score (0 to 100) eligible for automatic remux.",
+              "key": "auto_run_max_score",
+              "label": "Maximum Score",
+              "max": 100,
+              "min": 0,
+              "type": "integer"
+            },
+            {
+              "default": false,
+              "description": "Skip subtitles created by generated-subtitle or auto-translation providers.",
+              "key": "auto_run_skip_generated",
+              "label": "Skip Generated Subtitles",
+              "type": "toggle"
+            },
+            {
+              "default": false,
+              "description": "Skip subtitles downloaded manually by a user.",
+              "key": "auto_run_skip_manual",
+              "label": "Skip Manual Downloads",
+              "type": "toggle"
+            },
+            {
+              "default": false,
+              "description": "Skip subtitles downloaded as upgrades over an existing subtitle.",
+              "key": "auto_run_skip_upgrade",
+              "label": "Skip Upgrades",
+              "type": "toggle"
+            }
+          ]
+        },
+        "settings_page": {
+          "description": "Embed sidecar subtitles into MKV video containers without re-encoding video or audio streams.",
+          "sections": [
+            {
+              "description": "Choose which muxing tool to use and configure binary paths and timeouts.",
+              "fields": [
+                {
+                  "default": "auto",
+                  "description": "Auto uses mkvmerge when installed and falls back to ffmpeg with ffprobe.",
+                  "key": "engine_preference",
+                  "label": "Muxer Engine",
+                  "options": [
+                    {
+                      "description": "Prefer mkvmerge when installed; otherwise fall back to ffmpeg and ffprobe.",
+                      "label": "Auto (prefer mkvmerge, fall back to ffmpeg)",
+                      "value": "auto"
+                    },
+                    {
+                      "description": "Require MKVToolNix mkvmerge for probing and remuxing.",
+                      "label": "mkvmerge (MKVToolNix)",
+                      "value": "mkvmerge"
+                    },
+                    {
+                      "description": "Use ffmpeg for stream-copy Matroska muxing and ffprobe for verification.",
+                      "label": "ffmpeg (with ffprobe)",
+                      "value": "ffmpeg"
+                    }
+                  ],
+                  "required": true,
+                  "type": "choice"
+                },
+                {
+                  "default": "mkvmerge",
+                  "description": "Executable name on PATH (default: mkvmerge) or full path to mkvmerge.",
+                  "executable_names": [
+                    "mkvmerge",
+                    "mkvmerge.exe"
+                  ],
+                  "grant": "executable",
+                  "key": "mkvmerge_path",
+                  "label": "mkvmerge Path",
+                  "type": "text",
+                  "visible_when": {
+                    "engine_preference": [
+                      "auto",
+                      "mkvmerge"
+                    ]
+                  }
+                },
+                {
+                  "companion_names": [
+                    "ffprobe",
+                    "ffprobe.exe"
+                  ],
+                  "default": "ffmpeg",
+                  "description": "Executable name on PATH (default: ffmpeg) or full path to ffmpeg. ffprobe is resolved alongside ffmpeg or on PATH.",
+                  "executable_names": [
+                    "ffmpeg",
+                    "ffmpeg.exe"
+                  ],
+                  "grant": "executable",
+                  "key": "ffmpeg_path",
+                  "label": "ffmpeg Path",
+                  "type": "text",
+                  "visible_when": {
+                    "engine_preference": [
+                      "auto",
+                      "ffmpeg"
+                    ]
+                  }
+                },
+                {
+                  "default": 600,
+                  "description": "Maximum duration in seconds allowed for a single MKV remux operation.",
+                  "key": "timeout_seconds",
+                  "label": "Remux Timeout (seconds)",
+                  "max": 7200,
+                  "min": 30,
+                  "step": 30,
+                  "type": "integer"
+                }
+              ],
+              "id": "engine",
+              "title": "Muxer Engine and Paths"
+            },
+            {
+              "description": "Control embedded track metadata, duplicate handling, and sidecar cleanup.",
+              "fields": [
+                {
+                  "default": "skip",
+                  "description": "How to handle an MKV that already contains an embedded subtitle matching the same language, forced, and hearing-impaired flags.",
+                  "key": "duplicate_policy",
+                  "label": "Duplicate Track Policy",
+                  "options": [
+                    {
+                      "description": "Leave the MKV untouched when a matching embedded track already exists.",
+                      "label": "Skip if matching track exists",
+                      "value": "skip"
+                    },
+                    {
+                      "description": "Remove matching embedded subtitle tracks and insert the new subtitle while keeping all other tracks.",
+                      "label": "Replace existing matching track",
+                      "value": "replace"
+                    },
+                    {
+                      "description": "Always add the new subtitle track alongside any existing embedded tracks.",
+                      "label": "Append alongside existing tracks",
+                      "value": "append"
+                    }
+                  ],
+                  "required": true,
+                  "type": "choice"
+                },
+                {
+                  "default": false,
+                  "description": "Set the Matroska default flag on the newly embedded subtitle track.",
+                  "key": "mark_as_default",
+                  "label": "Set Default Track Flag",
+                  "type": "toggle"
+                },
+                {
+                  "default": "",
+                  "description": "Optional track title applied to the embedded subtitle. Supports {lang}, {lang_iso}, {forced}, and {hi} placeholders.",
+                  "key": "track_title",
+                  "label": "Track Title",
+                  "max_length": 128,
+                  "placeholder": "{lang} {hi} {forced}",
+                  "type": "text"
+                },
+                {
+                  "default": false,
+                  "description": "Delete the external sidecar subtitle file after the remuxed MKV has been verified and atomically swapped. Note: remuxing changes the MKV file size and hash tracked by Sonarr/Radarr; keeping sidecars enabled (off) is safest for Bazarr tracking.",
+                  "key": "remove_sidecar",
+                  "label": "Remove Sidecar Subtitle After Remux",
+                  "type": "toggle"
+                }
+              ],
+              "id": "track_behavior",
+              "title": "Track Metadata and Sidecar Policy"
+            },
+            {
+              "description": "Guards checked before writing the hidden staging copy next to the MKV.",
+              "fields": [
+                {
+                  "default": 64,
+                  "description": "Minimum extra free disk space in MiB required beyond the full MKV and subtitle copy size.",
+                  "key": "min_free_margin_mb",
+                  "label": "Minimum Free Space Margin (MiB)",
+                  "max": 4096,
+                  "min": 16,
+                  "step": 16,
+                  "type": "integer"
+                },
+                {
+                  "default": 5.0,
+                  "description": "Extra free disk space percentage of the MKV size required before remuxing. The larger of MiB and percentage margins is enforced.",
+                  "key": "free_margin_percent",
+                  "label": "Free Space Margin (%)",
+                  "max": 50.0,
+                  "min": 0.0,
+                  "step": 1.0,
+                  "type": "number"
+                }
+              ],
+              "id": "safety",
+              "title": "Disk Space Guardrails"
+            },
+            {
+              "description": "Optionally remux sidecar subtitles into MKV files automatically after download or upgrade.",
+              "fields": [
+                {
+                  "default": false,
+                  "description": "Subscribe to subtitle download and upgrade events (runs after AI Subtitle Repair when both are active).",
+                  "key": "auto_run_on_download",
+                  "label": "Run Automatically on Download",
+                  "type": "toggle"
+                },
+                {
+                  "default": "",
+                  "description": "Comma-separated language codes (for example en, hu). Leave blank for all languages.",
+                  "key": "auto_run_languages",
+                  "label": "Languages",
+                  "placeholder": "en, hu",
+                  "type": "text",
+                  "visible_when": {
+                    "auto_run_on_download": true
+                  }
+                },
+                {
+                  "default": "",
+                  "description": "Comma-separated media types (episode, movie, sports, source). Leave blank for all.",
+                  "key": "auto_run_media_types",
+                  "label": "Media Types",
+                  "placeholder": "episode, movie",
+                  "type": "text",
+                  "visible_when": {
+                    "auto_run_on_download": true
+                  }
+                },
+                {
+                  "default": 0,
+                  "description": "Minimum subtitle score eligible for automatic remux.",
+                  "key": "auto_run_min_score",
+                  "label": "Minimum Score",
+                  "max": 100,
+                  "min": 0,
+                  "step": 1,
+                  "type": "integer",
+                  "visible_when": {
+                    "auto_run_on_download": true
+                  }
+                },
+                {
+                  "default": 100,
+                  "description": "Maximum subtitle score eligible for automatic remux.",
+                  "key": "auto_run_max_score",
+                  "label": "Maximum Score",
+                  "max": 100,
+                  "min": 0,
+                  "step": 1,
+                  "type": "integer",
+                  "visible_when": {
+                    "auto_run_on_download": true
+                  }
+                },
+                {
+                  "default": false,
+                  "description": "Skip generated subtitles and outputs marked to skip auto-translation.",
+                  "key": "auto_run_skip_generated",
+                  "label": "Skip Generated Subtitles",
+                  "type": "toggle",
+                  "visible_when": {
+                    "auto_run_on_download": true
+                  }
+                },
+                {
+                  "default": false,
+                  "description": "Skip subtitles downloaded manually.",
+                  "key": "auto_run_skip_manual",
+                  "label": "Skip Manual Downloads",
+                  "type": "toggle",
+                  "visible_when": {
+                    "auto_run_on_download": true
+                  }
+                },
+                {
+                  "default": false,
+                  "description": "Skip subtitles downloaded as upgrades.",
+                  "key": "auto_run_skip_upgrade",
+                  "label": "Skip Upgrades",
+                  "type": "toggle",
+                  "visible_when": {
+                    "auto_run_on_download": true
+                  }
+                }
+              ],
+              "id": "auto_run",
+              "title": "Automatic Post-Download"
+            }
+          ],
+          "slug": "mkv_remux",
+          "test_action": {
+            "label": "Test Muxer Binaries",
+            "op": "test"
+          },
+          "title": "MKV Subtitle Remux"
+        },
+        "settings_version": 1,
+        "source": {
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "plugins/mkv_remux",
+          "ref": "main",
+          "repo": "LavX/bazarr-plugin-catalog",
+          "type": "github"
+        },
+        "version": "0.1.0"
+      }
+    },
+    {
+      "manifest": {
+        "author": "LavX",
+        "bundle_sha256": "3b8375bc657af1af451060bf79156965ce51f9abd9456353c4893ebc1b57bbca",
         "dependencies": {
           "requirements": [
             {
@@ -3105,7 +3628,7 @@
         "entry_class": "WhisperPlugin",
         "entry_module": "whisper",
         "files": {
-          "whisper.py": "9ff721fbfe8faacdedfe209633d67023284f08a9d4699c4d0b69fdf9fa5e728e"
+          "whisper.py": "7b285a5453d1ae2e357428bfbbfa36b34b49683f9e369e5d41fc25aa68964224"
         },
         "id": "whisper",
         "kind": "transcriber",
@@ -3130,6 +3653,7 @@
           "cp314",
           "cp315"
         ],
+        "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/whisper",
         "requires": [],
         "runtime": {
           "artifact": "python",
@@ -3781,11 +4305,13 @@
     },
     {
       "manifest": {
+        "author": "LavX",
         "bundle_sha256": "e7721b32fb82a641dbe1a163dbe6f9ce487d307bad2446d8ccaea55c25c1a05a",
         "dependencies": {
           "requirements": []
         },
         "description": "Extends WhisperAI with GPU acceleration via Faster-Whisper (Large-v3-Turbo and Large-v3) and Silero VAD on NVIDIA GPUs (CUDA) inside an isolated managed container (~8.6 GB image; models auto-download into persistent cache).",
+        "docs_url": "https://lavx.github.io/bazarr/guides/managed-services.html",
         "endpoints": [],
         "extends": {
           "capability": "whisper.transcriber.v1",
@@ -3811,6 +4337,7 @@
           "whisper_gpu.v1",
           "whisper_gpu_cuda.v1"
         ],
+        "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/whisper_gpu_cuda",
         "requires": [],
         "runtime": {
           "artifact": "oci",
@@ -3856,11 +4383,13 @@
     },
     {
       "manifest": {
+        "author": "LavX",
         "bundle_sha256": "db19e43a1d5c0d90cb6813337e93a1b119f7c253b075ddcc0b0d12de142661f2",
         "dependencies": {
           "requirements": []
         },
         "description": "Extends WhisperAI with GPU acceleration via transcribe.cpp Vulkan GGUF models (Whisper Large-v3-Turbo and Parakeet TDT v3) and Silero VAD on AMD and Intel GPUs (/dev/dri) inside an isolated managed container (~14.5 GB image; models auto-download into persistent cache).",
+        "docs_url": "https://lavx.github.io/bazarr/guides/managed-services.html",
         "endpoints": [],
         "extends": {
           "capability": "whisper.transcriber.v1",
@@ -3885,6 +4414,7 @@
           "whisper_gpu.v1",
           "whisper_gpu_vulkan.v1"
         ],
+        "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/whisper_gpu_vulkan",
         "requires": [],
         "runtime": {
           "artifact": "oci",
@@ -3930,7 +4460,8 @@
     },
     {
       "manifest": {
-        "bundle_sha256": "fbba3070e43f8d2c8fe610a0c82581d619081da71bcda5c58575d93016b7a485",
+        "author": "LavX",
+        "bundle_sha256": "2bb52f5c75d031b33eca7416684d6cdd2d8672b20dd7895580e5529a61342480",
         "dependencies": {
           "requirements": []
         },
@@ -3939,16 +4470,16 @@
         "entry_class": "WorkflowPlugin",
         "entry_module": "workflow",
         "files": {
-          "ui/app.js": "b28fac5c07d7e1a248770eeee30bd9e709c9e7681d11c7ecd37ed05c3d5f6c08",
-          "ui/graph.js": "ab9ea38fffb77752e8127440b879539d99b2fb30edf70be05404413393bfe6c2",
-          "ui/index.html": "15b46f903cd281aebc54bef2d393a881210303511579e55d07f0f92c8c917115",
-          "ui/inspector.js": "ffc838750c4b89e1df02c7361e32fa781e3d280d54e633a8d38c828cfd9c3ac9",
-          "ui/styles.css": "9577553ed0b883113ca229a5342f29996fb4f44554c4cf559d960cf37f192b56",
+          "ui/app.js": "2911f67421abf7804eac5f0c62c1ec7c8c14f35511e3e0f001a06ea6a93402ab",
+          "ui/graph.js": "01ea956c66c5d9ba86b396a2b8ca2204cc5730543ee81ed863f917c0cd5d93bf",
+          "ui/index.html": "8e9804692f7e02021750e0ecb82d26a2d65370a4c42d83cb684bb04ec2c51e43",
+          "ui/inspector.js": "986f9aa487cef6b97475ffd1c3d6bcf45f3c5f0accaf203001f803bcd9ed24e7",
+          "ui/styles.css": "b659975e93a52aad4e88ba6b25f2964c7cd400a0ddbb3ec9eba6b1bdeae99345",
           "workflow.py": "de29edb28b034a8db34222f501fa7fc8c267722f1c11228293374e4b9b1fa0ad",
           "workflow_lib/__init__.py": "d0172475a3ad71a2b026be26b8b71427c50b3aee37a29c9630d88bf2afdc6d0c",
-          "workflow_lib/executor.py": "87867a82a2ca9381f1e790941854eb8e4a8844ec26d26da0fd3f2995533c9328",
-          "workflow_lib/presets.py": "04568fb625625b9b533cdad8e610e191a3a88f54b3755da323d2df2b89bc92ad",
-          "workflow_lib/schema.py": "99689320915e902c8a9c961ec9a34e785e219c0a58c44dff41c5ce68fa5fa24e",
+          "workflow_lib/executor.py": "90b7cde1143b8c0b633daec8761f0ec11b95efbb4ac7020302923dd808b9ac1c",
+          "workflow_lib/presets.py": "db16e1432da9a91a0cf0408bc60fbfca468a6f736b66ffdbd9c4f2a105c2bf15",
+          "workflow_lib/schema.py": "0654504fd8178100a61fef88337c40eab41561e3d030e0c9367c87bc9c7547ba",
           "workflow_lib/state.py": "9ff1bcc5072a75511809ba919c5ed89a42b2c10e18f328d9c94d6593843d066f"
         },
         "id": "workflow",
@@ -3968,6 +4499,7 @@
         "python_tags": [
           "py3"
         ],
+        "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/workflow",
         "requires": [
           "host.media.v1",
           "host.subtitles.v1",
@@ -4155,6 +4687,6 @@
   ],
   "providers": [],
   "schema_version": 2,
-  "signed_version": 1797704799,
-  "source_commit": "5cfee05185e1628a34005595ef76a4ef14bb849e"
+  "signed_version": 1798287153,
+  "source_commit": "1ecac1af48892ee2bd0cf06e176f9ac5d8272d79"
 }

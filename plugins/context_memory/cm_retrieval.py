@@ -857,7 +857,22 @@ def build_context_pack(
                 e_rows.append(row)
 
             cur_a = conn.execute(
-                "SELECT entity_id, lang, surface_form FROM entity_aliases WHERE title_key = ?;",
+                """
+                SELECT entity_id, lang, surface_form FROM entity_aliases
+                WHERE title_key = ?
+                  AND trust_tier IN ('pinned', 'metadata', 'human_sub', 'external_structured', 'promoted')
+                ORDER BY
+                    CASE trust_tier
+                        WHEN 'pinned' THEN 5
+                        WHEN 'metadata' THEN 4
+                        WHEN 'human_sub' THEN 4
+                        WHEN 'external_structured' THEN 3
+                        WHEN 'promoted' THEN 2
+                        ELSE 1
+                    END DESC,
+                    is_canonical DESC,
+                    surface_form ASC;
+                """,
                 (tk,),
             ).fetchall()
             for arow in cur_a:

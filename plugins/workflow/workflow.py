@@ -449,144 +449,204 @@ class WorkflowPlugin(BaseWorkflowPlugin):
         failed = 0
         offset = 0
         page_size = min(500, max_items * 2 if only_unprocessed else max_items)
+        attempted_skeys: set[str] = set()
+        counted_skipped_skeys: set[str] = set()
+        exhausted = False
 
-        while processed < max_items:
-            ctx.raise_if_cancelled()
-            list_payload: dict[str, Any] = {
-                "op": "list_items",
-                "media_types": list(match["media_types"]),
-                "limit": page_size,
-                "offset": offset,
-                "missing_only": (scope == "missing_subtitles"),
-            }
-            if profile_ids:
-                list_payload["profile_ids"] = list(profile_ids)
-            reply = await ctx.host_call("host.media.v1", list_payload, timeout=60.0, cancellable=True)
-            items = reply.get("items") if isinstance(reply, Mapping) else None
-            if not isinstance(items, list) or not items:
+        while processed < max_items and not exhausted:
+            needed = max_items - processed
+            planned: list[tuple[str, str, dict[str, Any] | None, str, bool, bool, dict[str, Any]]] = []
+            planned_skeys: set[str] = set()
+            prev_page_sig: tuple[Any, ...] | None = None
+
+            # Snapshot eligible targets across pages BEFORE executing any mutating
+            # workflows so completed items removed from missing_only results cannot
+            # shift subsequent offsets and skip unvisited media.
+            while len(planned) < needed:
+                ctx.raise_if_cancelled()
+                list_payload: dict[str, Any] = {
+                    "op": "list_items",
+                    "media_types": list(match["media_types"]),
+                    "limit": page_size,
+                    "offset": offset,
+                    "missing_only": (scope == "missing_subtitles"),
+                }
+                if profile_ids:
+                    list_payload["profile_ids"] = list(profile_ids)
+                reply = await ctx.host_call("host.media.v1", list_payload, timeout=60.0, cancellable=True)
+                items = reply.get("items") if isinstance(reply, Mapping) else None
+                if not isinstance(items, list) or not items:
+                    exhausted = True
+                    break
+
+                page_sig = tuple(
+                    (
+                        normalize_media_type(it["target"].get("media_type")),
+                        it["target"].get("id"),
+                        it["target"].get("arr_instance_id"),
+                    )
+                    if isinstance(it, Mapping) and isinstance(it.get("target"), Mapping)
+                    else None
+                    for it in items
+                )
+                if prev_page_sig is not None and page_sig == prev_page_sig:
+                    exhausted = True
+                    break
+                prev_page_sig = page_sig
+
+                page_start = offset
+                stopped_early_at: int | None = None
+                for item_idx, item in enumerate(items):
+                    if len(planned) >= needed:
+                        stopped_early_at = item_idx
+                        break
+                    ctx.raise_if_cancelled()
+                    if not isinstance(item, Mapping) or not item.get("has_file", True):
+                        continue
+                    target = item.get("target")
+                    if not isinstance(target, Mapping):
+                        continue
+                    mtype = normalize_media_type(target.get("media_type"))
+                    if mtype not in set(match["media_types"]):
+                        continue
+                    source_ver = str(item.get("source_version") or "")
+                    audio_langs = item.get("audio_languages") or []
+                    audio_lang = str(audio_langs[0]).lower() if audio_langs else ""
+
+                    work_units: list[tuple[str, bool, bool, str, dict[str, Any] | None]] = []
+                    if scope in ("missing_subtitles", "all_matching") and not match["requires_existing_subtitle"]:
+                        for raw_tag in item.get("missing_subtitles") or ():
+                            code, hi, forced = parse_lang_tag(raw_tag)
+                            if not code:
+                                continue
+                            if not lang_matches_list(code, match["target_languages"]):
+                                continue
+                            if not tri_matches(hi, match["hi"]) or not tri_matches(forced, match["forced"]):
+                                continue
+                            work_units.append((code, hi, forced, source_ver, None))
+                    if scope in ("existing_subtitles", "all_matching"):
+                        for sub in item.get("subtitles") or ():
+                            if not isinstance(sub, Mapping) or sub.get("embedded"):
+                                continue
+                            code, hi, forced = parse_lang_tag(sub.get("language"))
+                            hi = bool(sub.get("hi", hi))
+                            forced = bool(sub.get("forced", forced))
+                            if not code:
+                                continue
+                            if not lang_matches_list(code, match["target_languages"]):
+                                continue
+                            if not tri_matches(hi, match["hi"]) or not tri_matches(forced, match["forced"]):
+                                continue
+                            ver = str(sub.get("file_version") or source_ver)
+                            ref = {
+                                "language": code,
+                                "hi": hi,
+                                "forced": forced,
+                                "file_version": sub.get("file_version"),
+                            }
+                            work_units.append((code, hi, forced, ver, ref))
+
+                    seen_units: set[tuple[str, bool, bool]] = set()
+                    for code, hi, forced, ver, ref in work_units:
+                        if len(planned) >= needed:
+                            stopped_early_at = item_idx
+                            break
+                        unit_key = (normalize_lang(code), hi, forced)
+                        if unit_key in seen_units:
+                            continue
+                        seen_units.add(unit_key)
+                        lang_tag = format_lang_tag(code, hi, forced)
+                        skey = _scope_key("task", target, lang_tag)
+                        if skey in attempted_skeys or skey in planned_skeys:
+                            continue
+                        if only_unprocessed and store is not None and store.should_skip_run(wf["id"], skey, ver):
+                            if skey not in counted_skipped_skeys:
+                                counted_skipped_skeys.add(skey)
+                                skipped += 1
+                            continue
+                        run_req: dict[str, Any] = {
+                            "target": dict(target),
+                            "workflow_id": wf["id"],
+                            "mode": "task",
+                            "target_language": code,
+                            "hi": hi,
+                            "forced": forced,
+                            "audio_language": audio_lang,
+                            "media": {"type": mtype, "title": item.get("title"), "year": item.get("year")},
+                            "write": True,
+                        }
+                        if ref is not None:
+                            run_req["subtitle_ref"] = ref
+                            if ref.get("file_version") is not None:
+                                run_req["expected_file_version"] = ref.get("file_version")
+                        planned_skeys.add(skey)
+                        planned.append((skey, ver, ref, code, hi, forced, run_req))
+                    if stopped_early_at is not None:
+                        break
+
+                if stopped_early_at is not None:
+                    offset = page_start + stopped_early_at
+                    break
+                offset = page_start + len(items)
+                if len(items) < page_size:
+                    exhausted = True
+                    break
+
+            if not planned:
                 break
-            offset += len(items)
 
-            for item in items:
+            wrote_any = False
+            for skey, ver, ref, code, hi, forced, run_req in planned:
                 if processed >= max_items:
                     break
                 ctx.raise_if_cancelled()
-                if not isinstance(item, Mapping) or not item.get("has_file", True):
-                    continue
-                target = item.get("target")
-                if not isinstance(target, Mapping):
-                    continue
-                mtype = normalize_media_type(target.get("media_type"))
-                if mtype not in set(match["media_types"]):
-                    continue
-                source_ver = str(item.get("source_version") or "")
-                audio_langs = item.get("audio_languages") or []
-                audio_lang = str(audio_langs[0]).lower() if audio_langs else ""
-
-                work_units: list[tuple[str, bool, bool, str, dict[str, Any] | None]] = []
-                if scope in ("missing_subtitles", "all_matching") and not match["requires_existing_subtitle"]:
-                    for raw_tag in item.get("missing_subtitles") or ():
-                        code, hi, forced = parse_lang_tag(raw_tag)
-                        if not code:
-                            continue
-                        if not lang_matches_list(code, match["target_languages"]):
-                            continue
-                        if not tri_matches(hi, match["hi"]) or not tri_matches(forced, match["forced"]):
-                            continue
-                        work_units.append((code, hi, forced, source_ver, None))
-                if scope in ("existing_subtitles", "all_matching"):
-                    for sub in item.get("subtitles") or ():
-                        if not isinstance(sub, Mapping) or sub.get("embedded"):
-                            continue
-                        code, hi, forced = parse_lang_tag(sub.get("language"))
-                        hi = bool(sub.get("hi", hi))
-                        forced = bool(sub.get("forced", forced))
-                        if not code:
-                            continue
-                        if not lang_matches_list(code, match["target_languages"]):
-                            continue
-                        if not tri_matches(hi, match["hi"]) or not tri_matches(forced, match["forced"]):
-                            continue
-                        ver = str(sub.get("file_version") or source_ver)
-                        ref = {
-                            "language": code,
-                            "hi": hi,
-                            "forced": forced,
-                            "file_version": sub.get("file_version"),
-                        }
-                        work_units.append((code, hi, forced, ver, ref))
-
-                seen_units: set[tuple[str, bool, bool]] = set()
-                for code, hi, forced, ver, ref in work_units:
-                    if processed >= max_items:
-                        break
-                    unit_key = (normalize_lang(code), hi, forced)
-                    if unit_key in seen_units:
-                        continue
-                    seen_units.add(unit_key)
-                    lang_tag = format_lang_tag(code, hi, forced)
-                    skey = _scope_key("task", target, lang_tag)
-                    if only_unprocessed and store is not None and store.should_skip_run(wf["id"], skey, ver):
-                        skipped += 1
-                        continue
-                    run_req: dict[str, Any] = {
-                        "target": dict(target),
-                        "workflow_id": wf["id"],
-                        "mode": "task",
-                        "target_language": code,
-                        "hi": hi,
-                        "forced": forced,
-                        "audio_language": audio_lang,
-                        "media": {"type": mtype, "title": item.get("title"), "year": item.get("year")},
-                        "write": True,
-                    }
-                    if ref is not None:
-                        run_req["subtitle_ref"] = ref
-                        if ref.get("file_version") is not None:
-                            run_req["expected_file_version"] = ref.get("file_version")
-                    try:
-                        run_res = await execute_workflow(wf, run_req, ctx, write=True)
-                    except PluginError as exc:
-                        abort = is_abort_error(exc)
-                        if abort == "cancelled":
-                            raise PluginError(CANCELLED, str(exc)) from exc
-                        if abort == "budget_exceeded":
-                            if store is not None:
-                                store.record_run(wf["id"], skey, ver, "failed")
-                            return {
-                                "ok": False,
-                                "processed": processed,
-                                "skipped": skipped,
-                                "failed": failed + 1,
-                                "halted": "budget_exceeded",
-                                "error": exc.message or str(exc),
-                            }
+                attempted_skeys.add(skey)
+                try:
+                    run_res = await execute_workflow(wf, run_req, ctx, write=True)
+                except PluginError as exc:
+                    abort = is_abort_error(exc)
+                    if abort == "cancelled":
+                        raise PluginError(CANCELLED, str(exc)) from exc
+                    if abort == "budget_exceeded":
                         if store is not None:
                             store.record_run(wf["id"], skey, ver, "failed")
-                        failed += 1
-                        if not continue_on_error:
-                            return {
-                                "ok": False,
-                                "processed": processed,
-                                "skipped": skipped,
-                                "failed": failed,
-                                "error": exc.message or str(exc),
-                            }
-                        continue
+                        return {
+                            "ok": False,
+                            "processed": processed,
+                            "skipped": skipped,
+                            "failed": failed + 1,
+                            "halted": "budget_exceeded",
+                            "error": exc.message or str(exc),
+                        }
                     if store is not None:
-                        recorded_ver = _recorded_version(
-                            ver,
-                            run_res,
-                            tracked_subtitle=(ref is not None),
-                            language=code,
-                            hi=hi,
-                            forced=forced,
-                        )
-                        store.record_run(wf["id"], skey, recorded_ver, "ok")
-                    processed += 1
+                        store.record_run(wf["id"], skey, ver, "failed")
+                    failed += 1
+                    if not continue_on_error:
+                        return {
+                            "ok": False,
+                            "processed": processed,
+                            "skipped": skipped,
+                            "failed": failed,
+                            "error": exc.message or str(exc),
+                        }
+                    continue
+                if store is not None:
+                    recorded_ver = _recorded_version(
+                        ver,
+                        run_res,
+                        tracked_subtitle=(ref is not None),
+                        language=code,
+                        hi=hi,
+                        forced=forced,
+                    )
+                    store.record_run(wf["id"], skey, recorded_ver, "ok")
+                processed += 1
+                wrote_any = True
 
-            if len(items) < page_size:
-                break
+            if processed < max_items and not exhausted and scope == "missing_subtitles" and wrote_any:
+                # Completed writes shrink the host's missing_only list, so restart
+                # scanning from offset 0 while skipping already-attempted keys.
+                offset = 0
 
         return {"ok": failed == 0, "processed": processed, "skipped": skipped, "failed": failed}
 

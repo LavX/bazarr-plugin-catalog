@@ -29,9 +29,52 @@ class ParsedSubtitle:
     sha256: str
 
 
+def _detect_utf16_no_bom(raw_bytes: bytes) -> str | None:
+    """Detect BOM-less UTF-16LE/BE only when null-byte parity strongly indicates UTF-16."""
+    if len(raw_bytes) < 4 or len(raw_bytes) % 2 != 0 or b"\x00" not in raw_bytes:
+        return None
+    sample_len = min(len(raw_bytes), 4096)
+    sample_len -= sample_len % 2
+    sample = raw_bytes[:sample_len]
+    pairs = sample_len // 2
+    even_nulls = sample[0::2].count(0)
+    odd_nulls = sample[1::2].count(0)
+    min_nulls = max(2, pairs // 5)
+    if odd_nulls >= min_nulls and even_nulls <= odd_nulls // 4:
+        return "utf-16-le"
+    if even_nulls >= min_nulls and odd_nulls <= even_nulls // 4:
+        return "utf-16-be"
+    return None
+
+
 def decode_subtitle_bytes(raw_bytes: bytes) -> str:
-    """Decode subtitle bytes trying UTF-8-SIG, UTF-8, UTF-16, and Latin-1."""
-    for enc in ("utf-8-sig", "utf-8", "utf-16", "cp1252", "latin-1"):
+    """Decode subtitle bytes with BOM/parity-gated UTF-16 and UTF-8/CP1252/Latin-1 fallbacks."""
+    if not raw_bytes:
+        return ""
+    if raw_bytes.startswith(b"\xef\xbb\xbf"):
+        try:
+            return raw_bytes.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            pass
+    elif len(raw_bytes) % 4 == 0 and raw_bytes.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        try:
+            return raw_bytes.decode("utf-32")
+        except UnicodeDecodeError:
+            pass
+    elif len(raw_bytes) % 2 == 0 and raw_bytes.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            return raw_bytes.decode("utf-16")
+        except UnicodeDecodeError:
+            pass
+    else:
+        utf16_enc = _detect_utf16_no_bom(raw_bytes)
+        if utf16_enc is not None:
+            try:
+                return raw_bytes.decode(utf16_enc)
+            except UnicodeDecodeError:
+                pass
+
+    for enc in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
         try:
             return raw_bytes.decode(enc)
         except UnicodeDecodeError:

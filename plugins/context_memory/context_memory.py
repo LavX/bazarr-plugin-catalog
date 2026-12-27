@@ -23,7 +23,7 @@ from typing import Any, Mapping
 
 from bazarr_plugin_sdk import HostClient, PluginContext
 from bazarr_plugin_sdk.contributions import empty_contributions
-from bazarr_plugin_sdk.errors import INVALID_CONFIG, NOT_FOUND, PluginError
+from bazarr_plugin_sdk.errors import DECLINED, INVALID_CONFIG, NOT_FOUND, PluginError
 from bazarr_plugin_sdk.extension.v1 import KIND_API, ExtensionPlugin
 
 # Ensure sibling helper modules in the plugin bundle directory are importable even
@@ -68,7 +68,7 @@ from cm_subtitles import (  # noqa: E402
 from cm_tmdb import parse_raw_tmdb_response  # noqa: E402
 
 PLUGIN_ID = "context_memory"
-PLUGIN_VERSION = "1.0.0"
+PLUGIN_VERSION = "1.0.1"
 SOURCES_CAPABILITY = "context_sources.v1"
 
 logger = logging.getLogger("bazarr_plugin_sdk.plugin.context_memory")
@@ -339,7 +339,9 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                     model_override=model,
                     timeout=60.0,
                 )
-                if not isinstance(res, dict):
+                if not isinstance(res, Mapping):
+                    return {"available": False}
+                if str(res.get("partial_error") or "").strip():
                     return {"available": False}
                 lines = res.get("lines")
                 if isinstance(lines, list) and lines:
@@ -1183,13 +1185,49 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             media=media_ctx,
             timeout=1800.0,
         )
-        translated_cues = [str(line) for line in (ai_res.get("lines") or [])]
+        if not isinstance(ai_res, Mapping):
+            raise PluginError(
+                DECLINED,
+                "AI translator returned an invalid response payload.",
+                reason="validation_failed",
+            )
+        partial_error = str(ai_res.get("partial_error") or "").strip()
+        if partial_error:
+            raise PluginError(
+                DECLINED,
+                f"AI translator returned incomplete translation: {partial_error}",
+                reason="validation_failed",
+            )
+        raw_lines = ai_res.get("lines")
         used_model = str(ai_res.get("model") or model_override or "")
         used_conn = str(ai_res.get("connection_id") or connection_id or "")
-        if len(translated_cues) != total_cues:
+        if not isinstance(raw_lines, list) or len(raw_lines) != total_cues:
+            got_desc = len(raw_lines) if isinstance(raw_lines, list) else "invalid"
             raise PluginError(
-                INVALID_CONFIG,
-                f"AI translator returned {len(translated_cues)} lines for {total_cues} source cues.",
+                DECLINED,
+                f"AI translator returned {got_desc} lines for {total_cues} source cues.",
+                reason="validation_failed",
+            )
+        translated_cues: list[str] = []
+        empty_cue_indices: list[int] = []
+        for cue_idx, (src_cue, raw_line) in enumerate(zip(source_cues, raw_lines), start=1):
+            if not isinstance(raw_line, str):
+                raise PluginError(
+                    DECLINED,
+                    f"AI translator returned non-text output for cue {cue_idx}.",
+                    reason="validation_failed",
+                )
+            if str(src_cue).strip() and not raw_line.strip():
+                empty_cue_indices.append(cue_idx)
+            translated_cues.append(raw_line)
+        if empty_cue_indices:
+            raise PluginError(
+                DECLINED,
+                (
+                    f"AI translator returned empty text for {len(empty_cue_indices)} of {total_cues} "
+                    f"source cues (first empty cue: #{empty_cue_indices[0]})."
+                ),
+                reason="validation_failed",
             )
         self._emit_progress(ctx, total_cues, total_cues, f"Translated {total_cues}/{total_cues} cues.")
 

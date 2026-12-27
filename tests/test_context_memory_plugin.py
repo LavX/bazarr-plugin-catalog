@@ -2706,6 +2706,375 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
         b_marked = b_store.mark_episode_candidates_stale("series:tvdb:991155", 1, 2, "bsha_2_new")
         self.assertGreaterEqual(b_marked, 1)
 
+    def test_reject_incomplete_ai_translations_before_writing(self):
+        import base64
+        from bazarr_plugin_sdk.errors import DECLINED, PluginError
+
+        srt_raw = (
+            "1\n00:00:01,000 --> 00:00:03,000\nHello world.\n\n"
+            "2\n00:00:04,000 --> 00:00:06,000\nSecond line of dialogue.\n"
+        )
+        target = {"media_type": "movie", "id": 501, "arr_instance_id": 1}
+        media = {"media_type": "movie", "radarr_id": 501, "arr_instance_id": 1, "tmdb_id": 990501, "title": "Partial Fail Film"}
+
+        def fake_media(p):
+            return {
+                "item": {
+                    "target": p["target"],
+                    "title": "Partial Fail Film",
+                    "year": 2025,
+                    "subtitles": [{"language": "en", "hi": False, "forced": False, "embedded": False, "format": "srt"}],
+                }
+            }
+
+        bad_responses = [
+            (
+                "partial_error_with_empty_cue",
+                {
+                    "lines": ["Bonjour", ""],
+                    "partial_error": "No translated text was returned for 1 of 2 cues.",
+                    "model": "gpt-4o-mini",
+                    "connection_id": "conn_1",
+                },
+            ),
+            (
+                "partial_error_with_non_empty_lines",
+                {
+                    "lines": ["Bonjour", "Second line of dialogue."],
+                    "partial_error": "1 of 2 batches failed.",
+                    "model": "gpt-4o-mini",
+                    "connection_id": "conn_1",
+                },
+            ),
+            (
+                "empty_cue_without_partial_error",
+                {
+                    "lines": ["Bonjour", "   "],
+                    "model": "gpt-4o-mini",
+                    "connection_id": "conn_1",
+                },
+            ),
+            (
+                "non_string_cue_output",
+                {
+                    "lines": ["Bonjour", None],
+                    "model": "gpt-4o-mini",
+                    "connection_id": "conn_1",
+                },
+            ),
+        ]
+
+        for label, resp in bad_responses:
+            with self.subTest(case=label):
+                written_calls: list[dict] = []
+
+                def fake_subtitles(p, _written=written_calls):
+                    if p["op"] == "read":
+                        return {
+                            "content_b64": base64.b64encode(srt_raw.encode("utf-8")).decode("ascii"),
+                            "format": "srt",
+                            "language": "en",
+                            "file_version": "v1",
+                        }
+                    if p["op"] == "write":
+                        _written.append(p)
+                        return {"file_version": "v2"}
+                    return {}
+
+                ctx = _FakeCtx(
+                    self.data_dir,
+                    media_handler=fake_media,
+                    subtitles_handler=fake_subtitles,
+                    transform_handler=lambda _p, _r=resp: dict(_r),
+                    connections=[{"id": "conn_1", "label": "OpenAI", "model": "gpt-4o-mini", "enabled": True}],
+                )
+                with self.assertRaises(PluginError) as err_ctx:
+                    self.plugin.translate_with_context(
+                        {"media": media, "target_lang": "fr", "connection_id": "conn_1", "write": True},
+                        ctx,
+                        target=target,
+                    )
+                self.assertEqual(err_ctx.exception.code, DECLINED)
+                self.assertEqual(err_ctx.exception.reason, "validation_failed")
+                self.assertEqual(written_calls, [])
+
+        # An empty translated line is permitted only when the source cue itself was empty.
+        written_ok: list[dict] = []
+        srt_with_blank_cue = (
+            "1\n00:00:01,000 --> 00:00:02,000\nHello.\n\n"
+            "2\n00:00:03,000 --> 00:00:04,000\n\n"
+        )
+        ctx_ok = _FakeCtx(
+            self.data_dir,
+            media_handler=fake_media,
+            subtitles_handler=lambda p: (
+                {
+                    "content_b64": base64.b64encode(srt_with_blank_cue.encode("utf-8")).decode("ascii"),
+                    "format": "srt",
+                    "language": "en",
+                    "file_version": "v1",
+                }
+                if p["op"] == "read"
+                else (written_ok.append(p) or {"file_version": "v2"})
+            ),
+            transform_handler=lambda _p: {"lines": ["Bonjour.", ""], "model": "gpt-4o-mini", "connection_id": "conn_1"},
+            connections=[{"id": "conn_1", "label": "OpenAI", "model": "gpt-4o-mini", "enabled": True}],
+        )
+        res_ok = self.plugin.translate_with_context(
+            {"media": media, "target_lang": "fr", "connection_id": "conn_1", "write": True},
+            ctx_ok,
+            target=target,
+        )
+        self.assertTrue(res_ok["ok"] and res_ok["written"])
+        self.assertEqual(len(written_ok), 1)
+
+    def test_quarantined_aliases_excluded_until_approved(self):
+        media = {"media_type": "movie", "tmdb_id": 88001, "title": "Alias Quarantine Test"}
+        self.plugin.bootstrap({"media": media}, self.ctx)
+        tk = "movie:tmdb:88001"
+
+        # 1. Pin Michael as a trusted entity.
+        pin_res = self.plugin.review(
+            {
+                "title_key": tk,
+                "action": "add",
+                "item_type": "entity",
+                "fields": {"name": "Michael", "entity_type": "person", "gender": "male"},
+            },
+            self.ctx,
+        )
+        self.assertTrue(pin_res["ok"])
+        michael_id = pin_res["updated"]["id"]
+
+        # 2. Import an untrusted community pack adding a Hungarian alias "Istvan" for Michael
+        #    plus a brand-new candidate entity "Sauron" with Hungarian alias "Szauron".
+        pack = {
+            "schema": "bazarr.context_memory.pack.v1",
+            "version": "1",
+            "entities": [
+                {
+                    "name": "Michael",
+                    "entity_type": "person",
+                    "aliases": [{"lang": "hu", "surface_form": "Istvan"}],
+                },
+                {
+                    "name": "Sauron",
+                    "entity_type": "person",
+                    "aliases": [{"lang": "hu", "surface_form": "Szauron"}],
+                },
+            ],
+        }
+        imp = self.plugin.import_pack({"title_key": tk, "pack": pack}, self.ctx)
+        self.assertTrue(imp["ok"])
+
+        # 3. Unapproved candidate alias "Istvan" MUST NOT enter active context packs or export_pack.
+        q_before = self.plugin.query(
+            {"title_key": tk, "target_lang": "hu", "cues": ["Michael opened the door."]},
+            self.ctx,
+        )
+        chars_before = {c["name"]: c for c in q_before["context_pack"]["characters"]}
+        self.assertIn("Michael", chars_before)
+        self.assertEqual(chars_before["Michael"].get("target_name", ""), "")
+        self.assertNotIn("Sauron", chars_before)
+
+        exported_before = self.plugin.export_pack({"title_key": tk}, self.ctx)
+        michael_exp = [e for e in exported_before["entities"] if e["name"] == "Michael"][0]
+        self.assertNotIn("Istvan", [a["surface_form"] for a in michael_exp["aliases"]])
+
+        # Editing an unrelated field on already-pinned Michael must NOT silently approve quarantined Istvan.
+        self.plugin.review(
+            {
+                "title_key": tk,
+                "action": "edit",
+                "item_type": "entity",
+                "item_id": michael_id,
+                "fields": {"role": "Detective"},
+            },
+            self.ctx,
+        )
+        q_after_edit = self.plugin.query(
+            {"title_key": tk, "target_lang": "hu", "cues": ["Michael opened the door."]},
+            self.ctx,
+        )
+        chars_after_edit = {c["name"]: c for c in q_after_edit["context_pack"]["characters"]}
+        self.assertEqual(chars_after_edit["Michael"].get("target_name", ""), "")
+
+        # 4. Quarantined alias on already-trusted entity surfaces in review_inbox and can be approved explicitly.
+        entries_before = self.plugin.entries({"title_key": tk}, self.ctx)
+        alias_inbox = [
+            it for it in entries_before["review_inbox"]
+            if it["item_type"] == "entity_alias" and it["payload"]["surface_form"] == "Istvan"
+        ]
+        self.assertEqual(len(alias_inbox), 1)
+        alias_id = alias_inbox[0]["id"]
+
+        app_alias = self.plugin.review(
+            {"title_key": tk, "action": "approve", "item_type": "entity_alias", "item_id": alias_id},
+            self.ctx,
+        )
+        self.assertTrue(app_alias["ok"])
+        self.assertEqual(app_alias["updated"]["trust_tier"], "pinned")
+
+        q_after_alias = self.plugin.query(
+            {"title_key": tk, "target_lang": "hu", "cues": ["Michael opened the door."]},
+            self.ctx,
+        )
+        chars_after_alias = {c["name"]: c for c in q_after_alias["context_pack"]["characters"]}
+        self.assertEqual(chars_after_alias["Michael"]["target_name"], "Istvan")
+
+        # 5. Banning the alias removes it from active packs and prevents re-import from resurrecting it.
+        ban_alias = self.plugin.review(
+            {"title_key": tk, "action": "ban", "item_type": "entity_alias", "item_id": alias_id},
+            self.ctx,
+        )
+        self.assertTrue(ban_alias["ok"])
+        self.plugin.import_pack({"title_key": tk, "pack": pack}, self.ctx)
+        q_after_ban = self.plugin.query(
+            {"title_key": tk, "target_lang": "hu", "cues": ["Michael opened the door."]},
+            self.ctx,
+        )
+        chars_after_ban = {c["name"]: c for c in q_after_ban["context_pack"]["characters"]}
+        self.assertEqual(chars_after_ban["Michael"].get("target_name", ""), "")
+
+        # 6. Approving a quarantined candidate entity cleanly promotes its non-banned aliases too.
+        sauron_inbox = [
+            it for it in entries_before["review_inbox"]
+            if it["item_type"] == "entity" and it["summary"] == "Sauron"
+        ]
+        self.assertEqual(len(sauron_inbox), 1)
+        app_sauron = self.plugin.review(
+            {"title_key": tk, "action": "approve", "item_type": "entity", "item_id": sauron_inbox[0]["id"]},
+            self.ctx,
+        )
+        self.assertTrue(app_sauron["ok"])
+        q_sauron = self.plugin.query(
+            {"title_key": tk, "target_lang": "hu", "cues": ["Sauron forged the ring."]},
+            self.ctx,
+        )
+        chars_sauron = {c["name"]: c for c in q_sauron["context_pack"]["characters"]}
+        self.assertIn("Sauron", chars_sauron)
+        self.assertEqual(chars_sauron["Sauron"]["target_name"], "Szauron")
+
+    def test_decode_subtitle_bytes_requires_utf16_evidence(self):
+        from cm_subtitles import decode_subtitle_bytes, parse_subtitle
+
+        srt_text = "1\n00:00:01,000 --> 00:00:02,000\nCafé\n\n"
+        cp1252_bytes = srt_text.encode("cp1252")
+        self.assertEqual(len(cp1252_bytes) % 2, 0)
+        self.assertEqual(decode_subtitle_bytes(cp1252_bytes), srt_text)
+        self.assertEqual(parse_subtitle(cp1252_bytes, "srt").cues, ["Café"])
+
+        # CP1252 smart punctuation and Euro symbol (even byte length) must decode via CP1252, not UTF-16.
+        cp1252_smart = "1\n00:00:01,000 --> 00:00:02,000\n\u201c50\u20ac\u201d!\n\n".encode("cp1252")
+        self.assertEqual(len(cp1252_smart) % 2, 0)
+        self.assertEqual(parse_subtitle(cp1252_smart, "srt").cues, ["\u201c50\u20ac\u201d!"])
+
+        # Latin-1 bytes undefined in CP1252 (0x81) still decode cleanly without falling into UTF-16.
+        latin1_bytes = b"1\n00:00:01,000 --> 00:00:02,000\nTest\x81!\n\n"
+        self.assertEqual(len(latin1_bytes) % 2, 0)
+        self.assertEqual(parse_subtitle(latin1_bytes, "srt").cues, ["Test\x81!"])
+
+        # UTF-16 with BOM (LE and BE) and BOM-less UTF-16 (LE and BE with null-byte parity) decode cleanly.
+        for label, raw in (
+            ("utf16_le_bom", srt_text.encode("utf-16")),
+            ("utf16_be_bom", b"\xfe\xff" + srt_text.encode("utf-16-be")),
+            ("utf16_le_nobom", srt_text.encode("utf-16-le")),
+            ("utf16_be_nobom", srt_text.encode("utf-16-be")),
+            ("utf8_bom", srt_text.encode("utf-8-sig")),
+            ("utf8", srt_text.encode("utf-8")),
+        ):
+            with self.subTest(encoding=label):
+                self.assertEqual(parse_subtitle(raw, "srt").cues, ["Café"])
+
+    def test_resolve_drift_rebind_preserves_foreign_keys_and_data(self):
+        store = self.plugin._get_store(self.ctx)
+
+        # 1. Exact minimal reproducer: Sonarr series TVDB 100 -> 200 with zero stored entities.
+        show_100 = {"media_type": "series", "sonarr_series_id": 77, "tvdb_id": 100, "title": "Rebind Minimal"}
+        tk_100, drift_init = store.ensure_title(show_100)
+        self.assertEqual(tk_100, "series:tvdb:100")
+        self.assertFalse(drift_init["detected"])
+
+        show_200 = {"media_type": "series", "sonarr_series_id": 77, "tvdb_id": 200, "title": "Rebind Minimal"}
+        tk_drift, drift_det = store.ensure_title(show_200)
+        self.assertEqual(tk_drift, "series:tvdb:100")
+        self.assertTrue(drift_det["detected"])
+        self.assertEqual(drift_det["expected_title_key"], "series:tvdb:200")
+
+        rebind_res = store.resolve_drift(show_200, "rebind")
+        self.assertTrue(rebind_res["ok"])
+        self.assertEqual(rebind_res["title_key"], "series:tvdb:200")
+
+        tk_after, drift_after = store.ensure_title(show_200)
+        self.assertEqual(tk_after, "series:tvdb:200")
+        self.assertFalse(drift_after["detected"])
+
+        with store.read_conn() as conn:
+            self.assertEqual(conn.execute("PRAGMA foreign_keys;").fetchone()[0], 1)
+            self.assertEqual(conn.execute("PRAGMA foreign_key_check;").fetchall(), [])
+            self.assertIsNone(conn.execute("SELECT 1 FROM titles WHERE title_key = 'series:tvdb:100';").fetchone())
+            self.assertIsNotNone(conn.execute("SELECT 1 FROM titles WHERE title_key = 'series:tvdb:200';").fetchone())
+
+        # 2. Full migration reproducer: TVDB 300 -> 400 with every referencing child table populated.
+        show_300 = {"media_type": "series", "sonarr_series_id": 88, "tvdb_id": 300, "title": "Full Rebind Show"}
+        tk_300, _ = store.ensure_title(show_300)
+        store.add_external_binding(tk_300, "wikidata", "Q300", verified=True)
+        eid = store.upsert_entity(
+            tk_300, "Takeshi Kovacs", entity_type="person", gender="male", role="Envoy",
+            trust_tier="pinned", origin="user", aliases=[{"lang": "hu", "surface_form": "Kovács"}],
+        )
+        self.assertIsNotNone(eid)
+        store.upsert_glossary_rule(
+            tk_300, "Needlecast", "hu", target_term="Tűsugárzás", source_lang="en",
+            entity_id=eid, trust_tier="pinned", origin="user",
+        )
+        store.upsert_register_rule(
+            tk_300, "Kovacs", "Bancroft", "hu", "formal", trust_tier="pinned", origin="user",
+        )
+        fid = store.upsert_fact_card(
+            tk_300, "Cortical stacks store human consciousness digitally.",
+            category="lore", subject_entities=["Takeshi Kovacs"], trust_tier="pinned", origin="user",
+        )
+        self.assertIsNotNone(fid)
+        store.upsert_fact_vector(fid, tk_300, "test-embed", 4, 1.0, b"\x01\x02\x03\x04")
+        store.save_job_result("run_rebind_300", title_key=tk_300, status="completed", summary={"ok": True})
+
+        show_400 = {"media_type": "series", "sonarr_series_id": 88, "tvdb_id": 400, "title": "Full Rebind Show"}
+        _, drift_full = store.ensure_title(show_400)
+        self.assertTrue(drift_full["detected"])
+        res_full = store.resolve_drift(show_400, "rebind")
+        self.assertTrue(res_full["ok"])
+        self.assertEqual(res_full["title_key"], "series:tvdb:400")
+
+        entries_400 = store.get_title_entries("series:tvdb:400")
+        self.assertFalse(entries_400["drift"]["detected"])
+        self.assertEqual(len(entries_400["entities"]), 1)
+        self.assertEqual(entries_400["entities"][0]["name"], "Takeshi Kovacs")
+        self.assertEqual(len(entries_400["glossary"]), 1)
+        self.assertEqual(len(entries_400["registers"]), 1)
+        self.assertEqual(len(entries_400["fact_cards"]), 1)
+        self.assertEqual(len(entries_400["external_bindings"]), 1)
+
+        with store.read_conn() as conn:
+            self.assertEqual(conn.execute("PRAGMA foreign_key_check;").fetchall(), [])
+            self.assertIsNone(conn.execute("SELECT 1 FROM titles WHERE title_key = 'series:tvdb:300';").fetchone())
+            self.assertEqual(
+                conn.execute("SELECT count(*) FROM fact_vectors WHERE title_key = 'series:tvdb:400';").fetchone()[0],
+                1,
+            )
+            self.assertEqual(
+                conn.execute("SELECT count(*) FROM fact_cards_fts_u61 WHERE title_key = 'series:tvdb:400';").fetchone()[0],
+                1,
+            )
+            self.assertEqual(
+                conn.execute("SELECT count(*) FROM fact_cards_fts_u61 WHERE title_key = 'series:tvdb:300';").fetchone()[0],
+                0,
+            )
+            self.assertEqual(
+                conn.execute("SELECT title_key FROM job_results WHERE run_id = 'run_rebind_300';").fetchone()[0],
+                "series:tvdb:400",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

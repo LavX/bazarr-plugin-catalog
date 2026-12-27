@@ -133,7 +133,7 @@ class WorkflowManifestTests(unittest.TestCase):
         manifest = json.loads((PLUGIN_DIR / "plugin.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["schema_version"], 2)
         self.assertEqual(manifest["id"], "workflow")
-        self.assertEqual(manifest["version"], "0.1.0")
+        self.assertEqual(manifest["version"], "0.1.1")
         self.assertEqual(manifest["kind"], "workflow")
         self.assertEqual(manifest["kind_api"], "bazarr.workflow.v1")
         self.assertEqual(manifest["min_host_version"], "2.8.3")
@@ -1751,6 +1751,116 @@ class WorkflowPluginTests(unittest.TestCase):
         with self.assertRaises(PluginError) as ef_exc:
             asyncio.run(self.plugin.run({**run_req, "config": _cfg([wf_fail])}, ctx_fail_skip))
         self.assertEqual(ef_exc.exception.reason, "enrich_failed")
+
+    def test_on_task_missing_subtitles_stable_pagination_when_completed_items_vanish(self):
+        from bazarr_plugin_sdk.errors import PluginError
+
+        # 1. Exact Codex scenario: max_items_per_run=2, only_unprocessed=True -> page_size=4.
+        #    Items 1..3 do not match target language 'fr'; items 4 and 5 match 'fr'; item 6 does not.
+        #    When item 4 completes and vanishes from the host's live missing_only list,
+        #    item 5 MUST NOT be skipped!
+        wf = _simple_workflow(
+            "nightly_fr",
+            match={"media_types": ["movie"], "target_languages": ["fr"]},
+            task={
+                "enabled": True,
+                "schedule": {"type": "interval", "hours": 6},
+                "scope": "missing_subtitles",
+                "max_items_per_run": 2,
+                "only_unprocessed": True,
+                "continue_on_error": True,
+            },
+        )
+        def _missing_item(mid: int, langs: list[str]) -> dict:
+            return {
+                "target": {"media_type": "movie", "id": mid},
+                "has_file": True,
+                "source_version": "v1",
+                "missing_subtitles": list(langs),
+                "subtitles": [],
+                "audio_languages": ["en"],
+            }
+
+        live_items = [
+            _missing_item(1, ["en"]),
+            _missing_item(2, ["en"]),
+            _missing_item(3, ["en"]),
+            _missing_item(4, ["fr"]),
+            _missing_item(5, ["fr"]),
+            _missing_item(6, ["en"]),
+        ]
+        written_ids: list[int] = []
+
+        def fake_media(p):
+            self.assertEqual(p["op"], "list_items")
+            self.assertTrue(p["missing_only"])
+            missing_now = [it for it in live_items if it["missing_subtitles"]]
+            return {"items": missing_now[p["offset"] : p["offset"] + p["limit"]]}
+
+        def fake_sub(p):
+            if p["op"] == "transcribe":
+                return {"content_b64": _b64("bonjour"), "format": "srt", "language": p.get("language") or "fr"}
+            if p["op"] == "write":
+                mid = int(p["target"]["id"])
+                written_ids.append(mid)
+                lang = str(p.get("language") or "")
+                for it in live_items:
+                    if it["target"]["id"] == mid and lang in it["missing_subtitles"]:
+                        it["missing_subtitles"] = [x for x in it["missing_subtitles"] if x != lang]
+                return {"file_version": "v2"}
+            raise AssertionError(p)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = _FakeCtx(
+                data_dir=Path(tmp),
+                handlers={"host.media.v1": fake_media, "host.subtitles.v1": fake_sub},
+            )
+            res = asyncio.run(self.plugin.on_task("nightly_fr", _cfg([wf]), ctx))
+            self.assertEqual(res, {"ok": True, "processed": 2, "skipped": 0, "failed": 0})
+            self.assertEqual(written_ids, [4, 5])
+
+        # 2. Failure on one item with continue_on_error=True while another completes and shrinks
+        #    missing_only results: next round must find shifted item 7 without re-running failed item 4.
+        live_items_2 = [
+            _missing_item(1, ["en"]),
+            _missing_item(2, ["en"]),
+            _missing_item(3, ["en"]),
+            _missing_item(4, ["fr"]),
+            _missing_item(5, ["fr"]),
+            _missing_item(6, ["en"]),
+            _missing_item(7, ["fr"]),
+        ]
+        attempted_ids_2: list[int] = []
+        written_ids_2: list[int] = []
+
+        def fake_media_2(p):
+            missing_now = [it for it in live_items_2 if it["missing_subtitles"]]
+            return {"items": missing_now[p["offset"] : p["offset"] + p["limit"]]}
+
+        def fake_sub_2(p):
+            mid = int(p["target"]["id"])
+            if p["op"] == "transcribe":
+                attempted_ids_2.append(mid)
+                if mid == 4:
+                    raise PluginError("internal", "transient error on 4")
+                return {"content_b64": _b64("bonjour"), "format": "srt", "language": "fr"}
+            if p["op"] == "write":
+                written_ids_2.append(mid)
+                for it in live_items_2:
+                    if it["target"]["id"] == mid:
+                        it["missing_subtitles"] = []
+                return {"file_version": "v2"}
+            raise AssertionError(p)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx2 = _FakeCtx(
+                data_dir=Path(tmp),
+                handlers={"host.media.v1": fake_media_2, "host.subtitles.v1": fake_sub_2},
+            )
+            res2 = asyncio.run(self.plugin.on_task("nightly_fr", _cfg([wf]), ctx2))
+            self.assertEqual(res2, {"ok": False, "processed": 2, "skipped": 0, "failed": 1})
+            self.assertEqual(written_ids_2, [5, 7])
+            self.assertEqual(attempted_ids_2, [4, 5, 7])
 
 
 if __name__ == "__main__":

@@ -13,6 +13,7 @@ from typing import Any, Iterator
 
 from cm_matching import detect_script
 from cm_security import (
+    ACTIVE_PROMPT_TIERS,
     MAX_FACT_SUMMARY_CHARS,
     MAX_NAME_CHARS,
     MAX_NOTE_CHARS,
@@ -1174,10 +1175,19 @@ class ContextMemoryStore:
                         now, target_eid,
                     ),
                 )
-                conn.execute(
-                    "UPDATE OR IGNORE entity_aliases SET entity_id = ?, title_key = ? WHERE entity_id = ?;",
-                    (target_eid, new_key, oe["id"]),
-                )
+                for oa in conn.execute(
+                    "SELECT lang, surface_form, is_canonical, trust_tier FROM entity_aliases WHERE entity_id = ?;",
+                    (oe["id"],),
+                ).fetchall():
+                    self._insert_alias_conn(
+                        conn,
+                        target_eid,
+                        new_key,
+                        str(oa["lang"] or ""),
+                        str(oa["surface_form"] or ""),
+                        is_canonical=bool(oa["is_canonical"]),
+                        trust_tier=str(oa["trust_tier"] or "candidate"),
+                    )
                 conn.execute("DELETE FROM entity_aliases WHERE entity_id = ?;", (oe["id"],))
                 conn.execute("UPDATE glossary_rules SET entity_id = ? WHERE entity_id = ?;", (target_eid, oe["id"]))
                 conn.execute("DELETE FROM entities WHERE id = ?;", (oe["id"],))
@@ -1283,25 +1293,61 @@ class ContextMemoryStore:
             else:
                 # Rebind: keep existing memory under expected_key (or clear drift flag).
                 if stored_key != expected_key:
-                    conn.execute("PRAGMA foreign_keys = OFF;")
-                    try:
-                        # If expected_key doesn't exist, rename stored_key to expected_key across tables.
-                        exists_new = conn.execute(
-                            "SELECT 1 FROM titles WHERE title_key = ?;", (expected_key,)
+                    exists_new = conn.execute(
+                        "SELECT 1 FROM titles WHERE title_key = ?;", (expected_key,)
+                    ).fetchone()
+                    if exists_new is None:
+                        old_title = conn.execute(
+                            "SELECT * FROM titles WHERE title_key = ?;", (stored_key,)
                         ).fetchone()
-                        if exists_new is None:
+                        if old_title is not None:
+                            # Migrate parent and child rows in strict FK-safe order
+                            # (PRAGMA foreign_keys = OFF has no effect inside BEGIN IMMEDIATE).
+                            other_cols = [c for c in old_title.keys() if c != "title_key"]
+                            col_list = ", ".join(["title_key", *other_cols])
+                            placeholders = ", ".join("?" * (1 + len(other_cols)))
+                            conn.execute(
+                                f"INSERT INTO titles ({col_list}) VALUES ({placeholders});",
+                                (expected_key, *[old_title[c] for c in other_cols]),
+                            )
                             for tbl in (
-                                "titles", "title_bindings", "external_bindings", "entities",
-                                "entity_aliases", "glossary_rules", "register_rules",
-                                "fact_cards", "fact_vectors", "provenance",
-                                "fact_cards_fts_u61", "fact_cards_fts_tri",
+                                "title_bindings",
+                                "external_bindings",
+                                "entities",
+                                "entity_aliases",
+                                "glossary_rules",
+                                "register_rules",
+                                "fact_cards",
+                                "fact_vectors",
+                                "provenance",
+                                "job_results",
                             ):
                                 conn.execute(
                                     f"UPDATE {tbl} SET title_key = ? WHERE title_key = ?;",
                                     (expected_key, stored_key),
                                 )
-                    finally:
-                        conn.execute("PRAGMA foreign_keys = ON;")
+                            conn.execute(
+                                "UPDATE titles SET parent_title_key = ?, updated_at = ? WHERE parent_title_key = ?;",
+                                (expected_key, now, stored_key),
+                            )
+                            for fc in conn.execute(
+                                "SELECT id, summary, subject_entities_json FROM fact_cards WHERE title_key = ?;",
+                                (expected_key,),
+                            ).fetchall():
+                                self._upsert_fts(
+                                    conn,
+                                    expected_key,
+                                    int(fc["id"]),
+                                    fc["summary"],
+                                    json.loads(fc["subject_entities_json"] or "[]"),
+                                )
+                            self._delete_fts_for_title(conn, stored_key)
+                            conn.execute("DELETE FROM titles WHERE title_key = ?;", (stored_key,))
+                    else:
+                        conn.execute(
+                            "UPDATE titles SET drift_flagged = 0, drift_detail = '', updated_at = ? WHERE title_key = ?;",
+                            (now, stored_key),
+                        )
                 conn.execute(
                     """
                     UPDATE titles SET drift_flagged = 0, drift_detail = '',
@@ -1535,13 +1581,13 @@ class ContextMemoryStore:
                 # Backward-compatible match on legacy migrated DBs if needed.
                 existing = None
 
+            effective_tier = tier
             if existing is not None:
                 ex_tier = existing["trust_tier"]
                 if ex_tier == "banned" and tier != "pinned":
                     return None
                 merged_eps = sorted(set(json.loads(existing["distinct_episodes_json"] or "[]")) | ep_set)
                 # Source-side entity auto-promotion across >= 2 DISTINCT episodes (NEVER target_term).
-                effective_tier = tier
                 if (
                     ex_tier == "candidate"
                     and tier == "candidate"
@@ -1575,6 +1621,14 @@ class ContextMemoryStore:
                             new_tier, json.dumps(merged_eps), now, existing["id"],
                         ),
                     )
+                    if ex_tier == "candidate" and effective_tier == "promoted":
+                        conn.execute(
+                            """
+                            UPDATE entity_aliases SET trust_tier = 'promoted'
+                            WHERE entity_id = ? AND title_key = ? AND lang = '' AND trust_tier = 'candidate';
+                            """,
+                            (existing["id"], title_key),
+                        )
                 else:
                     # Preserve higher-tier fields; only merge episode evidence & prominence.
                     conn.execute(
@@ -1633,7 +1687,7 @@ class ContextMemoryStore:
                         )
 
             # Always ensure canonical_name is indexed as an alias too.
-            self._insert_alias_conn(conn, entity_id, title_key, "", name, is_canonical=True, trust_tier=tier)
+            self._insert_alias_conn(conn, entity_id, title_key, "", name, is_canonical=True, trust_tier=effective_tier)
             for item in aliases or []:
                 if isinstance(item, str):
                     a_form = item
@@ -1645,7 +1699,10 @@ class ContextMemoryStore:
                     a_canon = bool(item.get("is_canonical", False))
                 else:
                     continue
-                self._insert_alias_conn(conn, entity_id, title_key, a_lang, a_form, is_canonical=a_canon, trust_tier=tier)
+                alias_tier = effective_tier if (a_lang == "" and effective_tier == "promoted") else tier
+                self._insert_alias_conn(
+                    conn, entity_id, title_key, a_lang, a_form, is_canonical=a_canon, trust_tier=alias_tier
+                )
 
             conn.execute(
                 """
@@ -1676,14 +1733,40 @@ class ContextMemoryStore:
             return
         norm_lang = normalize_lang(lang)
         script = detect_script(cleaned)
+        alias_tier = trust_tier if trust_tier in VALID_TRUST_TIERS else "candidate"
+        existing = conn.execute(
+            """
+            SELECT id, trust_tier, is_canonical FROM entity_aliases
+            WHERE entity_id = ? AND lang = ? AND surface_form = ? COLLATE NOCASE;
+            """,
+            (entity_id, norm_lang, cleaned),
+        ).fetchone()
+        if existing is not None:
+            ex_tier = str(existing["trust_tier"] or "candidate")
+            if ex_tier == "banned" and alias_tier != "pinned":
+                return
+            if can_overwrite(ex_tier, alias_tier):
+                new_tier = (
+                    "pinned"
+                    if (ex_tier == "banned" and alias_tier == "pinned")
+                    else (alias_tier if trust_rank(alias_tier) >= trust_rank(ex_tier) else ex_tier)
+                )
+                new_canon = max(int(existing["is_canonical"] or 0), 1 if is_canonical else 0)
+                conn.execute(
+                    """
+                    UPDATE entity_aliases
+                    SET surface_form = ?, script = ?, is_canonical = ?, trust_tier = ?
+                    WHERE id = ?;
+                    """,
+                    (cleaned, script, new_canon, new_tier, existing["id"]),
+                )
+            return
         conn.execute(
             """
             INSERT INTO entity_aliases(entity_id, title_key, lang, surface_form, script, is_canonical, trust_tier)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(entity_id, lang, surface_form) DO UPDATE SET
-                is_canonical = MAX(entity_aliases.is_canonical, excluded.is_canonical);
+            VALUES (?, ?, ?, ?, ?, ?, ?);
             """,
-            (entity_id, title_key, norm_lang, cleaned, script, 1 if is_canonical else 0, trust_tier),
+            (entity_id, title_key, norm_lang, cleaned, script, 1 if is_canonical else 0, alias_tier),
         )
 
     def _enforce_entity_cap(self, conn: sqlite3.Connection, title_key: str) -> None:
@@ -2208,10 +2291,12 @@ class ContextMemoryStore:
         aliases_by_ent: dict[int, list[dict[str, Any]]] = {}
         for a in a_rows:
             aliases_by_ent.setdefault(int(a["entity_id"]), []).append({
+                "id": int(a["id"]),
                 "lang": a["lang"],
                 "surface_form": a["surface_form"],
                 "script": a["script"],
                 "is_canonical": bool(a["is_canonical"]),
+                "trust_tier": a["trust_tier"],
             })
 
         entities = []
@@ -2226,6 +2311,8 @@ class ContextMemoryStore:
                 "source_sub_sha256": e["source_sub_sha256"] or None,
             }
             distinct_eps = json.loads(e["distinct_episodes_json"] or "[]")
+            ent_aliases = aliases_by_ent.get(eid, [])
+            ent_season = int(e["season"] or 0) if "season" in e.keys() else 0
             item = {
                 "id": eid,
                 "name": e["canonical_name"],
@@ -2236,10 +2323,10 @@ class ContextMemoryStore:
                 "short_desc": e["short_desc"] or None,
                 "prominence": e["prominence"],
                 "trust_tier": e["trust_tier"],
-                "season": int(e["season"] or 0) if "season" in e.keys() else 0,
+                "season": ent_season,
                 "distinct_episodes": distinct_eps,
                 "episode_count": len(distinct_eps),
-                "aliases": aliases_by_ent.get(eid, []),
+                "aliases": ent_aliases,
                 "provenance": prov,
             }
             entities.append(item)
@@ -2255,6 +2342,38 @@ class ContextMemoryStore:
                     "episode_count": len(distinct_eps),
                     "provenance": prov,
                 })
+            elif e["trust_tier"] in ACTIVE_PROMPT_TIERS:
+                canon_low = str(e["canonical_name"]).strip().lower()
+                for al in ent_aliases:
+                    if al["trust_tier"] != "candidate":
+                        continue
+                    if str(al["surface_form"]).strip().lower() == canon_low and not al["lang"]:
+                        continue
+                    lang_suffix = f" ({al['lang']})" if al["lang"] else ""
+                    review_inbox.append({
+                        "item_type": "entity_alias",
+                        "id": al["id"],
+                        "summary": f"{e['canonical_name']} -> {al['surface_form']}{lang_suffix}",
+                        "payload": {
+                            "id": al["id"],
+                            "entity_id": eid,
+                            "entity_name": e["canonical_name"],
+                            "lang": al["lang"],
+                            "surface_form": al["surface_form"],
+                            "script": al["script"],
+                            "is_canonical": al["is_canonical"],
+                            "trust_tier": al["trust_tier"],
+                            "season": ent_season,
+                        },
+                        "trust_tier": al["trust_tier"],
+                        "provenance": {
+                            "origin": "",
+                            "source_kind": "alias_candidate",
+                            "model_id": None,
+                            "stale": False,
+                            "source_sub_sha256": None,
+                        },
+                    })
 
         glossary = []
         for g in g_rows:
@@ -2385,6 +2504,10 @@ class ContextMemoryStore:
                     continue
                 if (pe["name"].lower(), int(pe.get("season") or 0)) not in local_ent_keys:
                     inherited_e = dict(pe)
+                    inherited_e["aliases"] = [
+                        al for al in (pe.get("aliases") or [])
+                        if al.get("trust_tier") not in ("banned", "candidate")
+                    ]
                     inherited_e["inherited"] = True
                     inherited_e["inherited_from"] = parent_key
                     entities.append(inherited_e)
@@ -2546,10 +2669,44 @@ class ContextMemoryStore:
                     origin="user",
                 )
                 return {"ok": fid is not None, "item_type": "fact_card", "id": fid, "trust_tier": "pinned", "season": item_season}
+            if item_type in ("entity_alias", "alias"):
+                raw_eid = fields.get("entity_id")
+                a_form = clean_text(fields.get("surface_form") or fields.get("name") or "", max_chars=MAX_NAME_CHARS)
+                a_lang = normalize_lang(fields.get("lang") or "")
+                if raw_eid is None or not a_form or not validate_no_injection(a_form, strict_name=True)[0]:
+                    return {"ok": False, "error": "invalid_alias"}
+                with self.write_tx() as conn:
+                    ent_row = conn.execute(
+                        "SELECT id FROM entities WHERE id = ? AND title_key = ?;",
+                        (int(raw_eid), title_key),
+                    ).fetchone()
+                    if ent_row is None:
+                        return {"ok": False, "error": "entity_not_found"}
+                    self._insert_alias_conn(
+                        conn,
+                        int(raw_eid),
+                        title_key,
+                        a_lang,
+                        a_form,
+                        is_canonical=bool(fields.get("is_canonical", False)),
+                        trust_tier="pinned",
+                    )
+                    al_row = conn.execute(
+                        "SELECT id FROM entity_aliases WHERE entity_id = ? AND lang = ? AND surface_form = ? COLLATE NOCASE;",
+                        (int(raw_eid), a_lang, a_form),
+                    ).fetchone()
+                return {
+                    "ok": al_row is not None,
+                    "item_type": "entity_alias",
+                    "id": int(al_row["id"]) if al_row is not None else None,
+                    "trust_tier": "pinned",
+                }
             return {"ok": False, "error": "unsupported_item_type"}
 
         table_map = {
             "entity": "entities",
+            "entity_alias": "entity_aliases",
+            "alias": "entity_aliases",
             "glossary": "glossary_rules",
             "register": "register_rules",
             "fact_card": "fact_cards",
@@ -2576,10 +2733,24 @@ class ContextMemoryStore:
                     new_tier = "candidate"
                 else:
                     new_tier = "pinned"
+                if table == "entity_aliases":
+                    cur = conn.execute(
+                        "UPDATE entity_aliases SET trust_tier = ? WHERE id = ? AND title_key = ?;",
+                        (new_tier, int(item_id), title_key),
+                    )
+                    return {"ok": cur.rowcount > 0, "id": int(item_id), "trust_tier": new_tier}
                 cur = conn.execute(
                     f"UPDATE {table} SET trust_tier = ?, stale = 0, updated_at = ? WHERE id = ? AND title_key = ?;",
                     (new_tier, now, int(item_id), title_key),
                 )
+                if table == "entities" and cur.rowcount > 0 and new_tier == "pinned":
+                    conn.execute(
+                        """
+                        UPDATE entity_aliases SET trust_tier = 'pinned'
+                        WHERE entity_id = ? AND title_key = ? AND trust_tier != 'banned';
+                        """,
+                        (int(item_id), title_key),
+                    )
                 return {"ok": cur.rowcount > 0, "id": int(item_id), "trust_tier": new_tier}
 
             if action == "edit":
@@ -2588,7 +2759,36 @@ class ContextMemoryStore:
                     fields.get("season") if "season" in fields else fields.get("season_from")
                 ) if has_season else None
                 try:
-                    if table == "entities":
+                    if table == "entity_aliases":
+                        cur_al = conn.execute(
+                            "SELECT id, surface_form, lang FROM entity_aliases WHERE id = ? AND title_key = ?;",
+                            (int(item_id), title_key),
+                        ).fetchone()
+                        if cur_al is None:
+                            return {"ok": False, "error": "not_found"}
+                        new_form = (
+                            clean_text(fields.get("surface_form") or fields.get("name") or "", max_chars=MAX_NAME_CHARS)
+                            if ("surface_form" in fields or "name" in fields)
+                            else str(cur_al["surface_form"] or "")
+                        )
+                        if not new_form or not validate_no_injection(new_form, strict_name=True)[0]:
+                            return {"ok": False, "error": "invalid_alias"}
+                        new_lang = normalize_lang(fields.get("lang") or "") if "lang" in fields else str(cur_al["lang"] or "")
+                        conn.execute(
+                            """
+                            UPDATE entity_aliases SET
+                                surface_form = ?, lang = ?, script = ?, trust_tier = 'pinned'
+                            WHERE id = ? AND title_key = ?;
+                            """,
+                            (new_form, new_lang, detect_script(new_form), int(item_id), title_key),
+                        )
+                    elif table == "entities":
+                        prev_ent = conn.execute(
+                            "SELECT trust_tier FROM entities WHERE id = ? AND title_key = ?;",
+                            (int(item_id), title_key),
+                        ).fetchone()
+                        if prev_ent is None:
+                            return {"ok": False, "error": "not_found"}
                         name = clean_text(fields.get("name") or fields.get("canonical_name") or "", max_chars=MAX_NAME_CHARS)
                         has_gender = "gender" in fields
                         g = normalize_gender(fields.get("gender") or "") if has_gender else None
@@ -2611,6 +2811,33 @@ class ContextMemoryStore:
                             """,
                             (name, name, etype, etype, 1 if has_gender else 0, g or "", role, desc, edit_season, now, int(item_id), title_key),
                         )
+                        if prev_ent["trust_tier"] == "candidate":
+                            conn.execute(
+                                """
+                                UPDATE entity_aliases SET trust_tier = 'pinned'
+                                WHERE entity_id = ? AND title_key = ? AND trust_tier != 'banned';
+                                """,
+                                (int(item_id), title_key),
+                            )
+                        if name:
+                            self._insert_alias_conn(
+                                conn, int(item_id), title_key, "", name, is_canonical=True, trust_tier="pinned"
+                            )
+                        for raw_al in fields.get("aliases") or []:
+                            if isinstance(raw_al, str):
+                                self._insert_alias_conn(
+                                    conn, int(item_id), title_key, "", raw_al, is_canonical=False, trust_tier="pinned"
+                                )
+                            elif isinstance(raw_al, dict):
+                                self._insert_alias_conn(
+                                    conn,
+                                    int(item_id),
+                                    title_key,
+                                    normalize_lang(raw_al.get("lang") or ""),
+                                    str(raw_al.get("surface_form") or raw_al.get("name") or ""),
+                                    is_canonical=bool(raw_al.get("is_canonical", False)),
+                                    trust_tier="pinned",
+                                )
                     elif table == "glossary_rules":
                         tgt = clean_text(fields.get("target_term") or "", max_chars=MAX_NAME_CHARS)
                         note = clean_text(fields.get("note") or "", max_chars=MAX_NOTE_CHARS)
@@ -2673,7 +2900,18 @@ class ContextMemoryStore:
         """Export portable bazarr.context_memory.pack.v1 JSON pack (default: pinned entries only)."""
         data = self.get_title_entries(title_key)
         entities_out = []
+        allowed_alias_tiers = ACTIVE_PROMPT_TIERS if include_external else frozenset({"pinned"})
         for e in data["entities"]:
+            exported_aliases = [
+                {
+                    "lang": a["lang"],
+                    "surface_form": a["surface_form"],
+                    "script": a["script"],
+                    "is_canonical": bool(a["is_canonical"]),
+                }
+                for a in (e.get("aliases") or [])
+                if a.get("trust_tier", "candidate") in allowed_alias_tiers
+            ]
             entry = {
                 "name": e["name"],
                 "entity_type": e["entity_type"],
@@ -2681,7 +2919,7 @@ class ContextMemoryStore:
                 "role": e["role"] or "",
                 "short_desc": e["short_desc"] or "",
                 "season": int(e.get("season") or 0),
-                "aliases": e["aliases"],
+                "aliases": exported_aliases,
                 "trust_tier": e["trust_tier"],
                 "origin": e["provenance"]["origin"],
                 "source_kind": e["provenance"]["source_kind"],

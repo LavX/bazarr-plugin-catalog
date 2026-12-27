@@ -713,6 +713,27 @@
           runReview("edit", "entity", item.id, payload);
         })
       );
+    } else if (itemType === "entity_alias") {
+      var aliasFormIn = make("input", "");
+      aliasFormIn.type = "text";
+      aliasFormIn.value = item.surface_form || "";
+      aliasFormIn.maxLength = 60;
+      aliasFormIn.placeholder = "Alias form";
+      var aliasLangIn = make("input", "");
+      aliasLangIn.type = "text";
+      aliasLangIn.value = item.lang || "";
+      aliasLangIn.maxLength = 16;
+      aliasLangIn.placeholder = "Lang (optional)";
+      box.appendChild(aliasFormIn);
+      box.appendChild(aliasLangIn);
+      box.appendChild(
+        makeButton("Save", "btn-primary", function () {
+          runReview("edit", "entity_alias", item.id, {
+            surface_form: aliasFormIn.value,
+            lang: aliasLangIn.value,
+          });
+        })
+      );
     } else if (itemType === "glossary") {
       var tgtIn = make("input", "");
       tgtIn.type = "text";
@@ -844,8 +865,12 @@
         if (item.role) details.push(item.role);
         if (item.aliases && item.aliases.length > 1) {
           var aliasNames = [];
+          var isEntCandidate = item.trust_tier === "candidate";
           for (var a = 0; a < item.aliases.length; a++) {
-            var sf = item.aliases[a].surface_form;
+            var al = item.aliases[a];
+            if (al.trust_tier === "banned") continue;
+            if (!isEntCandidate && al.trust_tier === "candidate") continue;
+            var sf = al.surface_form;
             if (sf && sf !== item.name) aliasNames.push(sf);
           }
           if (aliasNames.length) {

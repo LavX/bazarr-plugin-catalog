@@ -1,8 +1,8 @@
 {
   "channel": "beta",
-  "expires": "2027-03-26T12:12:33Z",
+  "expires": "2027-03-27T03:21:59Z",
   "name": "Bazarr+ Plugin Catalog",
-  "not_before": "2026-12-26T12:12:33Z",
+  "not_before": "2026-12-27T03:21:59Z",
   "plugins": [
     {
       "manifest": {
@@ -2213,7 +2213,7 @@
     {
       "manifest": {
         "author": "LavX",
-        "bundle_sha256": "f49724392ef2ba02dea05ccabc97a649efe92b1ba7d04bfceaeffe8287a966af",
+        "bundle_sha256": "caae765e9dbd21e73bd992896056ae74507a2ce9e45c3f489a15b403d3381a90",
         "dependencies": {
           "requirements": []
         },
@@ -2223,13 +2223,13 @@
         "entry_module": "context_memory",
         "files": {
           "cm_matching.py": "4a332b068d2a324cc872833f9b36a61c162626b577895dd0c5561778e835d314",
-          "cm_retrieval.py": "691b20501c2e93c0ed269484c2d8830cdfdaab94d5e1592628ef42d83edb59fe",
+          "cm_retrieval.py": "f59aa76267f63547edbf00a1f1a92db57ddcde82dc2f0c26861f17d26343438f",
           "cm_security.py": "f8c2701320ca1b6187aaa158e144158921253d34f60e97fb0f857420637cc359",
-          "cm_storage.py": "2a1c5ce24fbbf61f0d414ef392db816a1e10b8e0f6bc026c6bd5e981689a2a6e",
-          "cm_subtitles.py": "7ebb68386e34b8fe130788d3a4651460974ee25b7f00a8d9509b658de798e2a7",
+          "cm_storage.py": "7846b54a59393adbb5d92f60697bd2f2d963de292c09e0d4397cb233b1900171",
+          "cm_subtitles.py": "d98bc45c31daecb715f782899de64fc0253ec98130c25de17485fbf2250d73d6",
           "cm_tmdb.py": "bbcc7ed70a44242ccb38d7acedcb6d442d8f4e5fb3f68c98759c03ff74cc78ba",
-          "context_memory.py": "a2b983f32922b08911eb99c33b385cf1f663adad4ca62efa64df671e27a96e37",
-          "ui/app.js": "e1f1907358f8a4b6c53cb61c0d4f07a5d10dc4e8a8cc00f19206a111c735c8a0",
+          "context_memory.py": "3d2be397bf01b347262d277033ead8aac4c88d771352f321975fb8a945e84324",
+          "ui/app.js": "e467cf8cb81e17443d0563737526f1161c9c9f3b009acc8ee21de2159ed0adae",
           "ui/index.html": "67391aa7e5840ad5221d89787e0119a98a41da88f5511b50d41454fdfa81010b",
           "ui/styles.css": "60ee78202649a8c21ede8d44561b03e2488c032807963e9a2bd9a790be734aaa"
         },
@@ -2486,7 +2486,7 @@
             ]
           }
         },
-        "version": "1.0.0"
+        "version": "1.0.1"
       }
     },
     {
@@ -4461,7 +4461,7 @@
     {
       "manifest": {
         "author": "LavX",
-        "bundle_sha256": "2bb52f5c75d031b33eca7416684d6cdd2d8672b20dd7895580e5529a61342480",
+        "bundle_sha256": "0750a222c6ad6b15648bbbe0a90dba53dc124446b0d73715b736f944d2823c9e",
         "dependencies": {
           "requirements": []
         },
@@ -4475,7 +4475,7 @@
           "ui/index.html": "8e9804692f7e02021750e0ecb82d26a2d65370a4c42d83cb684bb04ec2c51e43",
           "ui/inspector.js": "986f9aa487cef6b97475ffd1c3d6bcf45f3c5f0accaf203001f803bcd9ed24e7",
           "ui/styles.css": "b659975e93a52aad4e88ba6b25f2964c7cd400a0ddbb3ec9eba6b1bdeae99345",
-          "workflow.py": "de29edb28b034a8db34222f501fa7fc8c267722f1c11228293374e4b9b1fa0ad",
+          "workflow.py": "b6e4ea094c38d53959fa4d1f406f346c82f80c40c620155dd4e992b76c9923a0",
           "workflow_lib/__init__.py": "d0172475a3ad71a2b026be26b8b71427c50b3aee37a29c9630d88bf2afdc6d0c",
           "workflow_lib/executor.py": "90b7cde1143b8c0b633daec8761f0ec11b95efbb4ac7020302923dd808b9ac1c",
           "workflow_lib/presets.py": "db16e1432da9a91a0cf0408bc60fbfca468a6f736b66ffdbd9c4f2a105c2bf15",
@@ -4681,12 +4681,12 @@
             "label": "Subtitle Workflows"
           }
         },
-        "version": "0.1.0"
+        "version": "0.1.1"
       }
     }
   ],
   "providers": [],
   "schema_version": 2,
-  "signed_version": 1798287153,
-  "source_commit": "1ecac1af48892ee2bd0cf06e176f9ac5d8272d79"
+  "signed_version": 1798341719,
+  "source_commit": "7b98375ec96b41f5b5f015c5f4007e4b513c3581"
 }

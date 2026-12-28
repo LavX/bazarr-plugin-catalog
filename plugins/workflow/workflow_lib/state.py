@@ -30,6 +30,14 @@ CREATE TABLE IF NOT EXISTS webhook_responses (
     updated_at REAL NOT NULL,
     PRIMARY KEY (workflow_id, scope_key)
 );
+CREATE TABLE IF NOT EXISTS webhook_jobs (
+    workflow_id TEXT NOT NULL,
+    scope_key TEXT NOT NULL,
+    target_key TEXT NOT NULL,
+    job_json TEXT NOT NULL,
+    updated_at REAL NOT NULL,
+    PRIMARY KEY (workflow_id, scope_key, target_key)
+);
 CREATE TABLE IF NOT EXISTS event_bursts (
     workflow_id TEXT NOT NULL,
     occurred_at REAL NOT NULL
@@ -84,7 +92,8 @@ class StateStore:
         """Atomically claim an idempotency key for ``wf_id``.
 
         Returns one of:
-        - ``("claimed", None)`` when newly inserted or atomically reclaimed from a stale claim.
+        - ``("claimed", None)`` when newly inserted, or atomically reclaimed from a stale claim or from an
+          attempt that queued only some of its targets (``get_webhook_jobs`` lists those).
         - ``("conflict", row)`` when an existing row has a different ``source_version`` digest
           (checked first, even when the existing row is a stale ``claiming`` row).
         - ``("duplicate", row)`` when the same digest already has a fresh or finished claim.
@@ -113,11 +122,12 @@ class StateStore:
                 conn.execute("ROLLBACK")
                 return "conflict", existing
 
-            if existing["status"] == "claiming" and (ts - float(existing["updated_at"])) > stale_seconds:
+            is_stale = existing["status"] == "claiming" and (ts - float(existing["updated_at"])) > stale_seconds
+            if is_stale or existing["status"] == "partial":
                 cur = conn.execute(
                     "UPDATE workflow_runs SET status = 'claiming', job_id = NULL, updated_at = ? "
-                    "WHERE workflow_id = ? AND scope_key = ? AND status = 'claiming' AND updated_at = ?",
-                    (ts, wf_id, scope_key, existing["updated_at"]),
+                    "WHERE workflow_id = ? AND scope_key = ? AND status = ? AND updated_at = ?",
+                    (ts, wf_id, scope_key, existing["status"], existing["updated_at"]),
                 )
                 if cur.rowcount == 1:
                     conn.execute("COMMIT")
@@ -156,6 +166,50 @@ class StateStore:
         finally:
             conn.close()
 
+    def record_webhook_job(
+        self,
+        wf_id: str,
+        key: str,
+        target_key: str,
+        job: Mapping[str, Any],
+        *,
+        now: float | None = None,
+    ) -> None:
+        """Remember that one target of a claimed webhook is queued, and keep the claim fresh."""
+        ts = time.time() if now is None else float(now)
+        scope_key = f"webhook:{key}"
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "INSERT OR REPLACE INTO webhook_jobs (workflow_id, scope_key, target_key, job_json, updated_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (wf_id, scope_key, target_key, json.dumps(dict(job), separators=(",", ":")), ts),
+            )
+            conn.execute(
+                "UPDATE workflow_runs SET updated_at = ? "
+                "WHERE workflow_id = ? AND scope_key = ? AND status = 'claiming'",
+                (ts, wf_id, scope_key),
+            )
+            conn.execute("COMMIT")
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()
+
+    def get_webhook_jobs(self, wf_id: str, key: str) -> dict[str, dict[str, Any]]:
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT target_key, job_json FROM webhook_jobs WHERE workflow_id = ? AND scope_key = ?",
+                (wf_id, f"webhook:{key}"),
+            ).fetchall()
+            return {row[0]: json.loads(row[1]) for row in rows}
+        finally:
+            conn.close()
+
     def record_webhook_response(
         self,
         wf_id: str,
@@ -176,6 +230,7 @@ class StateStore:
                 "ON CONFLICT(workflow_id, scope_key) DO UPDATE SET body_json = excluded.body_json, updated_at = excluded.updated_at",
                 (wf_id, scope_key, payload, ts),
             )
+            conn.execute("DELETE FROM webhook_jobs WHERE workflow_id = ? AND scope_key = ?", (wf_id, scope_key))
             conn.execute("COMMIT")
         except BaseException:
             if conn.in_transaction:
@@ -334,6 +389,7 @@ class StateStore:
             conn.execute("BEGIN IMMEDIATE")
             cur = conn.execute("DELETE FROM workflow_runs WHERE updated_at < ?", (cutoff,))
             conn.execute("DELETE FROM webhook_responses WHERE updated_at < ?", (cutoff,))
+            conn.execute("DELETE FROM webhook_jobs WHERE updated_at < ?", (cutoff,))
             conn.execute("DELETE FROM event_bursts WHERE occurred_at < ?", (ts - BURST_WINDOW_SECONDS * 2,))
             conn.execute(
                 "INSERT INTO state_meta (key, value) VALUES ('last_prune_at', ?) "
@@ -382,6 +438,7 @@ class StateStore:
             cutoff = ts - float(days) * 86400.0
             cur = conn.execute("DELETE FROM workflow_runs WHERE updated_at < ?", (cutoff,))
             conn.execute("DELETE FROM webhook_responses WHERE updated_at < ?", (cutoff,))
+            conn.execute("DELETE FROM webhook_jobs WHERE updated_at < ?", (cutoff,))
             conn.execute("DELETE FROM event_bursts WHERE occurred_at < ?", (ts - BURST_WINDOW_SECONDS * 2,))
             conn.execute(
                 "INSERT INTO state_meta (key, value) VALUES ('last_prune_at', ?) "

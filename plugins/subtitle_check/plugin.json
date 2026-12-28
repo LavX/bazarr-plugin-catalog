@@ -1,0 +1,218 @@
+{
+  "author": "LavX",
+  "bundle_sha256": "d5a88efb2b5fe9f86d205597e0af93d3b66a648bed30302885995ecf635a2cd0",
+  "dependencies": {
+    "requirements": [
+      {
+        "hashes": [
+          "sha256:704d819265e5d1064d932968e9ee85fff2103ccc78c05b878c06943ba27b8507",
+          "sha256:824025655df929268bfe6b47ed91a00d14209a6f760847cf150be446829e1ce4",
+          "sha256:9c3e1ac3cd5d3329f4d38709ff4c21f0621bbe8779c094d6de8ec8347246fcdc",
+          "sha256:a0750f2156d53446caca85663d0b65d67214e1664b9050454a731ea1418d176a",
+          "sha256:a207eb88a18e30add597c366c1db7e79f48fc94084b8e7dbd0eefb95a645db12",
+          "sha256:ae2b8285d0b4eed24739c3ca9ec0fa424a0247489c01e1d5fe2815a599e11d33",
+          "sha256:c48960d420e90cf305cb1fde0d4e6082cc90512cda87a9acf0b6e04e91cf4abe",
+          "sha256:cc6eb7502facce90349b4097a26821af224aaa0ab36e78304711cdb544352882"
+        ],
+        "name": "numpy",
+        "version": "2.5.5"
+      },
+      {
+        "hashes": [
+          "sha256:c25bd038147951ba3a89efe9ec12cc7d2116cb6f311ff8af84ade398a8bc0616"
+        ],
+        "name": "py3langid",
+        "version": "0.4.0"
+      }
+    ]
+  },
+  "description": "Finds subtitles in the wrong language, with broken characters, that end early or that are out of time, and offers to fix each one.",
+  "endpoints": [],
+  "entry_class": "SubtitleCheckPlugin",
+  "entry_module": "subtitle_check",
+  "files": {
+    "sc_store.py": "bb5b2086a62c86a0414625efa9335216bcd06845ea38426a4f6c7165c8d42143",
+    "sc_text.py": "833a618bdea855b3f23152f0aef7689375c329c61f832ca62a218904e602a7d4",
+    "sc_timing.py": "20d6555055d83c89b9bfdb30686a71fe3b3c2f68f7467a612c77776c46a15499",
+    "subtitle_check.py": "71c0e87dd88d5ee30623983355590d9fa682fca8313ba893a7f2cb2bca5ba27e",
+    "ui/app.js": "bc13e93eaf1a27b60d425dfb09568f3ef57d8dd8f43b175dd88760cf12565f53",
+    "ui/index.html": "18a0ad2251bdcadb71e4e3655958dbc9db6ec3faee8d70d759f769ce2a4728c4",
+    "ui/styles.css": "fe71d0626ecc7dc8417477f308fd686492c91e62543eba8a3583782dde0e2307"
+  },
+  "id": "subtitle_check",
+  "kind": "extension",
+  "kind_api": "bazarr.extension.v1",
+  "min_host_version": "2.8.3",
+  "min_sdk_version": "0.3.0",
+  "name": "Subtitle Check",
+  "permissions": [
+    "data_dir"
+  ],
+  "platforms": [
+    "any"
+  ],
+  "provides": [
+    "subtitle.check.v1"
+  ],
+  "python_tags": [
+    "py3"
+  ],
+  "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/subtitle_check",
+  "requires": [
+    "host.jobs.v1",
+    "host.media.v1",
+    "host.plugins.v1",
+    "host.subtitles.v1"
+  ],
+  "runtime": {
+    "artifact": "python",
+    "process": "worker"
+  },
+  "schema_version": 2,
+  "settings": {
+    "fields": [
+      {
+        "default": true,
+        "description": "Check every new or upgraded subtitle when it arrives, after other plugins have changed it.",
+        "key": "check_new",
+        "label": "Check new subtitles",
+        "type": "toggle"
+      },
+      {
+        "default": true,
+        "description": "Compare the subtitle with the sound of the video. Takes about as long as a normal sync.",
+        "key": "check_timing",
+        "label": "Check the timing",
+        "type": "toggle"
+      },
+      {
+        "default": 1.0,
+        "description": "In seconds.",
+        "key": "timing_limit",
+        "label": "Report when off by more than",
+        "max": 10,
+        "min": 0.3,
+        "type": "number"
+      },
+      {
+        "default": false,
+        "description": "At 3:30. Reads new and changed subtitles, then checks the timing of some of them.",
+        "key": "nightly",
+        "label": "Check the library every night",
+        "type": "toggle"
+      },
+      {
+        "default": 50,
+        "description": "How many subtitles one library check compares with the sound. The next run continues with the rest.",
+        "key": "nightly_timing",
+        "label": "Timing checks per run",
+        "max": 1000,
+        "min": 0,
+        "type": "integer"
+      },
+      {
+        "default": false,
+        "description": "Resync a subtitle when two sync engines agree on how late it is. Replace it when it has the wrong language, broken characters or ends early. Each file gets one attempt, and the old file is kept as a backup.",
+        "key": "auto_fix",
+        "label": "Fix automatically",
+        "type": "toggle"
+      }
+    ]
+  },
+  "settings_page": {
+    "description": "Results are on the Subtitle Check page in the sidebar.",
+    "sections": [
+      {
+        "fields": [
+          {
+            "default": true,
+            "description": "Check every new or upgraded subtitle when it arrives, after other plugins have changed it.",
+            "key": "check_new",
+            "label": "Check new subtitles",
+            "type": "toggle"
+          },
+          {
+            "default": true,
+            "description": "Compare the subtitle with the sound of the video. Takes about as long as a normal sync.",
+            "key": "check_timing",
+            "label": "Check the timing",
+            "type": "toggle"
+          },
+          {
+            "default": 1.0,
+            "description": "In seconds.",
+            "key": "timing_limit",
+            "label": "Report when off by more than",
+            "max": 10,
+            "min": 0.3,
+            "step": 0.1,
+            "type": "number"
+          }
+        ],
+        "id": "checks",
+        "title": "What to check"
+      },
+      {
+        "fields": [
+          {
+            "default": false,
+            "description": "At 3:30. Reads new and changed subtitles, then checks the timing of some of them.",
+            "key": "nightly",
+            "label": "Check the library every night",
+            "type": "toggle"
+          },
+          {
+            "default": 50,
+            "description": "How many subtitles one library check compares with the sound. The next run continues with the rest.",
+            "key": "nightly_timing",
+            "label": "Timing checks per run",
+            "max": 1000,
+            "min": 0,
+            "step": 10,
+            "type": "integer"
+          }
+        ],
+        "id": "library",
+        "title": "Library"
+      },
+      {
+        "fields": [
+          {
+            "default": false,
+            "description": "Resync a subtitle when two sync engines agree on how late it is. Replace it when it has the wrong language, broken characters or ends early. Each file gets one attempt, and the old file is kept as a backup.",
+            "key": "auto_fix",
+            "label": "Fix automatically",
+            "type": "toggle"
+          }
+        ],
+        "id": "fixing",
+        "title": "Fixing"
+      }
+    ],
+    "slug": "subtitle_check",
+    "test_action": {
+      "label": "See what can be checked",
+      "op": "test"
+    },
+    "title": "Subtitle Check"
+  },
+  "settings_version": 1,
+  "source": {
+    "commit": "0000000000000000000000000000000000000000",
+    "path": "plugins/subtitle_check",
+    "ref": "main",
+    "repo": "LavX/bazarr-plugin-catalog",
+    "type": "github"
+  },
+  "ui": {
+    "entry": "ui/index.html",
+    "pages": [
+      {
+        "icon": "list",
+        "id": "results",
+        "label": "Subtitle Check"
+      }
+    ]
+  },
+  "version": "0.1.0"
+}

@@ -133,7 +133,7 @@ class WorkflowManifestTests(unittest.TestCase):
         manifest = json.loads((PLUGIN_DIR / "plugin.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["schema_version"], 2)
         self.assertEqual(manifest["id"], "workflow")
-        self.assertEqual(manifest["version"], "0.1.1")
+        self.assertEqual(manifest["version"], "0.1.2")
         self.assertEqual(manifest["kind"], "workflow")
         self.assertEqual(manifest["kind_api"], "bazarr.workflow.v1")
         self.assertEqual(manifest["min_host_version"], "2.8.3")
@@ -1861,6 +1861,203 @@ class WorkflowPluginTests(unittest.TestCase):
             self.assertEqual(res2, {"ok": False, "processed": 2, "skipped": 0, "failed": 1})
             self.assertEqual(written_ids_2, [5, 7])
             self.assertEqual(attempted_ids_2, [4, 5, 7])
+
+    def test_language_variants_stay_distinct_and_bazarr_codes_match_their_tags(self):
+        norm = self.schema.normalize_lang
+        for same in (
+            ("pt-BR", "pt_br", "pob", "pb", "pb:hi"),
+            ("zh-TW", "zh-Hant", "zh-Hant-HK", "zht", "zt"),
+            ("es-MX", "es-419", "spl", "ea"),
+            ("pt", "pt-PT", "por"),
+            ("zh", "zh-CN", "zh-Hans", "zho", "chi"),
+            ("en", "en-US", "en_GB", "eng"),
+        ):
+            with self.subTest(same=same):
+                self.assertEqual(len({norm(code) for code in same}), 1, {code: norm(code) for code in same})
+        for a, b in (("pt", "pt-BR"), ("zh-CN", "zh-TW"), ("es", "es-MX")):
+            with self.subTest(a=a, b=b):
+                self.assertNotEqual(norm(a), norm(b))
+                when = {"source_lang_ne_target": True}
+                self.assertTrue(self.executor.evaluate_when(when, {"source_lang": a, "target_lang": b}))
+                self.assertFalse(self.schema.lang_matches_list(a, [b]))
+        self.assertFalse(
+            self.executor.evaluate_when({"source_lang_ne_target": True}, {"source_lang": "pt-BR", "target_lang": "pb"})
+        )
+        self.assertTrue(self.schema.lang_matches_list("zt", ["zh-TW"]))
+
+    def test_provider_match_filters_on_the_requested_country(self):
+        cfg = _cfg([_simple_workflow("brazil", match={
+            "media_types": ["movie"], "target_languages": ["pt-BR"], "hi": "any", "forced": "any",
+            "requires_existing_subtitle": False,
+        })])
+        request = {
+            "config": cfg,
+            "target": {"media_type": "movie", "id": 1},
+            "languages": [
+                {"alpha3": "por", "hi": False, "forced": False},
+                {"alpha3": "por", "country_alpha2": "BR", "hi": False, "forced": False},
+            ],
+        }
+        found = asyncio.run(self.plugin.match(request, _FakeCtx()))["candidates"]
+        self.assertEqual(
+            [c["language"] for c in found],
+            [{"alpha3": "por", "country_alpha2": "BR", "hi": False, "forced": False}],
+        )
+
+    def _run_variant_request(self, heard: str, **request: Any):
+        """Run transcribe then translate-if-different for one provider request."""
+        srt = "1\n00:00:01,000 --> 00:00:02,000\nx\n"
+
+        def subs_h(p):
+            if p["op"] == "transcribe":
+                return {"content_b64": _b64(srt), "format": "srt", "language": heard}
+            return {"content_b64": _b64(srt), "format": "srt", "language": p["target_language"]}
+
+        wf = _simple_workflow("variant", steps=[
+            {"id": "transcribe", "label": "T", "kind": "transcriber", "target": {"plugin_id": "auto"}},
+            {
+                "id": "translate", "label": "L", "kind": "translator", "target": {"engine": "default"},
+                "params": {"target_language": "$target_lang"}, "when": {"source_lang_ne_target": True},
+            },
+        ])
+        ctx = _FakeCtx(handlers={"host.subtitles.v1": subs_h})
+        parsed, errors = self.schema.parse_workflows(_cfg([wf]))
+        self.assertEqual(errors, [])
+        out = asyncio.run(self.executor.execute_workflow(
+            parsed[0], {"target": {"media_type": "movie", "id": 1}, "mode": "provider", **request}, ctx,
+        ))
+        return out, [(p["op"], p["target_language"]) for _, p in ctx.calls]
+
+    def test_provider_run_keeps_the_requested_variant(self):
+        # The transcriber and the host search know no variant codes, so they get the plain language.
+        # Speech does not tell Brazilian from European Portuguese, so that transcript needs no translation.
+        out, ops = self._run_variant_request("por", target_language="por", country_alpha2="BR")
+        self.assertEqual(ops, [("transcribe", "pt")])
+        self.assertEqual(out["language"], "pb")
+
+        # Chinese is transcribed in Simplified script, so Traditional still has to be translated.
+        out, ops = self._run_variant_request("zho", target_language="zho", country_alpha2="TW")
+        self.assertEqual(ops, [("transcribe", "zh"), ("translate", "zt")])
+        self.assertEqual(out["language"], "zt")
+
+        # A request without a variant is passed on as it came.
+        out, ops = self._run_variant_request("eng", target_language="hun")
+        self.assertEqual(ops, [("transcribe", "hun"), ("translate", "hun")])
+
+    def test_provider_search_step_asks_for_the_plain_language(self):
+        srt = "1\n00:00:01,000 --> 00:00:02,000\nx\n"
+        wf = _simple_workflow("search", steps=[
+            {"id": "find", "label": "F", "kind": "provider_search", "target": {"providers": ["all"]}},
+        ])
+        ctx = _FakeCtx(handlers={"host.subtitles.v1": lambda p: {"found": True, "content_b64": _b64(srt), "format": "srt"}})
+        parsed, _ = self.schema.parse_workflows(_cfg([wf]))
+        out = asyncio.run(self.executor.execute_workflow(
+            parsed[0],
+            {"target": {"media_type": "movie", "id": 1}, "mode": "provider", "target_language": "por", "country_alpha2": "BR"},
+            ctx,
+        ))
+        self.assertEqual(ctx.calls[0][1]["target_language"], "pt")
+        self.assertEqual(out["language"], "pt")
+
+    def test_post_processor_step_forwards_hi_and_forced(self):
+        srt = "1\n00:00:01,000 --> 00:00:02,000\nx\n"
+        seen: list[dict[str, Any]] = []
+
+        def plugins_h(p):
+            if p["op"] == "catalog":
+                return {"plugins": [{"id": "mkv_remux", "kind": "post_processor", "provides": []}]}
+            seen.append(p["request"])
+            return {"content_b64": _b64(srt), "format": "srt"}
+
+        wf = _simple_workflow("remux", steps=[
+            {"id": "remux", "label": "R", "kind": "post_processor", "target": {"plugin_id": "mkv_remux"}},
+        ])
+        parsed, errors = self.schema.parse_workflows(_cfg([wf]))
+        self.assertEqual(errors, [])
+        for hi, forced in ((True, False), (False, True), (False, False)):
+            with self.subTest(hi=hi, forced=forced):
+                seen.clear()
+                ctx = _FakeCtx(handlers={"host.plugins.v1": plugins_h})
+                asyncio.run(self.executor.execute_workflow(parsed[0], {
+                    "target": {"media_type": "movie", "id": 1}, "content_b64": _b64(srt), "format": "srt",
+                    "target_language": "en", "hi": hi, "forced": forced, "write": False,
+                }, ctx))
+                self.assertIs(seen[0]["hi"], hi)
+                self.assertIs(seen[0]["forced"], forced)
+
+    def _batch_hook(self, tmp: str, fail_on: dict[str, int | None], error: type[BaseException] | None = None):
+        """A batch webhook whose job queue refuses the target id in ``fail_on['id']``."""
+        from bazarr_plugin_sdk.errors import RATE_LIMITED, PluginError
+
+        cfg = _cfg([_simple_workflow("batch_hook", triggers=[{
+            "type": "webhook", "id": "batch_hook", "enabled": True, "allow_batch": True, "max_targets": 5,
+        }])])
+        queued: list[int] = []
+
+        def media_h(p):
+            return {"arr_instance_id": 1} if p["op"] == "resolve_instance" else {"item": {"target": p["target"]}}
+
+        def jobs_h(p):
+            tid = p["request"]["target"]["id"]
+            if tid == fail_on["id"]:
+                raise error("worker died") if error else PluginError(RATE_LIMITED, "queue is full")
+            queued.append(tid)
+            return {"job_id": 100 + tid, "session": "s"}
+
+        ctx = _FakeCtx(data_dir=Path(tmp), handlers={"host.media.v1": media_h, "host.jobs.v1": jobs_h})
+
+        def post(ids, digest="d1"):
+            return asyncio.run(self.plugin.on_webhook({
+                "hook_id": "batch_hook", "body_sha256": digest,
+                "body": {"media_type": "movie", "ids": ids, "idempotency_key": "k"},
+            }, cfg, ctx))
+
+        return post, queued
+
+    def test_on_webhook_retry_queues_only_the_targets_left_over(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fail_on: dict[str, int | None] = {"id": 2}
+            post, queued = self._batch_hook(tmp, fail_on)
+
+            self.assertEqual(post([1, 2, 3])["status"], 429)
+            self.assertEqual(queued, [1])
+            # Still refused: nothing is queued twice, and the key stays bound to its payload.
+            self.assertEqual(post([1, 2, 3])["status"], 429)
+            self.assertEqual(queued, [1])
+            self.assertEqual(post([1, 2], digest="d2")["status"], 409)
+
+            fail_on["id"] = None
+            done = post([1, 2, 3])
+            self.assertEqual(done["status"], 202)
+            self.assertEqual(queued, [1, 2, 3])
+            self.assertEqual([j["job_id"] for j in done["body"]["jobs"]], [101, 102, 103])
+
+            again = post([1, 2, 3])
+            self.assertEqual(again["status"], 200)
+            self.assertTrue(again["body"]["duplicate"])
+            self.assertEqual([j["job_id"] for j in again["body"]["jobs"]], [101, 102, 103])
+            self.assertEqual(queued, [1, 2, 3])
+
+    def test_on_webhook_resumes_after_the_worker_dies_mid_batch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fail_on: dict[str, int | None] = {"id": 2}
+            post, queued = self._batch_hook(tmp, fail_on, error=RuntimeError)
+            with self.assertRaises(RuntimeError):
+                post([1, 2])
+
+            # While the claim is fresh, a second request reports it as in progress, not as finished.
+            busy = post([1, 2])
+            self.assertEqual(busy["status"], 200)
+            self.assertEqual(busy["body"]["status"], "claiming")
+            self.assertNotIn("jobs", busy["body"])
+
+            conn = sqlite3.connect(str(Path(tmp) / "state.db"))
+            conn.execute("UPDATE workflow_runs SET updated_at = updated_at - 1000")
+            conn.commit()
+            conn.close()
+            fail_on["id"] = None
+            self.assertEqual(post([1, 2])["status"], 202)
+            self.assertEqual(queued, [1, 2])
 
 
 if __name__ == "__main__":

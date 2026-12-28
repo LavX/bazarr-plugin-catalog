@@ -94,7 +94,7 @@ class AiRepairManifestTests(unittest.TestCase):
         manifest = json.loads((PLUGIN_DIR / "plugin.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["schema_version"], 2)
         self.assertEqual(manifest["id"], "ai_repair")
-        self.assertEqual(manifest["version"], "0.1.0")
+        self.assertEqual(manifest["version"], "0.1.1")
         self.assertEqual(manifest["kind"], "post_processor")
         self.assertEqual(manifest["kind_api"], "bazarr.post_processor.v1")
         self.assertEqual(manifest["min_host_version"], "2.8.3")
@@ -495,7 +495,7 @@ class AiRepairBehaviorTests(unittest.TestCase):
             )
         )
         self.assertTrue(ev_res["changed"])
-        write_payload = ctx_ev.calls[2][1]
+        write_payload = ctx_ev.calls[-1][1]
         self.assertEqual(write_payload.get("output_mode"), "keep_original_and_save_copy")
         self.assertEqual(write_payload.get("output_suffix"), "repaired")
 
@@ -622,20 +622,28 @@ class AiRepairBehaviorTests(unittest.TestCase):
                 self.assertFalse(out["handled"])
                 self.assertEqual(ctx.calls, [])
 
+        # A variant in the filter means Bazarr's own code for it, and not the plain language
+        for wanted, language, handled in (("pt-BR", "pb", True), ("pt-BR", "pt", False), ("pt", "pb", False)):
+            with self.subTest(wanted=wanted, language=language):
+                ev = {**base_event, "payload": {**base_event["payload"], "subtitle": {"language": language}}}
+                out = asyncio.run(self.plugin.on_event(ev, {**base_cfg, "auto_run_languages": wanted}, {}, make_ctx()))
+                self.assertEqual(out["handled"], handled)
+
         # Unchanged skips write
         ctx_same = make_ctx(edited=False)
         out_same = asyncio.run(self.plugin.on_event(base_event, base_cfg, {}, ctx_same))
         self.assertTrue(out_same["handled"])
         self.assertFalse(out_same["changed"])
-        self.assertEqual([c[1]["op"] for c in ctx_same.calls], ["read", "transform_lines"])
+        # "list" looks for an installed Context Memory plugin.
+        self.assertEqual([c[1]["op"] for c in ctx_same.calls], ["read", "list", "transform_lines"])
 
         # Changed reads, transforms, writes with expected_file_version and create_backup
         ctx_ok = make_ctx(edited=True)
         out_ok = asyncio.run(self.plugin.on_event(base_event, base_cfg, {}, ctx_ok))
         self.assertTrue(out_ok["handled"])
         self.assertTrue(out_ok["changed"])
-        self.assertEqual([c[1]["op"] for c in ctx_ok.calls], ["read", "transform_lines", "write"])
-        write_call = ctx_ok.calls[2][1]
+        self.assertEqual([c[1]["op"] for c in ctx_ok.calls], ["read", "list", "transform_lines", "write"])
+        write_call = ctx_ok.calls[-1][1]
         self.assertEqual(write_call["expected_file_version"], "1:2:3:4:5")
         self.assertTrue(write_call["create_backup"])
 

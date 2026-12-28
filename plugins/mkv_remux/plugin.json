@@ -1,6 +1,6 @@
 {
   "author": "LavX",
-  "bundle_sha256": "9eb780490c2438f72af96a6d789bed4b9f69362f4a4291e84f1e62fb3cd4c35a",
+  "bundle_sha256": "642acbc1d70398af1ad58801fdffa4e66d448d29c590baf64df20fd102e30987",
   "dependencies": {
     "requirements": []
   },
@@ -10,7 +10,7 @@
   "entry_module": "mkv_remux",
   "files": {
     "mkv_engine.py": "1dc2478afd4eee374ac603f7c12219192e4836ac46056a71ab216b06b28faa17",
-    "mkv_probe.py": "58ec93354dfe41da570f2ebe7588668343623a136d68e1deae6ce1566efe0110",
+    "mkv_probe.py": "7620d872cb9535d5f51813008eeedd7fab25f0321917d8f40579750aaa632c97",
     "mkv_remux.py": "734239249eeaf54981cb0eddcf8552c5ca03274297abcf47e4122a8b975a5ee5"
   },
   "id": "mkv_remux",
@@ -484,5 +484,5 @@
     "repo": "LavX/bazarr-plugin-catalog",
     "type": "github"
   },
-  "version": "0.1.0"
+  "version": "0.1.1"
 }

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import importlib.util
 import json
 import sys
@@ -165,6 +166,37 @@ class AiRepairContextMemoryTests(unittest.TestCase):
         cm_req = cm_calls[0]["request"]
         self.assertEqual(cm_req["target"], tgt)
         self.assertEqual(cm_req["cues"], ["Edward Elric arrived at Ishval."])
+
+    def test_automatic_repair_queries_context_memory_for_the_event_target(self):
+        mod = _load_ai_repair()
+        srt = "1\n00:00:01,000 --> 00:00:02,000\nFirst happen wins.\n"
+        target = {"media_type": "episode", "id": 7, "arr_instance_id": 1}
+
+        class _EventCtx(_AsyncFakeCtx):
+            async def host_call(self, capability, payload=None, *, timeout=None, cancellable=True):
+                if capability == "host.subtitles.v1":
+                    self.calls.append((capability, dict(payload)))
+                    if payload["op"] == "read":
+                        return {
+                            "content_b64": base64.b64encode(srt.encode()).decode(),
+                            "format": "srt", "language": "en", "file_version": "1",
+                        }
+                    return {"file_version": "2"}
+                return await super().host_call(capability, payload, timeout=timeout, cancellable=cancellable)
+
+        ctx = _EventCtx(cm_installed=True, cm_pack={"characters": [{"name": "Max Verstappen"}]})
+        event = {
+            "type": "subtitle_downloaded",
+            "events": ["subtitle_downloaded"],
+            "payload": {"target": target, "subtitle": {"language": "en"}},
+        }
+        out = asyncio.run(mod.AiRepairPlugin().on_event(event, {"auto_run_on_download": True}, {}, ctx))
+        self.assertTrue(out["changed"])
+        queries = [p["request"] for cap, p in ctx.calls if cap == "host.plugins.v1" and p.get("op") == "call"]
+        self.assertEqual([q["target"] for q in queries], [target])
+        self.assertEqual(queries[0]["media"]["media_type"], "episode")
+        self.assertTrue(out["stats"]["context_memory_used"])
+        self.assertIn("Max Verstappen", ctx.seen_system_prompts[0])
 
     def test_workflow_post_processor_step_forwards_target(self):
         src = (ROOT / "plugins" / "workflow" / "workflow_lib" / "executor.py").read_text(encoding="utf-8")

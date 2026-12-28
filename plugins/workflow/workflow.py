@@ -32,6 +32,7 @@ from workflow_lib.schema import (
     normalize_media_type,
     parse_lang_tag,
     parse_workflows,
+    requested_lang,
     topological_order,
     tri_matches,
 )
@@ -90,9 +91,10 @@ def _parse_requested_language(entry: Any) -> tuple[str, bool, bool, dict[str, An
         hi = bool(entry.get("hi", False))
         forced = bool(entry.get("forced", False))
         obj = {"alpha3": code, "hi": hi, "forced": forced}
-        if entry.get("country_alpha2"):
-            obj["country_alpha2"] = str(entry["country_alpha2"])
-        return code, hi, forced, obj
+        for key in ("country_alpha2", "script"):
+            if entry.get(key):
+                obj[key] = str(entry[key])
+        return requested_lang(code, obj.get("country_alpha2"), obj.get("script")), hi, forced, obj
     code, hi, forced = parse_lang_tag(entry)
     return code, hi, forced, {"alpha3": code, "hi": hi, "forced": forced}
 
@@ -972,11 +974,17 @@ class WorkflowPlugin(BaseWorkflowPlugin):
                 }
 
         jobs: list[dict[str, Any]] = []
+        # Jobs an earlier attempt with this key already queued, so a retry adds only the targets left over.
+        queued = store.get_webhook_jobs(wf["id"], idem_key) if store is not None and idem_key is not None else {}
         raw_lang = body.get("target_language") or body.get("language")
         hi = body.get("hi")
         forced = body.get("forced")
         try:
             for tgt in canonical_targets:
+                target_key = _scope_key("webhook", tgt, "")
+                if target_key in queued:
+                    jobs.append(queued[target_key])
+                    continue
                 run_req: dict[str, Any] = {
                     "target": tgt,
                     "workflow_id": wf["id"],
@@ -1006,12 +1014,14 @@ class WorkflowPlugin(BaseWorkflowPlugin):
                     "job_id": enq.get("job_id") if isinstance(enq, Mapping) else None,
                     "session": enq.get("session") if isinstance(enq, Mapping) else None,
                 })
+                if store is not None and idem_key is not None:
+                    store.record_webhook_job(wf["id"], idem_key, target_key, jobs[-1])
         except PluginError as exc:
             if store is not None and idem_key is not None:
                 if not jobs:
                     store.release_webhook_claim(wf["id"], idem_key)
                 else:
-                    store.record_run(wf["id"], f"webhook:{idem_key}", digest, "failed", job_id=jobs[0]["job_id"])
+                    store.record_run(wf["id"], f"webhook:{idem_key}", digest, "partial", job_id=jobs[0]["job_id"])
             status = 429 if exc.code == RATE_LIMITED else (409 if exc.code == CONFLICT else 500)
             return {"status": status, "body": {"error": exc.message or str(exc)}}
 

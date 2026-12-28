@@ -277,6 +277,23 @@ class ServiceSpecTests(unittest.TestCase):
             cli.validate_plugin_envelope(WHERE, item)
 
 
+class CloudflareBypassTests(unittest.TestCase):
+    def test_it_stands_in_for_flaresolverr(self):
+        ours, theirs = manifest("cloudflare_bypass"), manifest("flaresolverr")
+        self.assertEqual(ours["provides"], theirs["provides"])
+        self.assertEqual(ours["service_spec"]["route_profile"], theirs["service_spec"]["route_profile"])
+        # The host takes the first live service in id order, so this is what makes it the preferred one.
+        self.assertLess(ours["id"], theirs["id"])
+
+    def test_it_only_claims_the_platforms_its_image_is_built_for(self):
+        self.assertEqual(manifest("cloudflare_bypass")["platforms"], ["linux-x86_64", "linux-aarch64"])
+
+    def test_the_root_filesystem_stays_read_only(self):
+        spec = manifest("cloudflare_bypass")["service_spec"]
+        self.assertTrue(spec["read_only_rootfs"])
+        self.assertIn("/tmp", spec["tmpfs"])
+
+
 class SettingsPageTests(unittest.TestCase):
     def test_whisper_declares_every_engine_mode(self):
         page = manifest("whisper")["settings_page"]

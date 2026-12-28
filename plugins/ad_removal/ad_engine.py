@@ -36,22 +36,35 @@ _INVISIBLE_RE = re.compile("[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\u00ad
 
 # Sites that hand out subtitles or films. Their address is an advert wherever it stands.
 _SITES = (
-    "addic7ed.com", "argenteam.net", "assrt.net", "betaseries.com", "feliratok.eu", "feliratok.info",
-    "greeksubs.net", "hosszupuskasub.com", "isubtitles.net", "isubtitles.org", "italiansubs.net", "ktuvit.me",
-    "legendas.tv", "legendasdivx.pt", "moviesubtitles.org", "my-subs.co", "my-subs.com", "napiprojekt.pl",
-    "napisy24.pl", "osdb.link", "pipocas.tv", "planetdp.org", "podnapisi.eu", "podnapisi.net",
-    "prijevodi-online.org", "regielive.ro", "rarbg.to", "shooter.cn", "sous-titres.eu", "subdivx.com", "subdl.com",
-    "subf2m.co", "subhd.tv", "subs.ro", "subs.sab.bz", "subs4free.com", "subs4free.info", "subscene.com",
-    "subsfactory.it", "subsource.net", "subsunacs.net", "subswiki.com", "subtitrari-noi.ro", "titlovi.com",
-    "titrari.ro", "titulky.com", "turkcealtyazi.org", "tvsubtitles.net", "wizdom.xyz", "yavka.net",
-    "yifysubtitles.org", "yts.ag", "yts.am", "yts.bz", "yts.lt", "yts.mx", "zimuku.org",
+    "addic7ed.com", "argenteam.net", "asia-team.net", "assrt.net", "betaseries.com", "feliratok.eu",
+    "feliratok.info", "greeksubs.net", "grupots.net", "hiqve.com", "hosszupuskasub.com", "isubtitles.net",
+    "isubtitles.org", "italiansubs.net", "kimo.land", "ktuvit.me", "legendas.tv", "legendasdivx.pt", "mkvking.com",
+    "moviesubtitles.org", "napiprojekt.pl", "napisy24.pl", "osdb.link", "pipocas.tv", "planetdp.org",
+    "podnapisi.eu", "podnapisi.net", "prijevodi-online.org", "rarbg.to", "regielive.ro", "seriecanal.com",
+    "shooter.cn", "sous-titres.eu", "subadictos.net", "subdivx.com", "subdl.com", "subf2m.co", "subhd.tv",
+    "subs-team.tv", "subs.ro", "subs.sab.bz", "subs4free.com", "subs4free.info", "subscene.com", "subsfactory.it",
+    "subsource.net", "subsunacs.net", "subswiki.com", "subtitrari-noi.ro", "supernaturalforo.com",
+    "thesubfactory.net", "titlovi.com", "titrari.ro", "titulky.com", "turkcealtyazi.org", "tvsubtitles.net",
+    "vampire-d.net", "wizdom.xyz", "yavka.net", "yifysubtitles.org", "yts.ag", "yts.am", "yts.bz", "yts.lt",
+    "yts.mx", "yyets.com", "zimuku.org", "zimuzu.io",
 )
+_SUBTITLE_WORD = r"(?:subt[ií]t|felirat|fansub|hunsub|legendas|napisy|titulky)"
 _SITE_RE = re.compile(
     r"(?<![\w-])(?:"
     + "|".join(re.escape(site).replace(r"\.", r"\s?\.\s?") for site in _SITES)
     + r")(?![\w-])"
     # These names mean nothing but the site, so they need no ending. "Subscene" or "podnapisi" alone could be speech.
-    + r"|open-?subtitles|addic7ed|\byify\b|\brarbg\b",
+    + r"|open-?sub(?:t[ií]t|itl)|addic7ed|\b(?:my|mis)-subs|\byify\b|\brarbg\b"
+    # Any address named after subtitles. Without "www" it wants an ending no sentence would start with.
+    + r"|(?:https?://|\bwww\s?\.\s?)(?:[\w-]+\.)*[\w-]*" + _SUBTITLE_WORD
+    + r"[\w-]*(?:\s?\.\s?[a-z0-9-]{2,})+"
+    + r"|(?<![\w@.-])[\w-]*" + _SUBTITLE_WORD + r"[\w-]*\.(?:com|net|org|info|tv|hu)\b",
+    re.IGNORECASE,
+)
+# Their adverts fill a whole cue and come in every language, so the lines around the address belong to it.
+_WHOLE_CUE_RE = re.compile(
+    r"open-?subt[ií]t|osdb\s?\.\s?link|\b(?:my|mis)-subs|regielive|kimo\s?\.\s?land|\bplayships\b"
+    r"|(?P<release>\byts\s?\.|\byify\b)",
     re.IGNORECASE,
 )
 _BETTING_RE = re.compile(
@@ -59,22 +72,28 @@ _BETTING_RE = re.compile(
     r"|\bplayships\s?\.\s?eu\b",
     re.IGNORECASE,
 )
-_PHRASE_RE = re.compile(r"\badvertise your (?:product|brand)", re.IGNORECASE)
+_PHRASE_RE = re.compile(r"\badvertise your (?:product|brand)|\bdirect download links?\b", re.IGNORECASE)
 # Ordinary enough to be said in a film, so these only count next to a line that is an advert for certain.
 _COMPANION_RE = re.compile(
     r"\bdownloaded from\b|\bofficial\b.*\bsite\b|\bbecome (?:a )?vip\b|\bremove (?:all )?ads\b"
     r"|\brate this subtitle\b|\bhelp other users\b|\bbest subtitles\b|\bwant subtitles\b|\bbrowser extension\b"
     r"|\bfree code\b|\bsupport us\b|\bvisit (?:us|our)\b|\bjoin us\b|\bour (?:web)?site\b"
-    r"|\bmore (?:movies|films|subtitles)\b|\bwatch (?:any|movies|films|online)\b|\bsign[ -]?up\b|\bfollow us\b",
+    r"|\bmore (?:movies|films|subtitles)\b|\bwatch (?:any|movies|films|online)\b|\bsign[ -]?up\b|\bfollow us\b"
+    r"|\bdifunde la (?:cultura|palabra)\b|\bseries para todos\b|\bmundo en subt[ií]tulos\b|\bforo en español\b"
+    r"|\bvis[ií]tanos\b",
     re.IGNORECASE,
 )
 
-# An address anyone could mention. The bare form wants a lower-case ending or a name all in capitals, so a full stop
-# without a space after it ("Come on.Tv is broken") is not taken for one.
+# An address anyone could mention, so it is no advert. It only tells a name from a link.
 _ADDRESS_RE = re.compile(
-    r"(?i:https?://\S+)|(?i:\bwww\s?\.\s?[a-z0-9-]+(?:\s?\.\s?[a-z]{2,4}\b)*)\S*"
-    r"|(?<![\w@.-])[A-Za-z0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)*\.(?:com|net|org)(?![\w-])\S*"
-    r"|(?<![\w@.-])[A-Z0-9][A-Z0-9-]*\.(?:COM|NET|ORG)(?![\w-])\S*"
+    r"https?://\S+|\bwww\s?\.\s?[a-z0-9-]+(?:\s?\.\s?[a-z]{2,4}\b)*\S*"
+    r"|(?<![\w@.-])[a-z0-9][a-z0-9.-]*\.(?:com|net|org)(?![\w-])\S*",
+    re.IGNORECASE,
+)
+_CONTACT_RE = re.compile(
+    r"[\w.+-]+@[\w-]+\.\w+|(?<!\w)@\w{3,}|\b(?:facebook|twitter|instagram|telegram|paypal|mastodon)\b"
+    r"|\b(?:t|paypal)\.me/",
+    re.IGNORECASE,
 )
 
 _CREDIT_RE = re.compile(
@@ -82,21 +101,37 @@ _CREDIT_RE = re.compile(
     r"\b(?:subtitles?|subs|caption(?:s|ed|ing)?|translat(?:ed|ion)|(?:re)?sync(?:ed|hroni[sz]ed)?|correct(?:ed|ions?)"
     r"|transcri(?:bed|pts?|ption)|ripped|encoded|provided|timed|proofread)\b[^.!?:]{0,40}?\bby\b\W*\w"
     # "Traducido por NAME"
-    r"|\b(?:traducid[oa]|subtitulad[oa]|subt[ií]tulos|sincronizad[oa]|traduzid[oa]|legendad[oa]|legendas|tradu[cç][aã]o)"
-    r"\s+por\b\W*\w"
+    r"|\b(?:traducid[oa]|traducci[oó]n|subtitulad[oa]|subt[ií]tulos?|sincronizad[oa]|sincronizaci[oó]n|corregid[oa]s?"
+    r"|correcc?i[oó]n(?:es)?|revisad[oa]|proporcionad[oa]|traduzid[oa]|legendad[oa]|legendas|tradu[cç][aã]o)\b"
+    r"[^.!?:]{0,40}?\bpor\b\W*\w"
+    # "Corrección de NAME", "Sincronización en español neutro: NAME"
+    r"|^\W*(?:sincronizaci[oó]n|correcc?i[oó]n(?:es)?|edici[oó]n)\b[^.!?:]{0,40}?(?:\bde\b|:)\W*\w"
     r"|\b(?:traduit|sous-titr[ée]s?|synchronis[ée]s?)\s+par\b\W*\w"
     r"|\b(?:übersetzt|untertitelt|untertitel)\s+von\b\W*\w"
     r"|\b(?:tradotto\s+da|sottotitoli\s+(?:di|a\s+cura\s+di)|vertaald\s+door|översatt\s+av|oversatt\s+av)\b\W*\w"
-    r"|\b(?:fordított(?:a|ák)|feliratot\s+készítette|přeložila?|preložila?|preve(?:o|la)|çeviren|tłumaczył[ao]?"
-    r"|перев[её]л[аи]?|переклав)\b\W*\w"
+    r"|\bfeliratot\s+(?:fordított(?:a|ák)|készített(?:e|ék))\b\W*\w"
     # "Napisy: NAME"
     r"|\b(?:subtitles?|translation|sync|corrections?|felirat|fordítás|szinkron|időzítés|traducci[oó]n|subt[ií]tulos"
     r"|traduction|sous-titres?|sous-titrage|untertitel|übersetzung|legendas?|tradu[cç][aã]o|traduzione|sottotitoli"
-    r"|napisy|tłumaczenie|korekta|vertaling|ondertiteling|titulky|překlad|preklad|prevod|prijevod|traducerea"
-    r"|subtitrarea|çeviri|altyazı|undertexter|översättning|oversettelse|suomennos|перевод|субтитры|переклад)"
+    r"|magyar\s+szöveg|napisy|tłumaczenie|korekta|vertaling|ondertiteling|titulky|překlad|preklad|prevod|prijevod"
+    r"|traducerea|subtitrarea|çeviri|altyazı|undertexter|översättning|oversettelse|suomennos|перевод|субтитры|переклад)"
     r"\s*:\W*\w",
     re.IGNORECASE,
 )
+# "Fordította: NAME". These are also everyday verbs, so what follows has to look like a name.
+_VERB_CREDIT_RE = re.compile(
+    r"\b(?:fordított|időzített|javított|átnézt|pötyögt|szinkronizált)(?:a|e|ák|ék)\b[^.!?:]{0,40}:\W*\w"
+    r"|\b(?:přeložila?|preložila?|preve(?:o|la)|çeviren|tłumaczył[ao]?|перев[её]л[аи]?|переклав)\s*:\W*\w"
+    r"|^\W*(?:fordította|přeložila?|preložila?|preve(?:o|la)|çeviren|tłumaczył[ao]?|перев[её]л[аи]?|переклав)"
+    r"\s+(?P<name>\w)",
+    re.IGNORECASE,
+)
+# A credit that runs on: "Translated by", "Fordította és időzítette:", "Translated by Someone,".
+_RUNS_ON_RE = re.compile(r"(?:[:,&]|\b(?:by|por|par|von|and|y|és))$", re.IGNORECASE)
+_LEADS_TO_RE = re.compile(r"(?::|\b(?:from|at|by|on|por|para|de|desde|en|von|par))$", re.IGNORECASE)
+_LINK_WORD_RE = re.compile(r"\b(?:for|from|at|of|para|por|de|en)\b", re.IGNORECASE)
+_NAME_RE = re.compile(r"[^\W_]{2}")
+_SPEECH_RE = re.compile(r"^[-\u2010-\u2015]\s*\w|[♪♫]|[.!\u2026][\"'\u201d\u2019]?$")
 _WORD_OR_MUSIC_RE = re.compile(r"\w|[♪♫]")
 
 
@@ -140,6 +175,14 @@ def _plain(line: str) -> str:
     return " ".join(text.split())[:MAX_MATCH_LENGTH]
 
 
+def _names_someone(text: str) -> bool:
+    """Whether a line credits a person with the subtitle."""
+    if _CREDIT_RE.search(text):
+        return True
+    verb = _VERB_CREDIT_RE.search(text)
+    return verb is not None and (not verb["name"] or (verb["name"].isupper() and not text.isupper()))
+
+
 def _compile_own(pattern: str) -> re.Pattern[str]:
     if len(pattern) > MAX_PATTERN_LENGTH:
         raise ValueError(f"Pattern is longer than {MAX_PATTERN_LENGTH} characters: {pattern[:40]}...")
@@ -175,8 +218,7 @@ class Rules:
         """Why each line of one cue is an advert, or None for the lines that stay."""
         plain = [_plain(line) for line in lines]
         kept = [any(rule.search(text) for rule in self._exceptions) for text in plain]
-        # An address is not a name: "Subtitles by www.site.com" credits nobody.
-        credit = [bool(_CREDIT_RE.search(_SITE_RE.sub(" ", _ADDRESS_RE.sub(" ", text)))) for text in plain]
+        credit = self._credits(plain)
         found: list[str | None] = []
         for text, keep, credited in zip(plain, kept, credit):
             reason = None
@@ -192,16 +234,58 @@ class Rules:
                 reason = "subtitle site"
             elif _PHRASE_RE.search(text):
                 reason = "advert"
-            elif at_edge and _ADDRESS_RE.search(text) and (self.remove_credits or not any(credit)):
-                # A link under a credit is the author's own, so it shares the credit's fate.
-                reason = "web address"
             found.append(reason)
-        if any(reason is not None and reason != "credit" for reason in found):
-            for position, text in enumerate(plain):
-                if found[position] is None and not kept[position] and not credit[position]:
-                    if _COMPANION_RE.search(text):
-                        found[position] = "advert"
+        if not any(reason is not None and reason != "credit" for reason in found):
+            return found
+        whole = None if any(credit) else self._whole_cue(plain)
+        for position in range(len(plain) - 1, -1, -1):
+            text = plain[position]
+            if found[position] is not None or kept[position] or credit[position] or not text:
+                continue
+            leads = position + 1 < len(plain) and found[position + 1] is not None and _LEADS_TO_RE.search(text)
+            if leads or _COMPANION_RE.search(text) or (whole is not None and self._belongs(text, whole)):
+                found[position] = "advert"
         return found
+
+    @staticmethod
+    def _credits(plain: Sequence[str]) -> list[bool]:
+        """Which lines of one cue name the people who made the subtitle."""
+        # An address is not a name: "Subtitles by www.site.com" credits nobody.
+        bare = [_SITE_RE.sub(" ", _ADDRESS_RE.sub(" ", text)) for text in plain]
+        credit = [_names_someone(text) for text in bare]
+        for position in range(1, len(plain)):
+            above = plain[position - 1]
+            named = _NAME_RE.search(_LINK_WORD_RE.sub(" ", bare[position])) or _CONTACT_RE.search(plain[position])
+            # "Translated by" on one line and the name on the next.
+            if named and _RUNS_ON_RE.search(above) and _names_someone(f"{above} X"):
+                credit[position - 1] = credit[position] = True
+        if any(credit):
+            # The author's own link shares the credit's fate. The address of a subtitle site does not.
+            credit = [
+                credited
+                or bool(_CONTACT_RE.search(text))
+                or (bool(_ADDRESS_RE.search(text)) and not _SITE_RE.search(text) and not _NAME_RE.search(rest))
+                for credited, text, rest in zip(credit, plain, bare)
+            ]
+        return credit
+
+    @staticmethod
+    def _whole_cue(plain: Sequence[str]) -> int | None:
+        """How many words a line needs to belong to the advert of this cue. None when the advert is one line only."""
+        for text in plain:
+            if match := _WHOLE_CUE_RE.search(text):
+                if not match["release"]:
+                    return 3  # "someone" above the address is a name
+                if not _NAME_RE.search(_SITE_RE.sub(" ", _ADDRESS_RE.sub(" ", text))):
+                    return 1  # "Downloaded from" in any language, with nothing but the address below it
+        return None
+
+    @staticmethod
+    def _belongs(text: str, words: int) -> bool:
+        """Whether a line next to an advert that fills its cue is part of it, and not speech or a name."""
+        if _SPEECH_RE.search(text) or (text.endswith("?") and not re.search(_SUBTITLE_WORD, text, re.IGNORECASE)):
+            return False
+        return len(text.split()) >= words
 
 
 def _clock_ms(hours: str | None, minutes: str, seconds: str, fraction: str) -> int:
@@ -370,28 +454,38 @@ def clean(text: str, fmt: str, rules: Rules) -> Result:
     result = Result(text=text, total_cues=len(cues))
     if not cues:
         return result
-    opening = min(cue.start_ms for cue in cues) + EDGE_MS
-    closing = max(cue.end_ms for cue in cues) - EDGE_MS
+    texts = [[line for line, _ in cue.lines] for cue in cues]
     edits: dict[int, list[tuple[str, str]]] = {}
     changes: list[Change] = []
-    for position, cue in enumerate(cues):
-        at_edge = cue.start_ms <= opening or cue.end_ms >= closing
-        reasons = rules.reasons([line for line, _ in cue.lines], at_edge)
-        reason = next((item for item in reasons if item is not None), None)
-        if reason is None:
-            continue
-        edit = _without(cue.lines, reasons)
-        edits[position] = edit
-        changes.append(
-            Change(
-                index=position + 1,
-                start_ms=cue.start_ms,
-                end_ms=cue.end_ms,
-                before=_readable(cue.lines),
-                after=_readable(edit) if edit else None,
-                reason=reason,
+    while True:
+        # A cue that goes is not the start or the end of anything, so the ends are measured again without it.
+        staying = [cue for position, cue in enumerate(cues) if edits.get(position) != []]
+        if not staying:
+            break
+        opening = min(cue.start_ms for cue in staying) + EDGE_MS
+        closing = max(cue.end_ms for cue in staying) - EDGE_MS
+        gone = len(cues) - len(staying)
+        edits, changes = {}, []
+        for position, cue in enumerate(cues):
+            at_edge = cue.start_ms <= opening or cue.end_ms >= closing
+            reasons = rules.reasons(texts[position], at_edge)
+            reason = next((item for item in reasons if item is not None), None)
+            if reason is None:
+                continue
+            edit = _without(cue.lines, reasons)
+            edits[position] = edit
+            changes.append(
+                Change(
+                    index=position + 1,
+                    start_ms=cue.start_ms,
+                    end_ms=cue.end_ms,
+                    before=_readable(cue.lines),
+                    after=_readable(edit) if edit else None,
+                    reason=reason,
+                )
             )
-        )
+        if sum(1 for edit in edits.values() if not edit) <= gone:
+            break
     if not changes:
         return result
     limit = max(MAX_CUES, int(len(cues) * MAX_SHARE))

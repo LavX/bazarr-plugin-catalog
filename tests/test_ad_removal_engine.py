@@ -104,18 +104,84 @@ class DialogueStaysTests(unittest.TestCase):
                 self.assertEqual(clean(text).text, text)
 
 
-class OtherAddressTests(unittest.TestCase):
-    def test_other_addresses_go_at_both_ends_only(self):
-        advert = "Best films at www.some-film-site.example"
-        self.assertEqual(clean(film((1, advert))).text, film())
-        self.assertEqual(clean(film((5999, advert))).text, film())
-        middle = film((MIDDLE, advert))
-        self.assertEqual(clean(middle).text, middle)
+class AddressTests(unittest.TestCase):
+    def test_an_ordinary_address_stays_wherever_it_stands(self):
+        for line in (
+            "If you need help, visit\nWWW.SOME-HELPLINE.EXAMPLE",
+            "Call 555 or go to www.somehelpline.org.",
+            "- Of course.\n- Myrivalisawful.com.",
+            "He runs Myrivalisawful.com.\nJust got in from Seoul.",
+            "https://www.example.com/more",
+        ):
+            for start in (1, MIDDLE, 5999):
+                with self.subTest(line=line, start=start):
+                    text = film((start, line))
+                    self.assertEqual(clean(text).text, text)
+                    self.assertEqual(clean(text, remove_credits=True).text, text)
 
+    def test_an_address_named_after_subtitles_goes_anywhere(self):
+        for advert in (
+            "www.subtitulamos.tv",
+            ".: www.MisSubtitulos.es :.",
+            "www.nagyonjofeliratok.hu",
+            "https://legendas-gratis.example.com/film",
+            "Visit www . fansubs-forever . net",
+        ):
+            for start in (1, MIDDLE, 5999):
+                with self.subTest(advert=advert, start=start):
+                    self.assertEqual(clean(film((start, advert))).text, film())
+
+    def test_a_word_about_subtitles_before_a_missing_space_is_not_an_address(self):
+        for line in ("Lee los subtitulos.Es lo que hay.", "I read the subs.Come on."):
+            with self.subTest(line=line):
+                text = film((1, line))
+                self.assertEqual(clean(text).text, text)
+
+
+class WholeCueTests(unittest.TestCase):
+    def test_a_translated_advert_goes_with_all_its_lines(self):
+        for advert in (
+            "Anuncie su producto o marca aquí\npóngase en contacto con www.OpenSubtitles.org hoy",
+            "Apóyanos y conviértete en miembro VIP Para\neliminar todos los anuncios www.MY-SUBS.org",
+            "Támogasson minket, legyen VIP tag, így megszűnnek\na reklámok www.OpenSubtitles.org",
+            "Califique este subtítulo en www.osdb.link/abc12\nAyuda a otros usuarios a elegir los mejores subtítulos",
+            "¿Quieres subtítulos para algún vídeo?\n-=[ ai.OpenSubtitles.com ]=-",
+            "Utilice el Código gratuito JOINNOW en\nwww.playships.eu",
+            "Letöltötte\nYts.mx",
+            "Descargado de\nYTS.BZ",
+        ):
+            with self.subTest(advert=advert):
+                self.assertEqual(clean(film((MIDDLE, advert))).text, film())
+
+    def test_dialogue_in_the_same_cue_stays(self):
+        for line in ("Hello there.", "- Where to?", "Get out of here!", "Are you coming with us?", "♪ La la la la ♪"):
+            with self.subTest(line=line):
+                result = clean(film((MIDDLE, f"{line}\nAdvertise here www.OpenSubtitles.org")))
+                self.assertEqual(result.text, film((MIDDLE, line)))
+
+    def test_a_name_above_the_address_stays(self):
+        for name in (">>>someone<<<", "Subtitles by someone", "Sincronización y correcciones por alguien"):
+            with self.subTest(name=name):
+                result = clean(film((MIDDLE, f"{name}\nwww.OpenSubtitles.org")))
+                self.assertEqual(result.text, film((MIDDLE, name)))
+
+    def test_words_that_led_to_the_address_go_with_it(self):
+        for advert in ("Traducción y sincronización:\nwww.addic7ed.com", "Descargado de\nwww.titlovi.com"):
+            with self.subTest(advert=advert):
+                self.assertEqual(clean(film((MIDDLE, advert))).text, film())
+
+
+class EdgeTests(unittest.TestCase):
     def test_the_ends_are_counted_from_the_first_and_last_cue(self):
         cues = [(600 + 30 * n, f"Line {n}.") for n in range(100)]
-        advert = "https://some-film-site.example/more"
-        self.assertEqual(clean(srt([(599, advert), *cues])).text, srt(cues))
+        self.assertEqual(clean(srt([(599, "Subtitles by someone"), *cues]), remove_credits=True).text, srt(cues))
+
+    def test_a_removed_advert_does_not_count_as_the_first_or_last_cue(self):
+        credit = (6100, "Subtitles by someone")
+        text = film(credit, (6400, "www.OpenSubtitles.org"))
+        result = clean(text, remove_credits=True)
+        self.assertEqual(result.text, film())
+        self.assertEqual(clean(result.text, remove_credits=True).changes, [])
 
 
 class CreditTests(unittest.TestCase):
@@ -141,10 +207,52 @@ class CreditTests(unittest.TestCase):
                 middle = film((MIDDLE, credit))
                 self.assertEqual(clean(middle, remove_credits=True).text, middle)
 
+    def test_a_credit_takes_its_other_lines_with_it(self):
+        for credit in (
+            "Fordította és időzítette:\nValaki és Más",
+            "Translated by Someone,\nAnother & Third",
+            "Fordította: Valaki\nIdőzítette: Más",
+            "Fordította: Valaki\nvalaki@example.com",
+            "Fordította: Valaki\nTwitter: @ValakiSub | @masik",
+            "Magyar szöveg: Valaki\nfacebook.com/valakisubs",
+            "Subtitle sync and corrections by\nsomeone for www.addic7ed.com.",
+            "Sincronización y correción en español neutro:\nalguien para subdivx.com.",
+            "Corregidos por:\nalguien@TheSubFactory.Net",
+            "Captioned by\nSome Access Group\naccess.example.org",
+            "A feliratot fordította:\nValaki Más",
+            "Přeložil Někdo",
+        ):
+            with self.subTest(credit=credit):
+                text = film((1, credit))
+                self.assertEqual(clean(text).text, text)
+                self.assertEqual(clean(text, remove_credits=True).text, film())
+
+    def test_everyday_verbs_are_no_credit(self):
+        for line in (
+            "Átnézte egy ügyvéd is.",
+            "Megjavította, aztán elment.",
+            "Fordította a kulcsot, de nem nyílt.",
+            "Он перевёл деньги вчера.",
+            "Přeložil ten dopis včera.",
+        ):
+            with self.subTest(line=line):
+                text = film((1, line))
+                self.assertEqual(clean(text, remove_credits=True).text, text)
+
+    def test_what_stands_next_to_a_credit_stays(self):
+        for line in ("Sleep now, my son.", "1x02 - The Chestnut"):
+            with self.subTest(line=line):
+                result = clean(film((1, f"{line}\nFordította: Valaki")), remove_credits=True)
+                self.assertEqual(result.text, film((1, line)))
+
     def test_the_credit_stays_when_the_site_address_next_to_it_goes(self):
         result = clean(film((1, "Synced and corrected by honeybunny\n- www.addic7ed.com -")))
         self.assertEqual(result.text, film((1, "Synced and corrected by honeybunny")))
         self.assertEqual(result.changes[0].after, "Synced and corrected by honeybunny")
+
+    def test_a_credit_that_runs_into_the_address_stays(self):
+        result = clean(film((1, "Corrección de Alguien para\nWww.Subadictos.Net...")))
+        self.assertEqual(result.text, film((1, "Corrección de Alguien para")))
 
     def test_a_credit_and_address_on_one_line_stays(self):
         text = film((1, "Synced by honeybunny - www.addic7ed.com"))

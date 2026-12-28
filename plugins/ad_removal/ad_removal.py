@@ -66,7 +66,7 @@ def _decode(raw: bytes) -> tuple[str, bool, Callable[[str], bytes]]:
         return raw[len(bom):].decode("utf-8"), True, lambda changed: bom + changed.encode("utf-8")
     except UnicodeDecodeError:
         # An older single-byte encoding. Which one does not matter: Latin-1 gives every byte a character and back,
-        # and the adverts themselves are plain ASCII.
+        # and the names of the sites are plain ASCII.
         return raw.decode("latin-1"), False, lambda changed: changed.encode("latin-1")
 
 

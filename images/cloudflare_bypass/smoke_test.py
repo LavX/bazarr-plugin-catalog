@@ -11,18 +11,44 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlencode
 
-from cf_bypasser.browser.pool import BrowserPool
 from cf_bypasser.core.challenge import click_turnstile
 
 from adapter import Adapter
-from server import Session
+from egress import url_is_public
+from server import PublicBrowserPool, Session
 
 INTERSTITIAL = (
     "<html><head><title>Just a moment...</title></head><body><script>window._cf_chl_opt={};"
     "setTimeout(()=>{document.cookie='cf_clearance=ok; path=/';%s},900)</script></body></html>"
 )
 RELOAD = INTERSTITIAL % "location.reload()"
+PRIVATE = "127.0.0.2"  # 127.0.0.1 plays the public site
+LEADS_TO_PRIVATE = {
+    "/redirect": "",
+    "/script": "<script>location='%s'</script>",
+    "/refresh": "<meta http-equiv=refresh content='0;url=%s'>",
+    "/frame": "<title>Framed</title><p>rows</p><iframe src='%s'></iframe>",
+}
 STUCK = "<html><head><title>Just a moment...</title></head><body><script>window._cf_chl_opt={}</script></body></html>"
+
+
+def allowed(address):
+    return address == "127.0.0.1"
+
+
+class PrivateSite(BaseHTTPRequestHandler):
+    seen = []
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        self.seen.append(self.path)
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"<title>Router</title><p>secret</p>")
+
+    do_POST = do_GET
 
 
 class Site(BaseHTTPRequestHandler):
@@ -55,6 +81,8 @@ class Site(BaseHTTPRequestHandler):
             time.sleep(40)
         elif self.path == "/missing":
             self.page("<title>Missing</title><p>gone</p>", 404)
+        elif self.path in LEADS_TO_PRIVATE:
+            self.lead_to_private()
         elif self.path == "/file":
             self.send_response(200)
             self.send_header("Content-Type", "application/zip")
@@ -65,8 +93,15 @@ class Site(BaseHTTPRequestHandler):
         else:
             self.page("<title>Unexpected GET</title><p>form was fetched</p>", 405)
 
+    def lead_to_private(self):
+        target = f"http://{PRIVATE}:{self.server.server_port}{self.path}"
+        body = LEADS_TO_PRIVATE[self.path]
+        self.page(body % target) if body else self.page("", 307, [("Location", target)])
+
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"])).decode()
+        if self.path in LEADS_TO_PRIVATE:
+            return self.lead_to_private()
         if self.path == "/slow-form":
             time.sleep(3)
         seen = json.dumps({"body": body, "origin": self.headers.get("Origin"), "cookie": self.headers.get("Cookie")})
@@ -82,9 +117,17 @@ async def main():
     site = ThreadingHTTPServer(("127.0.0.1", 0), Site)
     threading.Thread(target=site.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{site.server_port}"
-    pool = BrowserPool(size=3)
+    private = ThreadingHTTPServer((PRIVATE, site.server_port), PrivateSite)
+    threading.Thread(target=private.serve_forever, daemon=True).start()
+    pool = PublicBrowserPool(size=3, allowed=allowed)
     await pool.start()
-    solver = Adapter(pool, session_factory=Session, click=click_turnstile, url_allowed=lambda url: True, version="smoke")
+    solver = Adapter(
+        pool,
+        session_factory=Session,
+        click=click_turnstile,
+        url_allowed=lambda url: url_is_public(url, allowed),
+        version="smoke",
+    )
 
     async def ask(path, cmd="request.get", **extra):
         started = time.monotonic()
@@ -129,6 +172,14 @@ async def main():
     results.append(check("a challenge that never clears fails in time", status == 500 and took < 20, (took, answer)))
     status, answer, solution, took = downloaded
     results.append(check("a file download fails in time", status == 500 and took < 20, (took, answer)))
+    refused = await asyncio.gather(
+        ask("/redirect"), ask("/script"), ask("/refresh"), ask("/redirect", "request.post", postData=form)
+    )
+    for name, (status, answer, solution, took) in zip(("redirect", "script", "refresh", "form redirect"), refused):
+        results.append(check(f"a {name} to a private address is refused", status == 500 and took < 20, (took, answer)))
+    status, answer, solution, took = await ask("/frame")
+    results.append(check("a page with a private frame is still returned", "rows" in solution.get("response", ""), answer))
+    results.append(check("the private address was never contacted", PrivateSite.seen == [], PrivateSite.seen))
     status, answer, solution, took = await ask("/plain")
     results.append(check("the pool still works afterwards", status == 200, answer))
     print("timings", {n: round(r[3], 1) for n, r in zip(("plain", "challenged", "missing", "post", "slow", "empty", "endless", "stuck", "file"),

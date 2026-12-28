@@ -255,10 +255,16 @@ class Adapter:
             elif not self._open(tab, request.url, deadline) and not str(tab.url or "").startswith("http"):
                 raise SolveError("the page could not be opened")
             challenged, status, page = self._wait_for_page(tab, request, deadline)
+            url = str(tab.url or "")
+            if not url.startswith("http"):
+                raise SolveError("the page could not be opened")
+            if url != request.url and not self._url_allowed(url):
+                # The relay has already refused the connection. This tells the caller why there is no page.
+                raise SolveError("the site sent the browser to a private address")
             solution = {
-                "url": tab.url,
+                "url": url,
                 "status": status,
-                "cookies": site_cookies(session.all_cookies(), (urlsplit(tab.url).hostname or "").lower()),
+                "cookies": site_cookies(session.all_cookies(), (urlsplit(url).hostname or "").lower()),
                 "userAgent": session.user_agent(),
             }
             if not request.only_cookies:
@@ -291,7 +297,7 @@ class Adapter:
             tab.run_cdp("Fetch.enable", patterns=[{"requestStage": "Request", "resourceType": "Document"}])
             tab.get(request.url, retry=0, timeout=5)
         finally:
-            tab.driver.set_callback("Fetch.requestPaused", None)
+            tab.driver.set_callback("Fetch.requestPaused", None, immediate=True)
             tab.run_cdp("Fetch.disable")
 
     def _wait_for_page(self, tab: Any, request: SolveRequest, deadline: float) -> tuple[bool, int, str]:

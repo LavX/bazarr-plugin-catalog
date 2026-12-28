@@ -4,7 +4,7 @@
 FROM ghcr.io/sarperavci/cloudflarebypassforscraping@sha256:ced0642fa548e0fcb2b8afce0d38c72542716f6bd02c46151f323caf1ad1a5cd
 
 COPY --chmod=0444 LICENSE.CloudflareBypassForScraping /licenses/CloudflareBypassForScraping
-COPY --chmod=0444 adapter.py server.py /app/
+COPY --chmod=0444 adapter.py egress.py server.py /app/
 
 # Everything the browser writes goes to /tmp, so the root filesystem can stay read-only.
 ENV PORT=8191 CF_BROWSERS=2 HOME=/tmp XDG_CACHE_HOME=/tmp/cache XDG_CONFIG_HOME=/tmp/config

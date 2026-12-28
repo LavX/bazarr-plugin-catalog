@@ -131,7 +131,7 @@ class AdapterTestCase(unittest.TestCase):
             self.pool,
             session_factory=lambda browser: self.session,
             click=click,
-            url_allowed=lambda url: allowed,
+            url_allowed=allowed if callable(allowed) else lambda url: allowed,
             version="3.0.0",
             clock=self.clock,
             sleep=self.clock.sleep,
@@ -227,6 +227,17 @@ class SolveTests(AdapterTestCase):
         status, body = self.call(self.build(FakeTab([RESULTS], url="chrome-error://chromewebdata/", loaded=False)))
         self.assertEqual(status, 500)
         self.assertIn("could not be opened", body["message"])
+
+    def test_a_page_that_ends_at_a_private_address_is_not_returned(self):
+        tab = FakeTab([RESULTS], url="http://192.168.1.1/admin")
+        status, body = self.call(self.build(tab, allowed=lambda url: "192.168." not in url))
+        self.assertEqual(status, 500)
+        self.assertIn("private address", body["message"])
+        self.assertNotIn("solution", body)
+
+    def test_a_script_that_leads_to_an_error_page_fails(self):
+        status, body = self.call(self.build(FakeTab([RESULTS], url="chrome-error://chromewebdata/")))
+        self.assertEqual((status, "solution" in body), (500, False))
 
     def test_the_sites_own_error_status_is_passed_on(self):
         _status, body = self.call(self.build(FakeTab([("Not found", "<html><body>gone</body></html>")], status=404)))

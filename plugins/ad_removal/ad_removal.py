@@ -127,8 +127,11 @@ class AdRemovalPlugin(PostProcessorPlugin):
         if fmt not in FORMATS:
             raise PluginError(DECLINED, f"Unsupported subtitle format: {fmt}", reason="invalid_input")
         raw = _content(request)
-        text, is_utf8, encode = _decode(raw)
         config = request.get("config")
+        if request.get("automatic") is True and not _runs_on_download(config if isinstance(config, Mapping) else {}):
+            # Another plugin is saving a download, and the user does not want downloads changed.
+            raise PluginError(DECLINED, "Removing adverts from new downloads is switched off.", reason="disabled")
+        text, is_utf8, encode = _decode(raw)
         try:
             rules = _rules(config if isinstance(config, Mapping) else {})
         except ValueError as exc:

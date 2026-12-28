@@ -159,6 +159,15 @@ class AdRemovalPluginTests(unittest.TestCase):
         self.assertEqual(base64.b64decode(result["content_b64"]), raw)
         self.assertEqual(result["summary"], "No adverts found.")
 
+    def test_another_plugin_saving_a_download_follows_the_download_setting(self):
+        from bazarr_plugin_sdk.errors import PluginError
+
+        with_ad, off = (DIALOGUE + ADVERT).encode(), {"auto_run_on_download": False}
+        self.assertTrue(self.process(with_ad, automatic=True)["diff"])
+        self.assertTrue(self.process(with_ad, config=off)["diff"])
+        with self.assertRaises(PluginError):
+            self.process(with_ad, config=off, automatic=True)
+
     def test_a_stored_file_without_adverts_is_not_saved_again(self):
         # The host saves, and backs up, whatever content comes back for a stored file. Backups are limited in
         # number, so a library run over clean files would push the useful ones out.

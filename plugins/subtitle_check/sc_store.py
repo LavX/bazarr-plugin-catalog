@@ -137,10 +137,26 @@ class Store:
         with self._open() as db:
             db.execute(f"DELETE FROM checks WHERE {_WHERE}", key)
 
-    def versions(self) -> dict[Key, tuple[str, bool]]:
+    def versions(self) -> dict[Key, str]:
         with self._open() as db:
-            rows = db.execute("SELECT * FROM checks").fetchall()
-        return {self._key(row): (row["file_version"], bool(row["timing_done"])) for row in rows}
+            return {self._key(row): row["file_version"] for row in db.execute("SELECT * FROM checks").fetchall()}
+
+    def waiting_for_timing(self) -> list[Key]:
+        """Longest untouched first, so files that cannot be timed do not hold up the others."""
+        return self._keys("timing_done=0 ORDER BY checked_at")
+
+    def not_yet_fixed(self) -> list[Key]:
+        """Bad files that were neither ignored nor tried."""
+        return self._keys("status='bad' AND file_version NOT IN (attempted_version, ignored_version) ORDER BY checked_at")
+
+    def _keys(self, where: str) -> list[Key]:
+        with self._open() as db:
+            return [self._key(row) for row in db.execute(f"SELECT * FROM checks WHERE {where}").fetchall()]
+
+    def put_last(self, key: Key) -> None:
+        """A check that failed counts as a turn."""
+        with self._open() as db:
+            db.execute(f"UPDATE checks SET checked_at=? WHERE {_WHERE}", (time.time(), *key))
 
     def forget_all_but(self, seen: set[Key]) -> None:
         with self._open() as db:

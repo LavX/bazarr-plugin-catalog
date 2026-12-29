@@ -412,7 +412,7 @@ class SubtitleCheckPlugin(ExtensionPlugin):
         cleaners = [plugin["id"] for plugin in catalog.get("plugins") or () if AD_REMOVAL in plugin.get("provides", ())]
         item, reason = file["item"], "No other subtitle was found"
         duration = item.get("duration_seconds")
-        old = sc_text.read(raw, file["format"], key.language).text
+        old = sc_text.read(raw, file["format"], key.language).cues
         for attempt in range(SEARCHES):
             if not providers:
                 break
@@ -437,7 +437,7 @@ class SubtitleCheckPlugin(ExtensionPlugin):
                 lambda: self._other_ends(host, item, key.ref),
                 sports=key.media_type == "sports",
             )
-            if subtitle.text == old:
+            if subtitle.cues == old:
                 reason = "Only the same subtitle was found"
             elif fmt.lower().lstrip(".") != str(file["format"]).lower():
                 reason = "Only a subtitle in another format was found"
@@ -512,11 +512,14 @@ class SubtitleCheckPlugin(ExtensionPlugin):
         self._check(ctx, settings, key.target, key.ref, timing=True, provider=provider, note=note)
         return note
 
-    def _fix_automatically(self, ctx: PluginContext, settings: Mapping[str, Any], key: Key, checked: Checked) -> str:
+    def _fix_automatically(self, ctx: PluginContext, settings: Mapping[str, Any], key: Key) -> str:
+        """Act on the stored result, when it is certain and was not acted on before."""
         store = self._store(ctx)
         row = store.get(key)
-        action = next((_AUTOMATIC[p["check"]] for p in checked.problems if p["check"] in _AUTOMATIC), None)
-        if checked.status != BAD or action is None or row is None:
+        if row is None or row["status"] != BAD:
+            return ""
+        action = next((_AUTOMATIC[p["check"]] for p in row["findings"] if p["check"] in _AUTOMATIC), None)
+        if action is None:
             return ""
         if row["file_version"] in (row["attempted_version"], row["ignored_version"]):
             return ""
@@ -542,7 +545,7 @@ class SubtitleCheckPlugin(ExtensionPlugin):
         if result is None:
             return {"handled": False}
         checked, file, _raw = result
-        note = self._fix_automatically(ctx, settings, file["key"], checked) if settings["auto_fix"] else ""
+        note = self._fix_automatically(ctx, settings, file["key"]) if settings["auto_fix"] else ""
         return {"handled": True, "message": note or checked.message}
 
     def run(self, request: dict[str, Any], ctx: PluginContext) -> dict[str, Any]:
@@ -604,7 +607,7 @@ class SubtitleCheckPlugin(ExtensionPlugin):
                     for found in _own_files(item) if item.get("has_file") else ():
                         key = Key.of(item["target"], found)
                         seen.add(key)
-                        if known.get(key, ("", False))[0] != found["file_version"]:
+                        if known.get(key) != found["file_version"]:
                             texts.append(key)
                 offset += LIST_SIZE
                 if len(items) < LIST_SIZE or out_of_time():
@@ -615,16 +618,19 @@ class SubtitleCheckPlugin(ExtensionPlugin):
             store.forget_all_but(seen)
         done = fixed = 0
 
-        def check(key: Key, timing: bool) -> None:
-            nonlocal fixed
+        def attempt(work: Callable[[], Any], key: Key) -> Any:
+            """One file that fails must not stop the others."""
             try:
-                result = self._check(ctx, settings, key.target, key.ref, timing=timing)
-                if result and settings["auto_fix"] and self._fix_automatically(ctx, settings, key, result[0]):
-                    fixed += 1
+                return work()
             except PluginError as error:
                 if error.code == CANCELLED:
                     raise
                 ctx.logger.warning("Could not check a subtitle: %s", error.message)
+                store.put_last(key)
+                return None
+
+        def check(key: Key, timing: bool) -> None:
+            attempt(lambda: self._check(ctx, settings, key.target, key.ref, timing=timing), key)
 
         for key in texts:
             if out_of_time():
@@ -635,14 +641,21 @@ class SubtitleCheckPlugin(ExtensionPlugin):
             done += 1
         timed = 0
         if not out_of_time() and settings["check_timing"] and self._can_measure(host):
-            waiting = [key for key, (_version, timed_before) in store.versions().items() if not timed_before]
-            budget = waiting[: int(settings["nightly_timing"])]
+            budget = store.waiting_for_timing()[: int(settings["nightly_timing"])]
             for key in budget:
                 if out_of_time():
                     break
                 ctx.progress(timed, len(budget), "Checking the timing")
                 check(key, timing=True)
                 timed += 1
+        # Every problem that was found, in this run or before automatic fixing was switched on.
+        problems = store.not_yet_fixed() if settings["auto_fix"] else []
+        for number, key in enumerate(problems):
+            if out_of_time():
+                break
+            ctx.progress(number, len(problems), "Fixing")
+            if attempt(lambda key=key: self._fix_automatically(ctx, settings, key), key):
+                fixed += 1
         counts = store.counts()
         message = f"{done} read, {timed} timed, {counts['bad']} with problems"
         ctx.progress(1, 1, message)

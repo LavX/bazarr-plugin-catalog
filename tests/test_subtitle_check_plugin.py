@@ -389,6 +389,14 @@ class FixTests(Case):
                 self.assertEqual(len(self.host.searched), searches)
         self.assertEqual(self.host.written, [])
 
+    def test_the_same_words_at_other_times_are_another_subtitle(self):
+        late = srt().replace(b"00:00:00,000", b"00:00:04,000", 1)
+        self.host.engines = dict(LATE)
+        self.event(*self.host.add(raw=late), provider="one")
+        self.host.engines, self.host.found = dict(IN_TIME), [("two", srt(), "srt")]
+        self.assertEqual(self.click("replace", self.shown()[0]), "Replaced")
+        self.assertEqual((self.host.written[0][1], self.shown()), (srt(), []))
+
     def test_a_bad_find_leads_to_the_next_provider(self):
         self.event(*self.host.add(raw=srt("es")), provider="")
         self.host.found = [("one", BROKEN, "srt"), ("two", srt(line="good"), "srt")]
@@ -520,6 +528,49 @@ class LibraryTests(Case):
         self.host.add(3, srt("es"))
         self.assertEqual(self.library()["read"], 1)
         self.assertEqual(len(self.shown()), 2)
+
+    def test_problems_found_before_automatic_fixing_was_on_are_fixed(self):
+        self.host.add(1, srt("es"))
+        self.host.add(2, BROKEN)
+        self.host.add(3, srt("es"))
+        self.host.engines, self.host.after_sync = dict(LATE), srt(line="now in time")
+        self.host.add(4)
+        self.library()
+        ignored = next(row for row in self.shown() if row["target"]["id"] == 3)
+        self.act("ignore", **{name: ignored[name] for name in ("target", "subtitle_ref", "file_version")})
+        self.assertEqual(self.host.written, [])
+        self.host.engines, self.host.found = dict(IN_TIME), [("two", srt(line="good"), "srt")]
+        run = self.library(auto_fix=True)
+        self.assertEqual((run["read"], run["timed"], run["fixed"]), (0, 0, 3))
+        self.assertEqual(sorted(note.split(",")[0] for note, _raw in self.host.written), [
+            "Replaced by Subtitle Check", "Replaced by Subtitle Check", "Resynced by Subtitle Check",
+        ])  # fmt: skip
+        self.assertEqual((self.shown(), self.library(auto_fix=True)["fixed"]), ([], 0))
+
+    def test_files_that_cannot_be_timed_do_not_hold_up_the_others(self):
+        for number in range(1, 5):
+            self.host.add(number, srt(line=f"film {number}"))
+        self.library(nightly_timing=0)
+        tried = []
+        run_tool, read = self.host._subtitles_run_tool, self.host._subtitles_read
+
+        def unreadable(params):
+            if params["target"]["id"] == 1:
+                tried.append(1)
+                raise PluginError("internal", "The file cannot be read.")
+            return read(params)
+
+        def measure(params):
+            tried.append(params["target"]["id"])
+            if params["target"]["id"] == 2:
+                raise PluginError("timeout", "too slow")
+            return run_tool(params)
+
+        self.host._subtitles_read, self.host._subtitles_run_tool = unreadable, measure
+        for _ in range(4):
+            self.library(nightly_timing=1)
+        self.assertEqual(set(tried), {1, 2, 3, 4})
+        self.assertEqual(self.act("list")["counts"]["timing_open"], 2)
 
     def test_long_libraries_are_read_page_by_page(self):
         for number in range(1, plugin_module.LIST_SIZE + 6):

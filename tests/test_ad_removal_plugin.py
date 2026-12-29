@@ -6,10 +6,13 @@ import asyncio
 import base64
 import importlib.util
 import json
+import signal
 import sys
+import time
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_DIR = ROOT / "plugins" / "ad_removal"
@@ -238,6 +241,19 @@ class AdRemovalPluginTests(unittest.TestCase):
         self.assertFalse(verdict["valid"])
         self.assertIn("/(oops/", verdict["errors"][0])
         self.assertTrue(self.plugin.validate({})["valid"])
+
+    @unittest.skipUnless(hasattr(signal, "setitimer"), "needs a timer signal")
+    def test_a_pattern_that_never_finishes_is_stopped(self):
+        raw = (DIALOGUE + f"30\n00:40:00,000 --> 00:40:02,000\n{'a' * 40}!\n").encode()
+        from bazarr_plugin_sdk.errors import PluginError
+
+        before, started = signal.getsignal(signal.SIGALRM), time.monotonic()
+        with mock.patch.dict(type(self.plugin).process.__globals__, MAX_SECONDS=0.2):
+            with self.assertRaises(PluginError) as refused:
+                self.process(raw, config={"own_patterns": "/(a+)+$/"})
+        self.assertIn("take too long", str(refused.exception))
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(signal.getsignal(signal.SIGALRM), before)
 
     def test_an_unknown_format_is_refused(self):
         from bazarr_plugin_sdk.errors import PluginError

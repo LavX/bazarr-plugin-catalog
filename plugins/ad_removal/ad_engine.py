@@ -7,9 +7,12 @@ endings and everything else that is not an advert stay exactly as they were. Sta
 from __future__ import annotations
 
 import re
+import signal
+import threading
 import unicodedata
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 # Adverts are allowed to touch this many cues, or this share of the file when that is more. Above it the patterns are
@@ -21,8 +24,10 @@ EDGE_MS = 120_000
 MIN_PATTERN_LENGTH = 3
 MAX_PATTERN_LENGTH = 200
 MAX_PATTERNS = 200
-# A line longer than this is matched on its beginning only, which bounds the work of a user's own expression.
+# A line longer than this is matched on its beginning only.
 MAX_MATCH_LENGTH = 500
+# How long one file may take. Reading a long film takes far less, but a user's own expression can take forever.
+MAX_SECONDS = 10.0
 
 _LINES_RE = re.compile(r"[^\r\n]*(?:\r\n|\n|\r)|[^\r\n]+\Z")
 _CLOCK = r"(?:(\d+):)?(\d{1,2}):(\d{1,2})[,.](\d{1,3})"
@@ -73,15 +78,35 @@ _BETTING_RE = re.compile(
     re.IGNORECASE,
 )
 _PHRASE_RE = re.compile(r"\badvertise your (?:product|brand)|\bdirect download links?\b", re.IGNORECASE)
-# Ordinary enough to be said in a film, so these only count next to a line that is an advert for certain.
+# Slogans of these sites. They could be said in a film, so they only count next to a line that is an advert for certain.
 _COMPANION_RE = re.compile(
-    r"\bdownloaded from\b|\bofficial\b.*\bsite\b|\bbecome (?:a )?vip\b|\bremove (?:all )?ads\b"
+    r"^\W*downloaded from\b|\bofficial\b.*\bsite\b|\bbecome (?:a )?vip\b|\bremove (?:all )?ads\b"
     r"|\brate this subtitle\b|\bhelp other users\b|\bbest subtitles\b|\bwant subtitles\b|\bbrowser extension\b"
-    r"|\bfree code\b|\bsupport us\b|\bvisit (?:us|our)\b|\bjoin us\b|\bour (?:web)?site\b"
-    r"|\bmore (?:movies|films|subtitles)\b|\bwatch (?:any|movies|films|online)\b|\bsign[ -]?up\b|\bfollow us\b"
+    r"|\bfree code\b|\bour (?:web)?site\b|\bmore subtitles\b|\bwatch (?:any video|online)\b"
     r"|\bdifunde la (?:cultura|palabra)\b|\bseries para todos\b|\bmundo en subt[ií]tulos\b|\bforo en español\b"
     r"|\bvis[ií]tanos\b",
     re.IGNORECASE,
+)
+# The same, but close enough to speech that the line has to start with it: "Join us", not "You should join us".
+_INVITE_RE = re.compile(
+    r"^\W*(?:please\s+)?(?:(?:support|visit|join|follow) us\b|visit our\b|sign[ -]?up\b"
+    r"|(?:for )?more (?:movies|films)\b|watch (?:movies|films)\b)",
+    re.IGNORECASE,
+)
+# What a translated advert talks about. A line without any of this may be speech, so it stays.
+_ADVERT_WORD_RE = re.compile(
+    r"\bvip\b|\bads\b|advert|anunci|anúnci|annon[cs]|publici|pubblici|propag|werb(?:en|ung)|reklam|reklám|hirdet"
+    r"|oglas|mainos|mainok|реклам|διαφ[ηή]μ"
+    r"|download|descarg|descărc|t[ée]l[ée]charg|baixad|scaricat|heruntergeladen|letölt|pobran|stažen|stiahnu|preuzet"
+    r"|indiril|nedlad|lastet ned|ladattu|hentet|скач|загруж|κατέβ"
+    r"|" + _SUBTITLE_WORD + r"|sous-titre|untertitel|ondertitel|undertekst|undertext|tekstity|sottotitol|altyazı"
+    r"|titlov|podnapis|субтитр|υπότιτλ"
+    r"|\bgratis\b|\bgratuit|\bportal\b",
+    re.IGNORECASE,
+)
+# "Synced by", "Follow this series on": what may introduce an address besides an advert.
+_LEAD_WORD_RE = re.compile(
+    r"\b(?:tradu[czç]|translat|sincroni|(?:re)?sync|correc|sigue\b|follow\b|visit|present(?:ad|ed\b))", re.IGNORECASE
 )
 
 # An address anyone could mention, so it is no advert. It only tells a name from a link.
@@ -242,8 +267,8 @@ class Rules:
             text = plain[position]
             if found[position] is not None or kept[position] or credit[position] or not text:
                 continue
-            leads = position + 1 < len(plain) and found[position + 1] is not None and _LEADS_TO_RE.search(text)
-            if leads or _COMPANION_RE.search(text) or (whole is not None and self._belongs(text, whole)):
+            leads = position + 1 < len(plain) and found[position + 1] is not None and self._leads(text)
+            if leads or self._invites(text) or (whole is not None and self._belongs(text, whole)):
                 found[position] = "advert"
         return found
 
@@ -281,11 +306,41 @@ class Rules:
         return None
 
     @staticmethod
+    def _leads(text: str) -> bool:
+        """Whether a line introduces the address below it: "Descargado de", but not "Come on"."""
+        return bool(_LEADS_TO_RE.search(text) and (_ADVERT_WORD_RE.search(text) or _LEAD_WORD_RE.search(text)))
+
+    @staticmethod
+    def _invites(text: str) -> bool:
+        return bool(_COMPANION_RE.search(text) or (_INVITE_RE.search(text) and not _SPEECH_RE.search(text)))
+
+    @staticmethod
     def _belongs(text: str, words: int) -> bool:
         """Whether a line next to an advert that fills its cue is part of it, and not speech or a name."""
+        if not _ADVERT_WORD_RE.search(text):
+            return False
         if _SPEECH_RE.search(text) or (text.endswith("?") and not re.search(_SUBTITLE_WORD, text, re.IGNORECASE)):
             return False
         return len(text.split()) >= words
+
+
+@contextmanager
+def time_limit(seconds: float) -> Iterator[None]:
+    """Raise ``TimeoutError`` when the work inside takes longer. ``re`` has no limit of its own, but a signal stops it."""
+    if not hasattr(signal, "setitimer") or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def stop(*_: object) -> None:
+        raise TimeoutError
+
+    before = signal.signal(signal.SIGALRM, stop)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
 
 
 def _clock_ms(hours: str | None, minutes: str, seconds: str, fraction: str) -> int:

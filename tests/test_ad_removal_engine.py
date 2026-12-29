@@ -159,6 +159,16 @@ class WholeCueTests(unittest.TestCase):
                 result = clean(film((MIDDLE, f"{line}\nAdvertise here www.OpenSubtitles.org")))
                 self.assertEqual(result.text, film((MIDDLE, line)))
 
+    def test_dialogue_without_a_full_stop_stays(self):
+        for line in (
+            "I love you", "You should join us", "You should join us.", "They support us and\nwe trust them", "Come on",
+            "I will never go back there", "It was downloaded from the server.", "We watch films together",
+        ):  # fmt: skip
+            for address in ("www.OpenSubtitles.org", "YTS.MX", "www.titlovi.com"):
+                with self.subTest(line=line, address=address):
+                    result = clean(film((MIDDLE, f"{line}\n{address}")))
+                    self.assertEqual(result.text, film((MIDDLE, line)))
+
     def test_a_name_above_the_address_stays(self):
         for name in (">>>someone<<<", "Subtitles by someone", "Sincronización y correcciones por alguien"):
             with self.subTest(name=name):

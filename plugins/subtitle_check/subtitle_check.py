@@ -145,8 +145,10 @@ def _content(reply: Mapping[str, Any]) -> bytes:
 def _title(item: Mapping[str, Any]) -> str:
     title = str(item.get("title") or "").strip() or "Untitled"
     season, episode = item.get("season_number"), item.get("episode_number")
-    if item.get("series_title") and isinstance(season, int) and isinstance(episode, int):
-        return f"{item['series_title']} {season}x{episode:02d} {title}"
+    series = str(item.get("series_title") or "").strip()
+    if series and isinstance(season, int) and isinstance(episode, int):
+        # The host puts the series in front of the titles of Sonarr episodes, not of folder episodes.
+        return f"{series} {season}x{episode:02d} {title.removeprefix(f'{series} - ')}"
     year = item.get("year")
     return f"{title} ({year})" if year and str(year) not in title else title
 

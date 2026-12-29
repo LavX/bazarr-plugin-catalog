@@ -289,7 +289,7 @@ class CheckTests(Case):
         self.assertEqual(self.host.checked, 0)
 
     def test_episodes_are_named_like_episodes(self):
-        self.event(*self.host.add(raw=BROKEN, media_type="episode", title="Pilot", series_title="Series", season_number=2, episode_number=5))
+        self.event(*self.host.add(raw=BROKEN, media_type="episode", title="Series - Pilot", series_title="Series", season_number=2, episode_number=5))
         self.assertEqual(self.shown()[0]["title"], "Series 2x05 Pilot")
 
     def test_the_same_video_in_two_instances_is_kept_apart(self):

@@ -1,6 +1,6 @@
 {
   "author": "LavX",
-  "bundle_sha256": "d5a88efb2b5fe9f86d205597e0af93d3b66a648bed30302885995ecf635a2cd0",
+  "bundle_sha256": "e047dee10a24d70823fecd0e16c1826d3f89ae496a35a3b8af6df29b8645cfde",
   "dependencies": {
     "requirements": [
       {
@@ -34,7 +34,7 @@
     "sc_store.py": "bb5b2086a62c86a0414625efa9335216bcd06845ea38426a4f6c7165c8d42143",
     "sc_text.py": "833a618bdea855b3f23152f0aef7689375c329c61f832ca62a218904e602a7d4",
     "sc_timing.py": "20d6555055d83c89b9bfdb30686a71fe3b3c2f68f7467a612c77776c46a15499",
-    "subtitle_check.py": "71c0e87dd88d5ee30623983355590d9fa682fca8313ba893a7f2cb2bca5ba27e",
+    "subtitle_check.py": "4adde88161e4d451956f282e2b1d2f5e30113fb156f6177c6402a731e9956f2e",
     "ui/app.js": "bc13e93eaf1a27b60d425dfb09568f3ef57d8dd8f43b175dd88760cf12565f53",
     "ui/index.html": "18a0ad2251bdcadb71e4e3655958dbc9db6ec3faee8d70d759f769ce2a4728c4",
     "ui/styles.css": "fe71d0626ecc7dc8417477f308fd686492c91e62543eba8a3583782dde0e2307"

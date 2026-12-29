@@ -358,6 +358,7 @@ async def execute_workflow(
         "score": request.get("score"),
         "target_missing": content_bytes is None,
         "prev_step_status": None,
+        "sidecar_removed": False,
     }
 
     steps = workflow.get("steps") or []
@@ -447,6 +448,7 @@ async def execute_workflow(
             if res.get("language"):
                 state["source_lang"] = transcript_lang(str(res["language"]).strip().lower(), state["target_lang"])
             state["target_missing"] = False
+            state["sidecar_removed"] = False
             return
 
         if kind == "provider_search":
@@ -481,6 +483,7 @@ async def execute_workflow(
             state["score"] = res.get("score")
             state["source_lang"] = str(payload["target_language"]).strip().lower()
             state["target_missing"] = False
+            state["sidecar_removed"] = False
             return
 
         if kind == "builtin_tool":
@@ -510,6 +513,7 @@ async def execute_workflow(
             if not state["source_lang"]:
                 state["source_lang"] = state["target_lang"]
             state["target_missing"] = False
+            state["sidecar_removed"] = False
             return
 
         if kind == "context_enrich":
@@ -618,8 +622,15 @@ async def execute_workflow(
                 timeout=step_timeout,
                 cancellable=True,
             )
-            state["content"] = _decode_subtitle(res)
-            state["format"] = str(res.get("format") or state["format"]).strip().lstrip(".").lower()
+            res_map = res if isinstance(res, Mapping) else {}
+            sidecar_removed = bool(res_map.get("sidecar_removed", False))
+            if not sidecar_removed and isinstance(res_map.get("stats"), Mapping):
+                sidecar_removed = bool(res_map["stats"].get("sidecar_removed", False))
+            has_content = any(res_map.get(k) is not None for k in ("content_b64", "srt_b64", "content"))
+            if has_content or not sidecar_removed:
+                state["content"] = _decode_subtitle(res_map)
+            state["format"] = str(res_map.get("format") or state["format"]).strip().lstrip(".").lower()
+            state["sidecar_removed"] = sidecar_removed
             return
 
         if kind == "translator":
@@ -709,6 +720,7 @@ async def execute_workflow(
                             state["content"] = _decode_subtitle(cm_res)
                             state["format"] = str(cm_res.get("format") or state["format"]).strip().lstrip(".").lower()
                             state["source_lang"] = dst_lang.lower()
+                            state["sidecar_removed"] = False
                             return
                         # Older context_memory.v1 providers may ignore return_content=True and return only
                         # translated_cues without serialized subtitle content; fall back to standard translation.
@@ -743,6 +755,7 @@ async def execute_workflow(
             state["content"] = _decode_subtitle(res)
             state["format"] = str(res.get("format") or state["format"]).strip().lstrip(".").lower()
             state["source_lang"] = dst_lang.lower()
+            state["sidecar_removed"] = False
             return
 
         raise PluginError(DECLINED, f"Unsupported step kind '{kind}'.", reason="invalid_workflow")
@@ -794,7 +807,15 @@ async def execute_workflow(
             out_reason = exc.reason or (exc.code if exc.code != DECLINED else "step_failed")
             raise PluginError(out_code, f"Step '{step_id}' failed: {exc.message or exc}", reason=out_reason) from exc
 
-        step_trace.append({"id": step_id, "kind": step["kind"], "status": "ok", "fallback": is_fallback})
+        trace_entry: dict[str, Any] = {
+            "id": step_id,
+            "kind": step["kind"],
+            "status": "ok",
+            "fallback": is_fallback,
+        }
+        if step["kind"] == "post_processor" and state["sidecar_removed"]:
+            trace_entry["sidecar_removed"] = True
+        step_trace.append(trace_entry)
         state["prev_step_status"] = "ok"
 
     for pos, sid in enumerate(primary_ids, start=1):
@@ -807,6 +828,18 @@ async def execute_workflow(
 
     out_lang = state["source_lang"] or state["target_lang"] or "en"
     out_fmt = state["format"]
+    if should_write and state["sidecar_removed"]:
+        return {
+            "ok": True,
+            "written": False,
+            "sidecar_removed": True,
+            "workflow_id": workflow["id"],
+            "format": out_fmt,
+            "language": out_lang,
+            "hi": hi,
+            "forced": forced,
+            "step_trace": step_trace,
+        }
     if should_write:
         encoded = _encode_subtitle(final_bytes)
         write_payload: dict[str, Any] = {
@@ -842,7 +875,7 @@ async def execute_workflow(
         }
 
     b64 = base64.b64encode(final_bytes).decode("ascii")
-    return {
+    out: dict[str, Any] = {
         "ok": True,
         "written": False,
         "srt_b64": b64,
@@ -854,3 +887,6 @@ async def execute_workflow(
         "workflow_id": workflow["id"],
         "step_trace": step_trace,
     }
+    if state["sidecar_removed"]:
+        out["sidecar_removed"] = True
+    return out

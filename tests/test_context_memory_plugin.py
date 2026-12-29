@@ -3075,6 +3075,205 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
                 "series:tvdb:400",
             )
 
+    def test_translate_preserves_source_hi_and_forced_flags_unless_overridden(self):
+        import base64
+
+        srt_raw = "1\n00:00:01,000 --> 00:00:03,000\n[DOOR SLAMS]\n"
+        target = {"media_type": "movie", "id": 501, "arr_instance_id": 1}
+        media = {"media_type": "movie", "radarr_id": 501, "arr_instance_id": 1, "tmdb_id": 5010, "title": "Flags Film"}
+
+        def make_ctx(media_subs, read_payload, written_out, queued_out=None):
+            def fake_media(p):
+                return {"item": {"target": p["target"], "title": "Flags Film", "subtitles": list(media_subs)}}
+
+            def fake_subs(p):
+                if p["op"] == "read":
+                    return dict(read_payload)
+                if p["op"] == "write":
+                    written_out.append(dict(p))
+                    return {"file_version": "v2", "language": p["language"], "format": p["format"]}
+                return {}
+
+            def fake_transform(_p):
+                return {"lines": ["[AJTO BECSAPODIK]"], "model": "test-llm", "connection_id": "conn_1"}
+
+            class _JobsFakeCtx(_FakeCtx):
+                def host_call_sync(self, capability: str, payload=None, *, timeout=None, cancellable=True):
+                    if capability == "host.jobs.v1" and queued_out is not None:
+                        p = dict(payload or {})
+                        if p.get("op") == "enqueue":
+                            queued_out.append(dict(p["request"]))
+                            return {"job_id": 88}
+                        return {}
+                    return super().host_call_sync(capability, payload, timeout=timeout, cancellable=cancellable)
+
+            ctx_cls = _JobsFakeCtx if queued_out is not None else _FakeCtx
+            return ctx_cls(
+                self.data_dir,
+                media_handler=fake_media,
+                subtitles_handler=fake_subs,
+                transform_handler=fake_transform,
+                connections=[{"id": "conn_1", "label": "AI", "model": "test-llm", "enabled": True}],
+            )
+
+        b64_srt = base64.b64encode(srt_raw.encode("utf-8")).decode("ascii")
+
+        # 1. Panel-style request: subtitle_ref has hi=True and forced=True, no top-level flags, read omits flags.
+        written: list[dict] = []
+        sub_ref = {"language": "en", "hi": True, "forced": True, "embedded": False, "format": "srt"}
+        ctx = make_ctx([sub_ref], {"content_b64": b64_srt, "format": "srt", "language": "en"}, written)
+        res = self.plugin.translate_with_context(
+            {"target_lang": "hu", "subtitle_ref": sub_ref, "media": media, "write": True},
+            ctx,
+            target=target,
+        )
+        self.assertTrue(res["ok"] and res["written"])
+        self.assertEqual(len(written), 1)
+        self.assertIs(written[0]["hi"], True)
+        self.assertIs(written[0]["forced"], True)
+
+        # 2. Read response flags are inherited when subtitle_ref omits them (e.g. path-only or minimal ref).
+        written.clear()
+        ctx_read = make_ctx(
+            [{"language": "en", "hi": False, "forced": True, "embedded": False, "format": "srt"}],
+            {"content_b64": b64_srt, "format": "srt", "language": "en", "hi": False, "forced": True},
+            written,
+        )
+        res_read = self.plugin.translate_with_context(
+            {"target_lang": "hu", "subtitle_ref": {"language": "en"}, "media": media, "write": True},
+            ctx_read,
+            target=target,
+        )
+        self.assertTrue(res_read["ok"] and res_read["written"])
+        self.assertIs(written[0]["hi"], False)
+        self.assertIs(written[0]["forced"], True)
+
+        # 3. Auto-selected source subtitle inherits its hi/forced flags when subtitle_ref is omitted.
+        written.clear()
+        ctx_auto = make_ctx(
+            [{"language": "en", "hi": True, "forced": False, "embedded": False, "format": "srt"}],
+            {"content_b64": b64_srt, "format": "srt", "language": "en"},
+            written,
+        )
+        res_auto = self.plugin.translate_with_context(
+            {"target_lang": "hu", "media": media, "write": True},
+            ctx_auto,
+            target=target,
+        )
+        self.assertTrue(res_auto["ok"] and res_auto["written"])
+        self.assertIs(written[0]["hi"], True)
+        self.assertIs(written[0]["forced"], False)
+
+        # 4. Explicit top-level request overrides take precedence over source flags (including explicit False).
+        written.clear()
+        ctx_override = make_ctx(
+            [sub_ref],
+            {"content_b64": b64_srt, "format": "srt", "language": "en", "hi": True, "forced": True},
+            written,
+        )
+        res_override = self.plugin.translate_with_context(
+            {
+                "target_lang": "hu",
+                "subtitle_ref": sub_ref,
+                "media": media,
+                "write": True,
+                "hi": False,
+                "forced": False,
+            },
+            ctx_override,
+            target=target,
+        )
+        self.assertTrue(res_override["ok"] and res_override["written"])
+        self.assertIs(written[0]["hi"], False)
+        self.assertIs(written[0]["forced"], False)
+
+        # 5. Queued translate_start -> translate_job preserves inherited flags when top-level flags are omitted.
+        written.clear()
+        queued: list[dict] = []
+        ctx_job = make_ctx(
+            [sub_ref],
+            {"content_b64": b64_srt, "format": "srt", "language": "en", "hi": False, "forced": True},
+            written,
+            queued_out=queued,
+        )
+        q_res = self.plugin.run_action(
+            "translate", {}, {}, ctx_job, target=target,
+            params={"target_lang": "hu", "subtitle_ref": {"language": "en", "hi": False, "forced": True}, "media": media, "write": True},
+        )
+        self.assertTrue(q_res["ok"] and q_res["queued"])
+        self.assertEqual(len(queued), 1)
+        self.assertNotIn("hi", queued[0])
+        self.assertNotIn("forced", queued[0])
+        job_res = self.plugin.translate_job(queued[0], ctx_job, target=target)
+        self.assertTrue(job_res["ok"] and job_res["written"])
+        self.assertIs(written[0]["hi"], False)
+        self.assertIs(written[0]["forced"], True)
+
+    def test_entity_edit_preserves_omitted_short_desc_and_allows_explicit_clear(self):
+        store = self.plugin._get_store(self.ctx)
+        media = {"media_type": "movie", "radarr_id": 602, "arr_instance_id": 1, "tmdb_id": 6020, "title": "Dune Edit"}
+        target = {"media_type": "movie", "id": 602, "arr_instance_id": 1}
+        tk, _ = store.ensure_title(media)
+        eid = store.upsert_entity(
+            tk,
+            "Thufir Hawat",
+            entity_type="person",
+            gender="male",
+            role="Mentat",
+            short_desc="Master of Assassins for House Atreides",
+            trust_tier="pinned",
+            origin="user",
+        )
+        self.assertIsNotNone(eid)
+
+        # 1. Panel edit omits short_desc: stored short_desc must remain intact in DB and pack export.
+        edit_res = self.plugin.run_action(
+            "review",
+            {},
+            {},
+            self.ctx,
+            target=target,
+            params={
+                "media": media,
+                "action": "edit",
+                "item_type": "entity",
+                "item_id": eid,
+                "fields": {
+                    "name": "Thufir Hawat",
+                    "entity_type": "person",
+                    "gender": "male",
+                    "role": "Mentat Assassin",
+                },
+            },
+        )
+        self.assertTrue(edit_res["ok"])
+        after_panel = store.get_title_entries(tk)["entities"]
+        ent = next(x for x in after_panel if x["id"] == eid)
+        self.assertEqual(ent["role"], "Mentat Assassin")
+        self.assertEqual(ent["short_desc"], "Master of Assassins for House Atreides")
+
+        pack = store.export_pack(tk)
+        exported = next(x for x in pack["entities"] if x["name"] == "Thufir Hawat")
+        self.assertEqual(exported["short_desc"], "Master of Assassins for House Atreides")
+
+        # 2. Editing only short_desc preserves role and gender.
+        upd_desc = store.review_item(tk, "edit", "entity", eid, {"short_desc": "Updated Mentat bio"})
+        self.assertTrue(upd_desc["ok"])
+        ent_updated = next(x for x in store.get_title_entries(tk)["entities"] if x["id"] == eid)
+        self.assertEqual(ent_updated["short_desc"], "Updated Mentat bio")
+        self.assertEqual(ent_updated["role"], "Mentat Assassin")
+        self.assertEqual(ent_updated["gender"], "male")
+
+        # 3. Explicitly supplying short_desc="" clears the description.
+        clr_desc = store.review_item(tk, "edit", "entity", eid, {"short_desc": ""})
+        self.assertTrue(clr_desc["ok"])
+        ent_cleared = next(x for x in store.get_title_entries(tk)["entities"] if x["id"] == eid)
+        self.assertIsNone(ent_cleared["short_desc"])
+        self.assertEqual(ent_cleared["role"], "Mentat Assassin")
+        pack_cleared = store.export_pack(tk)
+        exported_cleared = next(x for x in pack_cleared["entities"] if x["name"] == "Thufir Hawat")
+        self.assertFalse(exported_cleared.get("short_desc"))
+
 
 if __name__ == "__main__":
     unittest.main()

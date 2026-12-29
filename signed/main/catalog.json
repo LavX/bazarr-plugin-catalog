@@ -1,8 +1,8 @@
 {
   "channel": "main",
-  "expires": "2027-03-29T15:18:24Z",
+  "expires": "2027-03-29T23:08:53Z",
   "name": "Bazarr+ Plugin Catalog",
-  "not_before": "2026-12-29T15:18:24Z",
+  "not_before": "2026-12-29T23:08:53Z",
   "plugins": [
     {
       "manifest": {
@@ -5059,6 +5059,6 @@
   ],
   "providers": [],
   "schema_version": 2,
-  "signed_version": 1798557504,
+  "signed_version": 1798585733,
   "source_commit": "49abe8f0420cefb728ee69b77f4211738da6fb27"
 }

@@ -1,16 +1,155 @@
 {
   "channel": "beta",
-  "expires": "2027-03-15T10:10:35Z",
+  "expires": "2027-03-29T13:22:02Z",
   "name": "Bazarr+ Plugin Catalog",
-  "not_before": "2026-12-15T10:10:35Z",
+  "not_before": "2026-12-29T13:22:02Z",
   "plugins": [
     {
       "manifest": {
+        "author": "LavX",
+        "bundle_sha256": "1bbaa0d4869d373526efb611b48dd3efb4022d05687f78c4acb5c3001f12babb",
+        "dependencies": {
+          "requirements": []
+        },
+        "description": "Removes adverts for subtitle sites and betting sites from subtitles, and leaves everything else in the file unchanged. Translator credits stay unless you choose otherwise.",
+        "endpoints": [],
+        "entry_class": "AdRemovalPlugin",
+        "entry_module": "ad_removal",
+        "files": {
+          "ad_engine.py": "ebd4e56470b97a7d779a25a643556a3a0bb49817574fb6fe50e1c6a12dbac5b8",
+          "ad_removal.py": "dd1a646c5f3cc62277c4db6bc1a690baf58ca0c6ce513738e9e54f9bb783d29c"
+        },
+        "id": "ad_removal",
+        "kind": "post_processor",
+        "kind_api": "bazarr.post_processor.v1",
+        "min_host_version": "2.8.3",
+        "name": "Ad Removal",
+        "permissions": [],
+        "platforms": [
+          "any"
+        ],
+        "provides": [
+          "subtitle.ad_removal.v1"
+        ],
+        "python_tags": [
+          "py3"
+        ],
+        "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/ad_removal",
+        "requires": [
+          "host.subtitles.v1"
+        ],
+        "runtime": {
+          "artifact": "python",
+          "process": "worker"
+        },
+        "schema_version": 2,
+        "settings": {
+          "fields": [
+            {
+              "default": true,
+              "description": "Clean every new or upgraded subtitle before other plugins see it.",
+              "key": "auto_run_on_download",
+              "label": "Run after each download",
+              "type": "toggle"
+            },
+            {
+              "default": false,
+              "description": "Also remove lines that name the translator or the person who fixed the timing. Off by default, because volunteers made these subtitles.",
+              "key": "remove_credits",
+              "label": "Remove credits too",
+              "type": "toggle"
+            },
+            {
+              "default": "",
+              "description": "One per line. Plain text matches anywhere in a line. Put a regular expression between slashes, such as /^visit .+/.",
+              "key": "own_patterns",
+              "label": "Your own patterns",
+              "type": "text"
+            },
+            {
+              "default": "",
+              "description": "Lines that match stay, whatever else matches them. Same format as your own patterns.",
+              "key": "exceptions",
+              "label": "Never remove",
+              "type": "text"
+            }
+          ]
+        },
+        "settings_page": {
+          "description": "If more than 10 cues or 2% of a file look like adverts, whichever is larger, the file is left alone.",
+          "sections": [
+            {
+              "fields": [
+                {
+                  "default": true,
+                  "description": "Clean every new or upgraded subtitle before other plugins see it.",
+                  "key": "auto_run_on_download",
+                  "label": "Run after each download",
+                  "type": "toggle"
+                },
+                {
+                  "default": false,
+                  "description": "Also remove lines that name the translator or the person who fixed the timing. Off by default, because volunteers made these subtitles.",
+                  "key": "remove_credits",
+                  "label": "Remove credits too",
+                  "type": "toggle"
+                }
+              ],
+              "id": "general",
+              "title": "What to remove"
+            },
+            {
+              "description": "Known subtitle and betting sites are built in.",
+              "fields": [
+                {
+                  "default": "",
+                  "description": "One per line. Plain text matches anywhere in a line. Put a regular expression between slashes, such as /^visit .+/.",
+                  "key": "own_patterns",
+                  "label": "Your own patterns",
+                  "max_length": 20000,
+                  "placeholder": "my-tracker.example",
+                  "type": "textarea"
+                },
+                {
+                  "default": "",
+                  "description": "Lines that match stay, whatever else matches them. Same format as your own patterns.",
+                  "key": "exceptions",
+                  "label": "Never remove",
+                  "max_length": 20000,
+                  "type": "textarea"
+                }
+              ],
+              "id": "patterns",
+              "title": "Patterns"
+            }
+          ],
+          "slug": "ad_removal",
+          "test_action": {
+            "label": "Check patterns",
+            "op": "test"
+          },
+          "title": "Ad Removal"
+        },
+        "settings_version": 1,
+        "source": {
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "plugins/ad_removal",
+          "ref": "main",
+          "repo": "LavX/bazarr-plugin-catalog",
+          "type": "github"
+        },
+        "version": "0.1.0"
+      }
+    },
+    {
+      "manifest": {
+        "author": "LavX",
         "bundle_sha256": "5a0526133c4ee4d55f5d86be0976b7b1ec619b0285aa627c9870f8abd935d66b",
         "dependencies": {
           "requirements": []
         },
         "description": "Runs Claude Code, Codex CLI, and OpenCode translators inside an isolated managed container.",
+        "docs_url": "https://lavx.github.io/bazarr/guides/managed-services.html",
         "endpoints": [],
         "files": {
           "README.md": "9769e5c4a344e0d6d701d6a2ea07313101bbc2cf5e9aaac293cda87c01b2fca0"
@@ -31,6 +170,7 @@
         "provides": [
           "ai_harness.v1"
         ],
+        "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/ai_harness",
         "requires": [],
         "runtime": {
           "artifact": "oci",
@@ -74,6 +214,743 @@
     },
     {
       "manifest": {
+        "author": "LavX",
+        "bundle_sha256": "652cf692b458d983d6f0ac103b4cdc60ac232bff61b58f7957ae83b91c576b46",
+        "dependencies": {
+          "requirements": [
+            {
+              "hashes": [
+                "sha256:4210ebedc54e8272e741fc5888a1721f74056bbd91b7aac7cc90b6559cd055b4"
+              ],
+              "name": "pysubs2",
+              "version": "1.9.1"
+            }
+          ]
+        },
+        "description": "Repair subtitle punctuation, hallucinations, OCR artifacts, line wrapping, and timing using your configured AI Subtitle Translator backend.",
+        "endpoints": [],
+        "entry_class": "AiRepairPlugin",
+        "entry_module": "ai_repair",
+        "files": {
+          "ai_repair.py": "871f9a56b5a8457d4a27008969324a29ddf3799dca18536ded92f6500dcd761e"
+        },
+        "id": "ai_repair",
+        "kind": "post_processor",
+        "kind_api": "bazarr.post_processor.v1",
+        "min_host_version": "2.8.3",
+        "name": "AI Subtitle Repair",
+        "permissions": [],
+        "platforms": [
+          "any"
+        ],
+        "provides": [
+          "subtitle.repair.v1"
+        ],
+        "python_tags": [
+          "py3"
+        ],
+        "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/ai_repair",
+        "requires": [
+          "host.ai_transform.v1",
+          "host.plugins.v1",
+          "host.subtitles.v1"
+        ],
+        "runtime": {
+          "artifact": "python",
+          "process": "worker"
+        },
+        "schema_version": 2,
+        "settings": {
+          "fields": [
+            {
+              "default": "",
+              "description": "Translator connection to use for repair. Leave blank to follow the AI Subtitle Translator default and failover order. Fast non-reasoning models are recommended for long ASR and sports tracks.",
+              "key": "connection_id",
+              "label": "Connection",
+              "type": "options"
+            },
+            {
+              "default": "",
+              "description": "Optional model identifier overriding the selected connection's default model.",
+              "key": "model_override",
+              "label": "Model Override",
+              "type": "options"
+            },
+            {
+              "default": true,
+              "description": "Query the optional Per-Title Context Memory plugin when installed to fix ASR or OCR misspellings of canonical character names, teams, venues, and domain jargon.",
+              "key": "use_context_memory",
+              "label": "Use Per-Title Context Memory",
+              "type": "toggle"
+            },
+            {
+              "choices": [
+                {
+                  "label": "ASR Cleanup",
+                  "value": "asr_cleanup"
+                },
+                {
+                  "label": "Whisper Hallucination Cleanup",
+                  "value": "whisper_hallucination"
+                },
+                {
+                  "label": "Formatting and Timing",
+                  "value": "formatting_timing"
+                },
+                {
+                  "label": "OCR Cleanup",
+                  "value": "ocr_cleanup"
+                },
+                {
+                  "label": "Comprehensive",
+                  "value": "comprehensive"
+                },
+                {
+                  "label": "Custom",
+                  "value": "custom"
+                }
+              ],
+              "default": "asr_cleanup",
+              "description": "Default repair preset controlling which cleanup passes run.",
+              "key": "profile",
+              "label": "Repair Profile",
+              "type": "choice"
+            },
+            {
+              "default": true,
+              "description": "Fix punctuation, capitalization, sentence boundaries, and obvious grammar errors.",
+              "key": "fix_punctuation_casing",
+              "label": "Fix Punctuation and Casing",
+              "type": "toggle"
+            },
+            {
+              "default": false,
+              "description": "Remove or flag speech-to-text repeat loops and phantom filler phrases.",
+              "key": "strip_hallucinations",
+              "label": "Strip Hallucinations",
+              "type": "toggle"
+            },
+            {
+              "default": false,
+              "description": "Correct common OCR look-alike errors, broken diacritics, and stray symbols.",
+              "key": "fix_ocr_artifacts",
+              "label": "Fix OCR Artifacts",
+              "type": "toggle"
+            },
+            {
+              "default": false,
+              "description": "Re-wrap long cues to fit the configured line width and line count limits.",
+              "key": "fix_line_wrapping",
+              "label": "Fix Line Wrapping",
+              "type": "toggle"
+            },
+            {
+              "default": 42,
+              "description": "Maximum target characters per subtitle line when wrapping.",
+              "key": "max_line_chars",
+              "label": "Max Characters per Line",
+              "max": 64,
+              "min": 24,
+              "type": "integer"
+            },
+            {
+              "default": 2,
+              "description": "Maximum number of lines per cue when wrapping.",
+              "key": "max_lines_per_cue",
+              "label": "Max Lines per Cue",
+              "max": 3,
+              "min": 1,
+              "type": "integer"
+            },
+            {
+              "default": false,
+              "description": "Apply bounded deterministic timestamp adjustments for reading speed and overlaps.",
+              "key": "fix_timing_cps",
+              "label": "Adjust Timing and CPS",
+              "type": "toggle"
+            },
+            {
+              "default": 20,
+              "description": "Target upper reading speed in characters per second when adjusting timing.",
+              "key": "target_max_cps",
+              "label": "Target Max CPS",
+              "max": 30,
+              "min": 12,
+              "type": "integer"
+            },
+            {
+              "default": 500,
+              "description": "Maximum shift in milliseconds allowed on either boundary of a cue.",
+              "key": "max_timing_shift_ms",
+              "label": "Max Timing Shift (ms)",
+              "max": 2000,
+              "min": 0,
+              "type": "integer"
+            },
+            {
+              "default": "",
+              "description": "Optional glossary, character names, or style rules passed as reference data.",
+              "key": "custom_instructions",
+              "label": "Custom Instructions",
+              "type": "text"
+            },
+            {
+              "default": 25,
+              "description": "Target number of cues per batch (subject to backend model ceilings). For dense ASR or sports tracks, 15 to 25 with a fast non-reasoning model gives the most reliable throughput.",
+              "key": "chunk_size",
+              "label": "Chunk Size",
+              "max": 200,
+              "min": 10,
+              "type": "integer"
+            },
+            {
+              "default": 3,
+              "description": "Read-only surrounding cues included before and after each batch for continuity.",
+              "key": "overlap_context",
+              "label": "Overlap Context Cues",
+              "max": 10,
+              "min": 0,
+              "type": "integer"
+            },
+            {
+              "default": false,
+              "description": "Allow dropping cues flagged as hallucinations or repeat loops when a hallucination-stripping pass is active. Disabled keeps a strict 1:1 cue count.",
+              "key": "allow_hallucination_drop",
+              "label": "Allow Dropping Hallucination Cues",
+              "type": "toggle"
+            },
+            {
+              "default": 5,
+              "description": "Maximum percentage of dialogue cues that may be dropped in a single file.",
+              "key": "max_cue_drop_pct",
+              "label": "Max Dropped Cues (%)",
+              "max": 25,
+              "min": 0,
+              "type": "integer"
+            },
+            {
+              "default": 2.5,
+              "description": "Maximum output-to-input length ratio allowed per cue before rejecting the pass.",
+              "key": "max_length_ratio",
+              "label": "Max Length Ratio",
+              "max": 4.0,
+              "min": 1.2,
+              "type": "number"
+            },
+            {
+              "default": true,
+              "description": "Require strict preservation of ASS override blocks and safe inline HTML markup.",
+              "key": "preserve_formatting_tags",
+              "label": "Preserve Formatting Tags",
+              "type": "toggle"
+            },
+            {
+              "default": true,
+              "description": "Keep cue timestamps strictly unchanged, overriding timing and CPS adjustments from profiles or custom passes. Disable to allow timing adjustments.",
+              "key": "preserve_timestamps",
+              "label": "Preserve Timestamps",
+              "type": "toggle"
+            },
+            {
+              "default": true,
+              "description": "Save a host-managed backup snapshot before overwriting an existing subtitle.",
+              "key": "create_backup",
+              "label": "Create Backup Before Overwriting",
+              "type": "toggle"
+            },
+            {
+              "choices": [
+                {
+                  "label": "Overwrite with Backup",
+                  "value": "overwrite_with_backup"
+                },
+                {
+                  "label": "Keep Original and Save Copy",
+                  "value": "keep_original_and_save_copy"
+                }
+              ],
+              "default": "overwrite_with_backup",
+              "description": "Default output behavior when applying a repair.",
+              "key": "default_output_mode",
+              "label": "Default Output Mode",
+              "type": "choice"
+            },
+            {
+              "default": false,
+              "description": "Automatically repair subtitles after they are downloaded or upgraded.",
+              "key": "auto_run_on_download",
+              "label": "Run Automatically on Download",
+              "type": "toggle"
+            },
+            {
+              "default": "",
+              "description": "Optional comma-separated language codes to repair automatically. Leave blank for all languages.",
+              "key": "auto_run_languages",
+              "label": "Languages",
+              "type": "text"
+            },
+            {
+              "default": "",
+              "description": "Optional comma-separated media types (episode, movie, sports, source). Leave blank for all.",
+              "key": "auto_run_media_types",
+              "label": "Media Types",
+              "type": "text"
+            },
+            {
+              "default": 0,
+              "description": "Minimum subtitle score (0 to 100) eligible for automatic repair.",
+              "key": "auto_run_min_score",
+              "label": "Minimum Score",
+              "max": 100,
+              "min": 0,
+              "type": "integer"
+            },
+            {
+              "default": 100,
+              "description": "Maximum subtitle score (0 to 100) eligible for automatic repair.",
+              "key": "auto_run_max_score",
+              "label": "Maximum Score",
+              "max": 100,
+              "min": 0,
+              "type": "integer"
+            },
+            {
+              "default": true,
+              "description": "Skip subtitles created by generated-subtitle or auto-translation providers.",
+              "key": "auto_run_skip_generated",
+              "label": "Skip Generated Subtitles",
+              "type": "toggle"
+            },
+            {
+              "default": false,
+              "description": "Skip subtitles downloaded manually by a user.",
+              "key": "auto_run_skip_manual",
+              "label": "Skip Manual Downloads",
+              "type": "toggle"
+            },
+            {
+              "default": false,
+              "description": "Skip subtitles fetched as upgrades over an existing subtitle.",
+              "key": "auto_run_skip_upgrade",
+              "label": "Skip Upgrades",
+              "type": "toggle"
+            }
+          ]
+        },
+        "settings_page": {
+          "description": "Configure AI-assisted subtitle cleanup backed by AI Subtitle Translator without duplicating credentials.",
+          "sections": [
+            {
+              "description": "Reuses configured connections, spend caps, and failover order from AI Subtitle Translator.",
+              "fields": [
+                {
+                  "default": "",
+                  "description": "Leave blank to follow the AI Subtitle Translator default and failover order. Fast non-reasoning models are recommended for long ASR and sports tracks.",
+                  "key": "connection_id",
+                  "label": "Connection",
+                  "options_autoload": true,
+                  "options_op": "options",
+                  "placeholder": "Default (AI Subtitle Translator failover order)",
+                  "type": "choice"
+                },
+                {
+                  "default": "",
+                  "description": "Optional model override for the chosen connection. Leave blank to use the connection default.",
+                  "free_text": true,
+                  "key": "model_override",
+                  "label": "Model Override",
+                  "options_depends_on": [
+                    "connection_id"
+                  ],
+                  "options_op": "options",
+                  "placeholder": "Use connection default model",
+                  "type": "choice"
+                },
+                {
+                  "default": true,
+                  "description": "When the optional Per-Title Context Memory plugin is installed, inject verified character names, rosters, venues, and jargon as an ASR/OCR spelling reference.",
+                  "key": "use_context_memory",
+                  "label": "Use Per-Title Context Memory",
+                  "type": "toggle"
+                }
+              ],
+              "id": "backend",
+              "title": "Backend"
+            },
+            {
+              "description": "Select a built-in repair profile or customize individual cleanup passes.",
+              "fields": [
+                {
+                  "default": "asr_cleanup",
+                  "description": "Controls which cleanup passes run by default.",
+                  "key": "profile",
+                  "label": "Repair Profile",
+                  "options": [
+                    {
+                      "description": "Fix ASR punctuation, capitalization, sentence boundaries, and obvious homophone or grammar errors.",
+                      "label": "ASR Cleanup",
+                      "value": "asr_cleanup"
+                    },
+                    {
+                      "description": "Target Whisper repeat loops and silence or music phantom phrases alongside ASR cleanup.",
+                      "label": "Whisper Hallucination Cleanup",
+                      "value": "whisper_hallucination"
+                    },
+                    {
+                      "description": "Apply balanced line wrapping and light punctuation polish, plus CPS reduction and duration clamping when Preserve Timestamps is disabled.",
+                      "label": "Formatting and Timing",
+                      "value": "formatting_timing"
+                    },
+                    {
+                      "description": "Clean VobSub and PGS OCR artifacts such as look-alike characters, broken diacritics, and stray symbols.",
+                      "label": "OCR Cleanup",
+                      "value": "ocr_cleanup"
+                    },
+                    {
+                      "description": "Combine ASR cleanup, hallucination stripping, OCR cleanup, and line wrapping.",
+                      "label": "Comprehensive",
+                      "value": "comprehensive"
+                    },
+                    {
+                      "description": "Choose each repair pass and numeric threshold manually.",
+                      "label": "Custom",
+                      "value": "custom"
+                    }
+                  ],
+                  "required": true,
+                  "type": "choice"
+                },
+                {
+                  "default": true,
+                  "description": "Fix punctuation, capitalization, sentence boundaries, and obvious grammar errors.",
+                  "key": "fix_punctuation_casing",
+                  "label": "Fix Punctuation and Casing",
+                  "type": "toggle",
+                  "visible_when": {
+                    "profile": "custom"
+                  }
+                },
+                {
+                  "default": false,
+                  "description": "Target repeat loops and phantom filler phrases during silence or music.",
+                  "key": "strip_hallucinations",
+                  "label": "Strip Hallucinations",
+                  "type": "toggle",
+                  "visible_when": {
+                    "profile": "custom"
+                  }
+                },
+                {
+                  "default": false,
+                  "description": "Correct common OCR look-alike errors, broken diacritics, and stray symbols.",
+                  "key": "fix_ocr_artifacts",
+                  "label": "Fix OCR Artifacts",
+                  "type": "toggle",
+                  "visible_when": {
+                    "profile": "custom"
+                  }
+                },
+                {
+                  "default": false,
+                  "description": "Balance subtitle lines to fit the configured character width and line count.",
+                  "key": "fix_line_wrapping",
+                  "label": "Fix Line Wrapping",
+                  "type": "toggle",
+                  "visible_when": {
+                    "profile": "custom"
+                  }
+                },
+                {
+                  "default": 42,
+                  "description": "Target maximum characters per line when wrapping.",
+                  "key": "max_line_chars",
+                  "label": "Max Characters per Line",
+                  "max": 64,
+                  "min": 24,
+                  "step": 1,
+                  "type": "integer",
+                  "visible_when": {
+                    "profile": "custom"
+                  }
+                },
+                {
+                  "default": 2,
+                  "description": "Maximum number of lines allowed per cue.",
+                  "key": "max_lines_per_cue",
+                  "label": "Max Lines per Cue",
+                  "max": 3,
+                  "min": 1,
+                  "step": 1,
+                  "type": "integer",
+                  "visible_when": {
+                    "profile": "custom"
+                  }
+                },
+                {
+                  "default": false,
+                  "description": "Compute bounded deterministic timestamp shifts to reduce reading speed and fix overlaps.",
+                  "key": "fix_timing_cps",
+                  "label": "Adjust Timing and CPS",
+                  "type": "toggle",
+                  "visible_when": {
+                    "profile": "custom"
+                  }
+                },
+                {
+                  "default": 20,
+                  "description": "Target reading speed ceiling in characters per second.",
+                  "key": "target_max_cps",
+                  "label": "Target Max CPS",
+                  "max": 30,
+                  "min": 12,
+                  "step": 1,
+                  "type": "integer",
+                  "visible_when": {
+                    "profile": "custom"
+                  }
+                },
+                {
+                  "default": 500,
+                  "description": "Maximum shift in milliseconds permitted on either end of a cue.",
+                  "key": "max_timing_shift_ms",
+                  "label": "Max Timing Shift (ms)",
+                  "max": 2000,
+                  "min": 0,
+                  "step": 50,
+                  "type": "integer",
+                  "visible_when": {
+                    "profile": "custom"
+                  }
+                },
+                {
+                  "default": "",
+                  "description": "Optional glossary, character names, or style rules inserted strictly as reference data.",
+                  "key": "custom_instructions",
+                  "label": "Custom Instructions",
+                  "max_length": 2000,
+                  "placeholder": "Character names, preferred spellings, or punctuation notes",
+                  "type": "textarea"
+                }
+              ],
+              "id": "profile",
+              "title": "Repair Profile and Passes"
+            },
+            {
+              "description": "Controls batching hints passed to the translator backend.",
+              "fields": [
+                {
+                  "default": 25,
+                  "description": "Target cues per batch, capped by the backend model output budget. Use 15 to 25 with a fast non-reasoning model for dense ASR or sports tracks.",
+                  "key": "chunk_size",
+                  "label": "Chunk Size",
+                  "max": 200,
+                  "min": 10,
+                  "step": 1,
+                  "type": "integer"
+                },
+                {
+                  "default": 3,
+                  "description": "Read-only leading and trailing cues sent around each batch for continuity.",
+                  "key": "overlap_context",
+                  "label": "Overlap Context Cues",
+                  "max": 10,
+                  "min": 0,
+                  "step": 1,
+                  "type": "integer"
+                }
+              ],
+              "id": "chunking",
+              "title": "Chunking and Context"
+            },
+            {
+              "description": "Deterministic checks enforced before any repaired subtitle is returned or saved.",
+              "fields": [
+                {
+                  "default": false,
+                  "description": "When disabled, the exact cue count must be preserved. When enabled alongside a hallucination-stripping pass, flagged cues may be dropped.",
+                  "key": "allow_hallucination_drop",
+                  "label": "Allow Dropping Hallucination Cues",
+                  "type": "toggle"
+                },
+                {
+                  "default": 5,
+                  "description": "Maximum percentage of dialogue cues that may be dropped per file before failing the pass.",
+                  "key": "max_cue_drop_pct",
+                  "label": "Max Dropped Cues (%)",
+                  "max": 25,
+                  "min": 0,
+                  "step": 1,
+                  "type": "integer",
+                  "visible_when": {
+                    "allow_hallucination_drop": true
+                  }
+                },
+                {
+                  "default": 2.5,
+                  "description": "Rejects cues whose output length exceeds min(5000, max(200, ratio * source length)).",
+                  "key": "max_length_ratio",
+                  "label": "Max Length Ratio",
+                  "max": 4.0,
+                  "min": 1.2,
+                  "step": 0.1,
+                  "type": "number"
+                },
+                {
+                  "default": true,
+                  "description": "Shields and strictly restores ASS override blocks and safe inline HTML markup.",
+                  "key": "preserve_formatting_tags",
+                  "label": "Preserve Formatting Tags",
+                  "type": "toggle"
+                },
+                {
+                  "default": true,
+                  "description": "Keeps cue timestamps strictly identical, overriding timing and CPS adjustments from profiles or custom passes. Disable to allow timing adjustments.",
+                  "key": "preserve_timestamps",
+                  "label": "Preserve Timestamps",
+                  "type": "toggle"
+                },
+                {
+                  "default": true,
+                  "description": "Saves a host-managed backup snapshot before overwriting an existing subtitle file.",
+                  "key": "create_backup",
+                  "label": "Create Backup Before Overwriting",
+                  "type": "toggle"
+                },
+                {
+                  "default": "overwrite_with_backup",
+                  "description": "Default output behavior when applying a repair.",
+                  "key": "default_output_mode",
+                  "label": "Default Output Mode",
+                  "options": [
+                    {
+                      "label": "Overwrite with Backup",
+                      "value": "overwrite_with_backup"
+                    },
+                    {
+                      "label": "Keep Original and Save Copy",
+                      "value": "keep_original_and_save_copy"
+                    }
+                  ],
+                  "type": "choice"
+                }
+              ],
+              "id": "integrity",
+              "title": "Integrity Guardrails"
+            },
+            {
+              "description": "Optionally run repair automatically after subtitles are downloaded or upgraded.",
+              "fields": [
+                {
+                  "default": false,
+                  "description": "Subscribe to subtitle download and upgrade events and repair matching files.",
+                  "key": "auto_run_on_download",
+                  "label": "Run Automatically on Download",
+                  "type": "toggle"
+                },
+                {
+                  "default": "",
+                  "description": "Comma-separated language codes (for example en, hu). Leave blank for all languages.",
+                  "key": "auto_run_languages",
+                  "label": "Languages",
+                  "placeholder": "en, hu",
+                  "type": "text",
+                  "visible_when": {
+                    "auto_run_on_download": true
+                  }
+                },
+                {
+                  "default": "",
+                  "description": "Comma-separated media types (episode, movie, sports, source). Leave blank for all.",
+                  "key": "auto_run_media_types",
+                  "label": "Media Types",
+                  "placeholder": "episode, movie",
+                  "type": "text",
+                  "visible_when": {
+                    "auto_run_on_download": true
+                  }
+                },
+                {
+                  "default": 0,
+                  "description": "Minimum subtitle score eligible for automatic repair.",
+                  "key": "auto_run_min_score",
+                  "label": "Minimum Score",
+                  "max": 100,
+                  "min": 0,
+                  "step": 1,
+                  "type": "integer",
+                  "visible_when": {
+                    "auto_run_on_download": true
+                  }
+                },
+                {
+                  "default": 100,
+                  "description": "Maximum subtitle score eligible for automatic repair.",
+                  "key": "auto_run_max_score",
+                  "label": "Maximum Score",
+                  "max": 100,
+                  "min": 0,
+                  "step": 1,
+                  "type": "integer",
+                  "visible_when": {
+                    "auto_run_on_download": true
+                  }
+                },
+                {
+                  "default": true,
+                  "description": "Skip generated subtitles and outputs marked to skip auto-translation.",
+                  "key": "auto_run_skip_generated",
+                  "label": "Skip Generated Subtitles",
+                  "type": "toggle",
+                  "visible_when": {
+                    "auto_run_on_download": true
+                  }
+                },
+                {
+                  "default": false,
+                  "description": "Skip subtitles downloaded manually.",
+                  "key": "auto_run_skip_manual",
+                  "label": "Skip Manual Downloads",
+                  "type": "toggle",
+                  "visible_when": {
+                    "auto_run_on_download": true
+                  }
+                },
+                {
+                  "default": false,
+                  "description": "Skip subtitles downloaded as upgrades.",
+                  "key": "auto_run_skip_upgrade",
+                  "label": "Skip Upgrades",
+                  "type": "toggle",
+                  "visible_when": {
+                    "auto_run_on_download": true
+                  }
+                }
+              ],
+              "id": "auto_run",
+              "title": "Automatic Post-Download"
+            }
+          ],
+          "slug": "ai_repair",
+          "test_action": {
+            "label": "Test AI Backend",
+            "op": "test"
+          },
+          "title": "AI Subtitle Repair"
+        },
+        "settings_version": 1,
+        "source": {
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "plugins/ai_repair",
+          "ref": "main",
+          "repo": "LavX/bazarr-plugin-catalog",
+          "type": "github"
+        },
+        "version": "0.1.1"
+      }
+    },
+    {
+      "manifest": {
+        "author": "LavX",
         "bundle_sha256": "e3ccd1c706c6335685cc20a3817e837ee2e96efe7703e9278b8cd5b321925091",
         "dependencies": {
           "requirements": [
@@ -135,10 +1012,10 @@
             },
             {
               "hashes": [
-                "sha256:8926327225756b6852bd915c121fc5c5dbf9bc7668049c4f2234ac2feb4fde8a"
+                "sha256:dd89269e8d717b1cd61252c4186208606e0115e58d82cee224b44dc99420fb91"
               ],
               "name": "lavx-ai-subtitle-translator",
-              "version": "2.4.0"
+              "version": "2.6.0"
             },
             {
               "hashes": [
@@ -212,6 +1089,7 @@
           ]
         },
         "description": "Translate subtitles with Claude (Anthropic), OpenRouter, Google Gemini, OpenAI-compatible servers, or managed AI CLI harnesses.",
+        "docs_url": "https://lavx.github.io/bazarr/guides/ai-translation.html",
         "endpoints": [
           "https://api.anthropic.com:443",
           "https://generativelanguage.googleapis.com:443",
@@ -240,11 +1118,15 @@
           "macos-x86_64",
           "windows-x86_64"
         ],
+        "provides": [
+          "ai_translator.backend.v1"
+        ],
         "python_tags": [
           "cp313",
           "cp314",
           "cp315"
         ],
+        "repository": "https://github.com/LavX/ai-subtitle-translator",
         "runtime": {
           "artifact": "python",
           "process": "worker"
@@ -684,6 +1566,21 @@
                 },
                 {
                   "choices": [],
+                  "default": 0,
+                  "destination": false,
+                  "group": null,
+                  "help": "0 sends no budget and uses the model's published output ceiling. Set a positive limit to cap worst-case holds or use unlisted priced models.",
+                  "help_url": null,
+                  "key": "max_tokens",
+                  "label": "Output budget per request",
+                  "max": 200000,
+                  "min": 0,
+                  "required": false,
+                  "secret": false,
+                  "type": "integer"
+                },
+                {
+                  "choices": [],
                   "default": 0.0,
                   "destination": false,
                   "group": null,
@@ -898,7 +1795,7 @@
                   "default": null,
                   "destination": true,
                   "group": null,
-                  "help": "Inside a container, localhost is the container itself: for a server on your machine use its LAN address or host.docker.internal.",
+                  "help": "Inside a container, localhost is the container itself: for a server on your machine use its LAN address or host.docker.internal. Under a spend cap, local presets reached via Docker Compose or LAN hostnames require localhost or an explicit local IP literal for automatic zero-cost model overrides; otherwise use the configured model with explicit prices.",
                   "help_url": null,
                   "key": "base_url",
                   "label": "Server address",
@@ -1148,7 +2045,7 @@
                 },
                 {
                   "choices": [],
-                  "default": "google/gemini-2.5-flash-lite",
+                  "default": "deepseek/deepseek-v4.1-flash-1214",
                   "destination": false,
                   "group": null,
                   "help": null,
@@ -1203,7 +2100,7 @@
                       "value": "xhigh"
                     }
                   ],
-                  "default": "disabled",
+                  "default": "low",
                   "destination": false,
                   "group": null,
                   "help": null,
@@ -1247,7 +2144,7 @@
                       "value": "smartfast"
                     }
                   ],
-                  "default": "throughput",
+                  "default": "smartfast",
                   "destination": false,
                   "group": null,
                   "help": null,
@@ -1275,7 +2172,7 @@
                   "secret": false,
                   "show_if": {
                     "equals": "smartfast",
-                    "field": "routing"
+                    "key": "routing"
                   },
                   "type": "text"
                 },
@@ -1462,16 +2359,619 @@
           "repo": "LavX/bazarr-plugin-catalog",
           "type": "github"
         },
-        "version": "2.4.0"
+        "version": "2.6.0"
       }
     },
     {
       "manifest": {
+        "author": "LavX",
+        "bundle_sha256": "467444c45f59d7586d3340fad999688c4d07f71ee4a91338d1e7954513e81e47",
+        "dependencies": {
+          "requirements": []
+        },
+        "description": "Optional on-demand per-title translation memory for movies, series, sports leagues, and sports events with structured character and roster glossaries, T/V address registers, dual FTS5 search, pure-Python hybrid vector retrieval, and AI-only context-aware translation. Runs offline with zero network permissions.",
+        "endpoints": [],
+        "entry_class": "ContextMemoryStorePlugin",
+        "entry_module": "context_memory",
+        "files": {
+          "cm_matching.py": "4a332b068d2a324cc872833f9b36a61c162626b577895dd0c5561778e835d314",
+          "cm_retrieval.py": "f59aa76267f63547edbf00a1f1a92db57ddcde82dc2f0c26861f17d26343438f",
+          "cm_security.py": "f8c2701320ca1b6187aaa158e144158921253d34f60e97fb0f857420637cc359",
+          "cm_storage.py": "9f6cde4e0fbf41d26fb7e7fef26060ce29618b22aab69375552d820cdcddc2ca",
+          "cm_subtitles.py": "d98bc45c31daecb715f782899de64fc0253ec98130c25de17485fbf2250d73d6",
+          "cm_tmdb.py": "bbcc7ed70a44242ccb38d7acedcb6d442d8f4e5fb3f68c98759c03ff74cc78ba",
+          "context_memory.py": "8558deae8d9638d284e5760311ac5f10bd76dee373a63bd4047157bdc89fabf3",
+          "ui/app.js": "e467cf8cb81e17443d0563737526f1161c9c9f3b009acc8ee21de2159ed0adae",
+          "ui/index.html": "67391aa7e5840ad5221d89787e0119a98a41da88f5511b50d41454fdfa81010b",
+          "ui/styles.css": "60ee78202649a8c21ede8d44561b03e2488c032807963e9a2bd9a790be734aaa"
+        },
+        "id": "context_memory",
+        "kind": "extension",
+        "kind_api": "bazarr.extension.v1",
+        "min_host_version": "2.8.3",
+        "min_sdk_version": "0.3.0",
+        "name": "Per-Title Context Memory",
+        "permissions": [
+          "data_dir"
+        ],
+        "platforms": [
+          "any"
+        ],
+        "provides": [
+          "context_memory.v1"
+        ],
+        "python_tags": [
+          "py3"
+        ],
+        "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/context_memory",
+        "requires": [
+          "host.ai_transform.v1",
+          "host.events.v1",
+          "host.jobs.v1",
+          "host.media.v1",
+          "host.plugins.v1",
+          "host.subtitles.v1"
+        ],
+        "runtime": {
+          "artifact": "python",
+          "process": "worker"
+        },
+        "schema_version": 2,
+        "settings": {
+          "fields": [
+            {
+              "default": false,
+              "description": "Bootstrap Context Memory automatically when new media is imported. Off by default for explicit on-demand use.",
+              "key": "auto_translate_opt_in",
+              "label": "Auto-Bootstrap on Media Import",
+              "type": "toggle"
+            },
+            {
+              "default": 550,
+              "description": "Default token ceiling for injected per-title context packs (capped at 250 tokens for small <= 8K context models).",
+              "key": "default_token_budget",
+              "label": "Default Token Budget",
+              "max": 1000,
+              "min": 120,
+              "type": "integer"
+            },
+            {
+              "default": "",
+              "description": "Optional default AI Subtitle Translator connection for context-aware translation and extraction. Leave blank to follow host default order.",
+              "key": "default_connection_id",
+              "label": "Default AI Connection",
+              "type": "options"
+            },
+            {
+              "default": "",
+              "description": "Optional model override for the selected AI Subtitle Translator connection.",
+              "key": "default_model_override",
+              "label": "Default Model Override",
+              "type": "options"
+            },
+            {
+              "default": 40,
+              "description": "Number of subtitle cues sent per AI translation batch.",
+              "key": "translation_chunk_size",
+              "label": "Translation Batch Size",
+              "max": 120,
+              "min": 10,
+              "type": "integer"
+            },
+            {
+              "default": false,
+              "description": "Use configured host AI connections out-of-band to extract candidate names and distill wiki prose into the Review Inbox.",
+              "key": "enable_llm_extraction",
+              "label": "Enable Out-of-Band LLM Extraction",
+              "type": "toggle"
+            },
+            {
+              "default": true,
+              "description": "Use optional embeddings from External Context Sources with pure-Python hybrid RRF ranking on titles with more than 30 approved Fact Cards. Falls back to FTS5 when unconfigured.",
+              "key": "enable_vector_retrieval",
+              "label": "Enable Hybrid Vector Retrieval",
+              "type": "toggle"
+            },
+            {
+              "default": false,
+              "description": "Optionally attach up to 2 compact per-batch lore notes without altering the cached system prompt.",
+              "key": "enable_batch_recall",
+              "label": "Enable Per-Batch Lore Recall",
+              "type": "toggle"
+            },
+            {
+              "default": 512,
+              "description": "Requested embedding vector dimensions stored as compact int8 blobs.",
+              "key": "vector_dimensions",
+              "label": "Vector Dimensions",
+              "max": 3072,
+              "min": 64,
+              "type": "integer"
+            }
+          ]
+        },
+        "settings_page": {
+          "actions": [
+            {
+              "description": "Prune stale candidates and reclaim SQLite space incrementally without full VACUUM disk spikes.",
+              "heavy": false,
+              "id": "compact_store",
+              "label": "Compact Storage",
+              "network": false,
+              "op": "run_action",
+              "params": {
+                "action": "compact"
+              },
+              "section": "retrieval"
+            }
+          ],
+          "description": "Per-movie, per-series, and per-sports-league glossaries, rosters, registers, distilled lore, and context-aware AI subtitle translation",
+          "sections": [
+            {
+              "description": "Control context pack sizing, default AI Subtitle Translator backend selection, and on-demand translation behavior.",
+              "fields": [
+                {
+                  "default": false,
+                  "description": "Off by default. When enabled, Context Memory runs local Season Pre-Scan when new media is imported.",
+                  "key": "auto_translate_opt_in",
+                  "label": "Auto-Bootstrap on Media Import",
+                  "type": "toggle"
+                },
+                {
+                  "default": 550,
+                  "description": "Default token budget per episode (automatically reduced to 250 tokens on models with <= 8K context windows).",
+                  "key": "default_token_budget",
+                  "label": "Default Token Budget",
+                  "max": 1000,
+                  "min": 120,
+                  "step": 50,
+                  "type": "integer"
+                },
+                {
+                  "default": "",
+                  "description": "Default AI Subtitle Translator connection (only ai_translator.backend.v1 connections are selectable).",
+                  "key": "default_connection_id",
+                  "label": "Default AI Connection",
+                  "options_autoload": true,
+                  "options_op": "options",
+                  "placeholder": "Default (AI Subtitle Translator failover order)",
+                  "type": "choice"
+                },
+                {
+                  "default": "",
+                  "description": "Optional model override for the selected AI connection.",
+                  "free_text": true,
+                  "key": "default_model_override",
+                  "label": "Default Model Override",
+                  "options_depends_on": [
+                    "default_connection_id"
+                  ],
+                  "options_op": "options",
+                  "placeholder": "Use connection default model",
+                  "type": "choice"
+                },
+                {
+                  "default": 40,
+                  "description": "Subtitle cues translated per batch request.",
+                  "key": "translation_chunk_size",
+                  "label": "Translation Batch Size",
+                  "max": 120,
+                  "min": 10,
+                  "step": 5,
+                  "type": "integer"
+                }
+              ],
+              "id": "general",
+              "title": "Translation and Injection"
+            },
+            {
+              "description": "Optional host-mediated AI extraction and pure-Python hybrid vector retrieval over approved Fact Cards.",
+              "fields": [
+                {
+                  "default": false,
+                  "description": "Extract post-translation candidates and distill wiki prose into the quarantined Review Inbox via host AI connections.",
+                  "key": "enable_llm_extraction",
+                  "label": "Enable Out-of-Band LLM Extraction",
+                  "type": "toggle"
+                },
+                {
+                  "default": true,
+                  "description": "Use optional embeddings from External Context Sources with hybrid RRF when a title has over 30 approved Fact Cards. Automatically falls back to FTS5 when unavailable.",
+                  "key": "enable_vector_retrieval",
+                  "label": "Enable Hybrid Vector Retrieval",
+                  "type": "toggle"
+                },
+                {
+                  "default": false,
+                  "description": "Attach up to 2 compact per-batch lore notes while keeping the system prompt cache-invariant.",
+                  "key": "enable_batch_recall",
+                  "label": "Enable Per-Batch Lore Recall",
+                  "type": "toggle"
+                },
+                {
+                  "default": 512,
+                  "description": "Compact int8 vector dimensions requested when semantic embeddings are enabled.",
+                  "key": "vector_dimensions",
+                  "label": "Vector Dimensions",
+                  "max": 3072,
+                  "min": 64,
+                  "step": 64,
+                  "type": "integer",
+                  "visible_when": {
+                    "enable_vector_retrieval": [
+                      true
+                    ]
+                  }
+                }
+              ],
+              "id": "retrieval",
+              "title": "Extraction and Vector Retrieval"
+            }
+          ],
+          "slug": "context_memory",
+          "test_action": {
+            "label": "Check Storage and Capabilities",
+            "op": "test"
+          },
+          "title": "Per-Title Context Memory"
+        },
+        "settings_version": 1,
+        "source": {
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "plugins/context_memory",
+          "ref": "main",
+          "repo": "LavX/bazarr-plugin-catalog",
+          "type": "github"
+        },
+        "ui": {
+          "entry": "ui/index.html",
+          "media_panel": {
+            "icon": "database",
+            "label": "Context Memory",
+            "media_types": [
+              "movie",
+              "series",
+              "episode",
+              "source",
+              "sports",
+              "sports_event"
+            ]
+          }
+        },
+        "version": "1.0.2"
+      }
+    },
+    {
+      "manifest": {
+        "author": "LavX",
+        "bundle_sha256": "979fd274c6083c072cb116bc0287fcaa029215cb9138ed008a7d79e1141405c1",
+        "dependencies": {
+          "requirements": []
+        },
+        "description": "Optional stateless external fact and embedding fetcher for Per-Title Context Memory. Queries fixed official HTTPS APIs (Wikidata, TheSportsDB, AniList, Wikimedia REST, optional TMDB, optional embedding providers) with strict host allowlisting, redirect locking, and 1 MiB decompressed byte caps. Has zero access to stored user memory.",
+        "endpoints": [
+          "https://api.openai.com:443",
+          "https://api.themoviedb.org:443",
+          "https://api.wikimedia.org:443",
+          "https://generativelanguage.googleapis.com:443",
+          "https://graphql.anilist.co:443",
+          "https://openrouter.ai:443",
+          "https://www.thesportsdb.com:443",
+          "https://www.wikidata.org:443"
+        ],
+        "entry_class": "ContextSourcesPluginImpl",
+        "entry_module": "context_sources",
+        "files": {
+          "context_sources.py": "e6308addde4ea488e1be99a88637b262eb4af07427245836369b82da2051addc",
+          "cs_adapters.py": "ba5e471db0d5cd4d977cc49173d0ce3a0d5cfd0bd2b2306c03fbaa14cbfac417",
+          "cs_http.py": "0846bf37fe0f831ce25653613edccb36334e85d68a086acd13e29a5bac65d597",
+          "cs_sports_rosters.py": "fb9befa29ace41696abc8046795039a8575e2a15e3ea1534f51d6f342383a5a8"
+        },
+        "id": "context_sources",
+        "kind": "extension",
+        "kind_api": "bazarr.extension.v1",
+        "min_host_version": "2.8.3",
+        "min_sdk_version": "0.3.0",
+        "name": "External Context Sources",
+        "permissions": [
+          "network"
+        ],
+        "platforms": [
+          "any"
+        ],
+        "provides": [
+          "context_sources.v1"
+        ],
+        "python_tags": [
+          "py3"
+        ],
+        "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/context_sources",
+        "requires": [],
+        "runtime": {
+          "artifact": "python",
+          "process": "worker"
+        },
+        "schema_version": 2,
+        "settings": {
+          "fields": [
+            {
+              "default": true,
+              "description": "Enable Wikidata (CC0) exact-ID and sports lookup for multilingual entity names, aliases, and Wikipedia sitelinks.",
+              "key": "enable_wikidata",
+              "label": "Enable Wikidata",
+              "type": "toggle"
+            },
+            {
+              "default": true,
+              "description": "Enable TheSportsDB for sports league rosters, teams, alternate names, and stadiums.",
+              "key": "enable_thesportsdb",
+              "label": "Enable TheSportsDB (Sports)",
+              "type": "toggle"
+            },
+            {
+              "description": "Optional TheSportsDB API key. Leave blank to use the public v1 key.",
+              "key": "thesportsdb_api_key",
+              "label": "TheSportsDB API Key",
+              "required": false,
+              "secret": true,
+              "type": "secret"
+            },
+            {
+              "default": true,
+              "description": "Enable AniList GraphQL for anime character names (native, romaji, English, non-spoiler aliases) and gender.",
+              "key": "enable_anilist",
+              "label": "Enable AniList (Anime)",
+              "type": "toggle"
+            },
+            {
+              "default": false,
+              "description": "Enable Wikimedia REST API (Wikipedia CC BY-SA 4.0) diegetic lore fetching via Wikidata sitelinks. Off by default because wiki prose may contain series spoilers.",
+              "key": "enable_wikimedia",
+              "label": "Enable Wikimedia REST (Spoiler Opt-In)",
+              "type": "toggle"
+            },
+            {
+              "default": true,
+              "description": "Enable Wikipedia Glossary and Wikidata multilingual terminology lookup (safe, non-spoiler, quarantined in Review Inbox).",
+              "key": "enable_glossary",
+              "label": "Enable Wikipedia Glossary (Terminology)",
+              "type": "toggle"
+            },
+            {
+              "default": false,
+              "description": "Enable optional TMDB cast and localized title metadata enrichment when a TMDB API key is configured below.",
+              "key": "enable_tmdb",
+              "label": "Enable TMDB Metadata",
+              "type": "toggle"
+            },
+            {
+              "description": "Optional TMDB v3 API key or v4 Read Access Token for structured cast and localized title lookup.",
+              "key": "tmdb_api_key",
+              "label": "TMDB API Key",
+              "required": false,
+              "secret": true,
+              "type": "secret"
+            },
+            {
+              "default": 15,
+              "description": "Per-request HTTPS timeout in seconds.",
+              "key": "request_timeout_seconds",
+              "label": "Request Timeout (seconds)",
+              "max": 60,
+              "min": 3,
+              "type": "integer"
+            },
+            {
+              "choices": [
+                {
+                  "label": "Disabled (Lexical and FTS5 Only)",
+                  "value": "none"
+                },
+                {
+                  "label": "OpenAI Embeddings",
+                  "value": "openai"
+                },
+                {
+                  "label": "OpenRouter Embeddings",
+                  "value": "openrouter"
+                },
+                {
+                  "label": "Google Gemini Embeddings",
+                  "value": "gemini"
+                }
+              ],
+              "default": "none",
+              "description": "Optional dense embedding provider for hybrid semantic retrieval when a title has more than 30 approved Fact Cards.",
+              "key": "embed_provider",
+              "label": "Embedding Provider",
+              "type": "choice"
+            },
+            {
+              "description": "Optional API key for the selected embedding provider. Leave blank to stay strictly lexical with zero external embedding calls.",
+              "key": "embed_api_key",
+              "label": "Embedding API Key",
+              "required": false,
+              "secret": true,
+              "type": "secret"
+            },
+            {
+              "default": "",
+              "description": "Optional embedding model override (leave blank for provider default).",
+              "key": "embed_model",
+              "label": "Embedding Model",
+              "type": "text"
+            },
+            {
+              "default": 512,
+              "description": "Target vector dimensionality for compact int8 embedding storage.",
+              "key": "embed_dimensions",
+              "label": "Embedding Dimensions",
+              "max": 3072,
+              "min": 64,
+              "type": "integer"
+            }
+          ]
+        },
+        "settings_page": {
+          "description": "Configure optional external API sources and optional embedding providers used to enrich Per-Title Context Memory on demand.",
+          "sections": [
+            {
+              "description": "Enable or disable individual official external sources. All fetched data is normalized and quarantined according to trust rules.",
+              "fields": [
+                {
+                  "default": true,
+                  "description": "Queries www.wikidata.org by exact IMDb, TMDB, TVDB ID, or sports league name for CC0 multilingual names, aliases, and sitelinks.",
+                  "key": "enable_wikidata",
+                  "label": "Enable Wikidata",
+                  "type": "toggle"
+                },
+                {
+                  "default": true,
+                  "description": "Queries www.thesportsdb.com for sports league rosters, teams, alternate names, and stadiums.",
+                  "key": "enable_thesportsdb",
+                  "label": "Enable TheSportsDB (Sports)",
+                  "type": "toggle"
+                },
+                {
+                  "description": "Optional TheSportsDB API key (defaults to public v1 key when left blank).",
+                  "key": "thesportsdb_api_key",
+                  "label": "TheSportsDB API Key",
+                  "required": false,
+                  "type": "secret"
+                },
+                {
+                  "default": true,
+                  "description": "Queries graphql.anilist.co for anime character names (native, romaji, English, non-spoiler aliases) and gender.",
+                  "key": "enable_anilist",
+                  "label": "Enable AniList (Anime)",
+                  "type": "toggle"
+                },
+                {
+                  "default": false,
+                  "description": "Opt-in only: fetches diegetic Wikipedia sections via api.wikimedia.org using Wikidata sitelinks. Wiki prose may include spoilers and is always quarantined in the Review Inbox.",
+                  "key": "enable_wikimedia",
+                  "label": "Enable Wikimedia REST (Spoiler Opt-In)",
+                  "type": "toggle"
+                },
+                {
+                  "default": true,
+                  "description": "Looks up Wikipedia domain glossaries via api.wikimedia.org and resolves multilingual CC0 labels via www.wikidata.org. All candidates are quarantined in the Review Inbox.",
+                  "key": "enable_glossary",
+                  "label": "Enable Wikipedia Glossary (Terminology)",
+                  "type": "toggle"
+                },
+                {
+                  "default": false,
+                  "description": "Fetches structured cast and localized title metadata from api.themoviedb.org when a TMDB API key is provided.",
+                  "key": "enable_tmdb",
+                  "label": "Enable TMDB Metadata",
+                  "type": "toggle"
+                },
+                {
+                  "description": "Optional TMDB v3 API key or v4 Read Access Token.",
+                  "key": "tmdb_api_key",
+                  "label": "TMDB API Key",
+                  "required": false,
+                  "type": "secret"
+                },
+                {
+                  "default": 15,
+                  "description": "Maximum seconds to wait for each upstream API call.",
+                  "key": "request_timeout_seconds",
+                  "label": "Request Timeout (seconds)",
+                  "max": 60,
+                  "min": 3,
+                  "step": 1,
+                  "type": "integer"
+                }
+              ],
+              "id": "sources",
+              "title": "External Sources"
+            },
+            {
+              "description": "Optional dense vector embeddings for hybrid retrieval on large titles (> 30 Fact Cards). Completely optional; lexical and FTS5 retrieval always works offline.",
+              "fields": [
+                {
+                  "default": "none",
+                  "description": "Choose an allowlisted embedding API or leave disabled.",
+                  "key": "embed_provider",
+                  "label": "Embedding Provider",
+                  "options": [
+                    {
+                      "label": "Disabled (Lexical and FTS5 Only)",
+                      "value": "none"
+                    },
+                    {
+                      "label": "OpenAI Embeddings",
+                      "value": "openai"
+                    },
+                    {
+                      "label": "OpenRouter Embeddings",
+                      "value": "openrouter"
+                    },
+                    {
+                      "label": "Google Gemini Embeddings",
+                      "value": "gemini"
+                    }
+                  ],
+                  "type": "choice"
+                },
+                {
+                  "description": "API key for the selected embedding provider.",
+                  "key": "embed_api_key",
+                  "label": "Embedding API Key",
+                  "required": false,
+                  "type": "secret"
+                },
+                {
+                  "default": "",
+                  "description": "Optional model identifier (defaults to text-embedding-3-small or text-embedding-004).",
+                  "key": "embed_model",
+                  "label": "Embedding Model",
+                  "type": "text"
+                },
+                {
+                  "default": 512,
+                  "description": "Requested embedding dimensionality (64 to 3072).",
+                  "key": "embed_dimensions",
+                  "label": "Embedding Dimensions",
+                  "max": 3072,
+                  "min": 64,
+                  "step": 1,
+                  "type": "integer"
+                }
+              ],
+              "id": "embeddings",
+              "title": "Optional Semantic Embeddings"
+            }
+          ],
+          "slug": "context_sources",
+          "test_action": {
+            "label": "Test Enabled Sources",
+            "op": "test"
+          },
+          "title": "External Context Sources"
+        },
+        "settings_version": 1,
+        "source": {
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "plugins/context_sources",
+          "ref": "main",
+          "repo": "LavX/bazarr-plugin-catalog",
+          "type": "github"
+        },
+        "version": "1.0.0"
+      }
+    },
+    {
+      "manifest": {
+        "author": "FlareSolverr",
         "bundle_sha256": "fdf585bd3fb7bceb8c8479eab8bd93d5dcaef08c40f61415440024254247e3f9",
         "dependencies": {
           "requirements": []
         },
         "description": "Solves Cloudflare challenges for subtitle providers inside an isolated managed container.",
+        "docs_url": "https://lavx.github.io/bazarr/guides/managed-services.html",
         "endpoints": [],
         "files": {
           "README.md": "07241faa8b8267a3a16e1987b36bb854c6a76b79c9c9972c7db5cc66504e1744"
@@ -1494,6 +2994,7 @@
         "provides": [
           "flaresolverr.v1"
         ],
+        "repository": "https://github.com/FlareSolverr/FlareSolverr",
         "requires": [],
         "runtime": {
           "artifact": "oci",
@@ -1537,6 +3038,7 @@
     },
     {
       "manifest": {
+        "author": "LavX",
         "bundle_sha256": "9a08498532a4de22107d24b54682afa4c9a9285e6294dd605f70ca4b6df3b75f",
         "dependencies": {
           "requirements": [
@@ -1645,6 +3147,7 @@
         "python_tags": [
           "py3"
         ],
+        "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/google_translate",
         "runtime": {
           "artifact": "python",
           "process": "worker"
@@ -1662,7 +3165,718 @@
     },
     {
       "manifest": {
-        "bundle_sha256": "4d217cf6c0036a0ad9bdc42c895a7a6e658254f5dad82f0e90a532feff95ccea",
+        "author": "LavX",
+        "bundle_sha256": "642acbc1d70398af1ad58801fdffa4e66d448d29c590baf64df20fd102e30987",
+        "dependencies": {
+          "requirements": []
+        },
+        "description": "Safely remux external sidecar subtitles into MKV video containers using mkvmerge or ffmpeg with disk-space guards, container verification, and atomic swap.",
+        "endpoints": [],
+        "entry_class": "MkvRemuxPlugin",
+        "entry_module": "mkv_remux",
+        "files": {
+          "mkv_engine.py": "1dc2478afd4eee374ac603f7c12219192e4836ac46056a71ab216b06b28faa17",
+          "mkv_probe.py": "7620d872cb9535d5f51813008eeedd7fab25f0321917d8f40579750aaa632c97",
+          "mkv_remux.py": "734239249eeaf54981cb0eddcf8552c5ca03274297abcf47e4122a8b975a5ee5"
+        },
+        "id": "mkv_remux",
+        "kind": "post_processor",
+        "kind_api": "bazarr.post_processor.v1",
+        "min_host_version": "2.8.3",
+        "name": "MKV Subtitle Remux",
+        "permissions": [
+          "binaries",
+          "media_read",
+          "media_write"
+        ],
+        "platforms": [
+          "any"
+        ],
+        "provides": [
+          "subtitle.mkv_remux.v1"
+        ],
+        "python_tags": [
+          "py3"
+        ],
+        "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/mkv_remux",
+        "requires": [
+          "host.subtitles.v1"
+        ],
+        "runtime": {
+          "artifact": "python",
+          "process": "worker"
+        },
+        "schema_version": 2,
+        "settings": {
+          "fields": [
+            {
+              "choices": [
+                {
+                  "label": "Auto (prefer mkvmerge, fall back to ffmpeg)",
+                  "value": "auto"
+                },
+                {
+                  "label": "mkvmerge (MKVToolNix)",
+                  "value": "mkvmerge"
+                },
+                {
+                  "label": "ffmpeg (with ffprobe)",
+                  "value": "ffmpeg"
+                }
+              ],
+              "default": "auto",
+              "description": "Preferred muxer backend used to inspect and remux MKV containers.",
+              "key": "engine_preference",
+              "label": "Muxer Engine",
+              "type": "choice"
+            },
+            {
+              "default": "mkvmerge",
+              "description": "Executable name on PATH (default: mkvmerge) or full path to mkvmerge.",
+              "key": "mkvmerge_path",
+              "label": "mkvmerge Path",
+              "type": "text"
+            },
+            {
+              "default": "ffmpeg",
+              "description": "Executable name on PATH (default: ffmpeg) or full path to ffmpeg. ffprobe is resolved alongside ffmpeg or on PATH.",
+              "key": "ffmpeg_path",
+              "label": "ffmpeg Path",
+              "type": "text"
+            },
+            {
+              "default": 600,
+              "description": "Maximum duration in seconds allowed for a single MKV remux operation.",
+              "key": "timeout_seconds",
+              "label": "Remux Timeout (seconds)",
+              "max": 7200,
+              "min": 30,
+              "type": "integer"
+            },
+            {
+              "choices": [
+                {
+                  "label": "Skip if matching track exists",
+                  "value": "skip"
+                },
+                {
+                  "label": "Replace existing matching track",
+                  "value": "replace"
+                },
+                {
+                  "label": "Append alongside existing tracks",
+                  "value": "append"
+                }
+              ],
+              "default": "skip",
+              "description": "Behavior when the MKV already contains an embedded subtitle with the same language, forced, and hearing-impaired flags.",
+              "key": "duplicate_policy",
+              "label": "Duplicate Track Policy",
+              "type": "choice"
+            },
+            {
+              "default": false,
+              "description": "Mark the newly embedded subtitle track as the Matroska default subtitle track.",
+              "key": "mark_as_default",
+              "label": "Set Default Track Flag",
+              "type": "toggle"
+            },
+            {
+              "default": "",
+              "description": "Optional track title for embedded subtitles. Supports {lang}, {lang_iso}, {forced}, and {hi} placeholders.",
+              "key": "track_title",
+              "label": "Track Title",
+              "type": "text"
+            },
+            {
+              "default": false,
+              "description": "Delete the external sidecar subtitle file after the remuxed MKV has been verified and atomically swapped. Disabled by default to preserve Bazarr sidecar tracking and avoid unexpected Sonarr/Radarr file-size or hash mismatches.",
+              "key": "remove_sidecar",
+              "label": "Remove Sidecar Subtitle After Remux",
+              "type": "toggle"
+            },
+            {
+              "default": 64,
+              "description": "Minimum extra free disk space in MiB required in the target folder beyond the full MKV and subtitle copy size.",
+              "key": "min_free_margin_mb",
+              "label": "Minimum Free Space Margin (MiB)",
+              "max": 4096,
+              "min": 16,
+              "type": "integer"
+            },
+            {
+              "default": 5.0,
+              "description": "Extra free disk space percentage of the MKV size required before remuxing. The larger of MiB and percentage margins is enforced.",
+              "key": "free_margin_percent",
+              "label": "Free Space Margin (%)",
+              "max": 50.0,
+              "min": 0.0,
+              "type": "number"
+            },
+            {
+              "default": false,
+              "description": "Automatically remux sidecar subtitles into their parent MKV after download or upgrade.",
+              "key": "auto_run_on_download",
+              "label": "Run Automatically on Download",
+              "type": "toggle"
+            },
+            {
+              "default": "",
+              "description": "Optional comma-separated language codes to remux automatically. Leave blank for all languages.",
+              "key": "auto_run_languages",
+              "label": "Languages",
+              "type": "text"
+            },
+            {
+              "default": "",
+              "description": "Optional comma-separated media types (episode, movie, sports, source). Leave blank for all.",
+              "key": "auto_run_media_types",
+              "label": "Media Types",
+              "type": "text"
+            },
+            {
+              "default": 0,
+              "description": "Minimum subtitle score (0 to 100) eligible for automatic remux.",
+              "key": "auto_run_min_score",
+              "label": "Minimum Score",
+              "max": 100,
+              "min": 0,
+              "type": "integer"
+            },
+            {
+              "default": 100,
+              "description": "Maximum subtitle score (0 to 100) eligible for automatic remux.",
+              "key": "auto_run_max_score",
+              "label": "Maximum Score",
+              "max": 100,
+              "min": 0,
+              "type": "integer"
+            },
+            {
+              "default": false,
+              "description": "Skip subtitles created by generated-subtitle or auto-translation providers.",
+              "key": "auto_run_skip_generated",
+              "label": "Skip Generated Subtitles",
+              "type": "toggle"
+            },
+            {
+              "default": false,
+              "description": "Skip subtitles downloaded manually by a user.",
+              "key": "auto_run_skip_manual",
+              "label": "Skip Manual Downloads",
+              "type": "toggle"
+            },
+            {
+              "default": false,
+              "description": "Skip subtitles downloaded as upgrades over an existing subtitle.",
+              "key": "auto_run_skip_upgrade",
+              "label": "Skip Upgrades",
+              "type": "toggle"
+            }
+          ]
+        },
+        "settings_page": {
+          "description": "Embed sidecar subtitles into MKV video containers without re-encoding video or audio streams.",
+          "sections": [
+            {
+              "description": "Choose which muxing tool to use and configure binary paths and timeouts.",
+              "fields": [
+                {
+                  "default": "auto",
+                  "description": "Auto uses mkvmerge when installed and falls back to ffmpeg with ffprobe.",
+                  "key": "engine_preference",
+                  "label": "Muxer Engine",
+                  "options": [
+                    {
+                      "description": "Prefer mkvmerge when installed; otherwise fall back to ffmpeg and ffprobe.",
+                      "label": "Auto (prefer mkvmerge, fall back to ffmpeg)",
+                      "value": "auto"
+                    },
+                    {
+                      "description": "Require MKVToolNix mkvmerge for probing and remuxing.",
+                      "label": "mkvmerge (MKVToolNix)",
+                      "value": "mkvmerge"
+                    },
+                    {
+                      "description": "Use ffmpeg for stream-copy Matroska muxing and ffprobe for verification.",
+                      "label": "ffmpeg (with ffprobe)",
+                      "value": "ffmpeg"
+                    }
+                  ],
+                  "required": true,
+                  "type": "choice"
+                },
+                {
+                  "default": "mkvmerge",
+                  "description": "Executable name on PATH (default: mkvmerge) or full path to mkvmerge.",
+                  "executable_names": [
+                    "mkvmerge",
+                    "mkvmerge.exe"
+                  ],
+                  "grant": "executable",
+                  "key": "mkvmerge_path",
+                  "label": "mkvmerge Path",
+                  "type": "text",
+                  "visible_when": {
+                    "engine_preference": [
+                      "auto",
+                      "mkvmerge"
+                    ]
+                  }
+                },
+                {
+                  "companion_names": [
+                    "ffprobe",
+                    "ffprobe.exe"
+                  ],
+                  "default": "ffmpeg",
+                  "description": "Executable name on PATH (default: ffmpeg) or full path to ffmpeg. ffprobe is resolved alongside ffmpeg or on PATH.",
+                  "executable_names": [
+                    "ffmpeg",
+                    "ffmpeg.exe"
+                  ],
+                  "grant": "executable",
+                  "key": "ffmpeg_path",
+                  "label": "ffmpeg Path",
+                  "type": "text",
+                  "visible_when": {
+                    "engine_preference": [
+                      "auto",
+                      "ffmpeg"
+                    ]
+                  }
+                },
+                {
+                  "default": 600,
+                  "description": "Maximum duration in seconds allowed for a single MKV remux operation.",
+                  "key": "timeout_seconds",
+                  "label": "Remux Timeout (seconds)",
+                  "max": 7200,
+                  "min": 30,
+                  "step": 30,
+                  "type": "integer"
+                }
+              ],
+              "id": "engine",
+              "title": "Muxer Engine and Paths"
+            },
+            {
+              "description": "Control embedded track metadata, duplicate handling, and sidecar cleanup.",
+              "fields": [
+                {
+                  "default": "skip",
+                  "description": "How to handle an MKV that already contains an embedded subtitle matching the same language, forced, and hearing-impaired flags.",
+                  "key": "duplicate_policy",
+                  "label": "Duplicate Track Policy",
+                  "options": [
+                    {
+                      "description": "Leave the MKV untouched when a matching embedded track already exists.",
+                      "label": "Skip if matching track exists",
+                      "value": "skip"
+                    },
+                    {
+                      "description": "Remove matching embedded subtitle tracks and insert the new subtitle while keeping all other tracks.",
+                      "label": "Replace existing matching track",
+                      "value": "replace"
+                    },
+                    {
+                      "description": "Always add the new subtitle track alongside any existing embedded tracks.",
+                      "label": "Append alongside existing tracks",
+                      "value": "append"
+                    }
+                  ],
+                  "required": true,
+                  "type": "choice"
+                },
+                {
+                  "default": false,
+                  "description": "Set the Matroska default flag on the newly embedded subtitle track.",
+                  "key": "mark_as_default",
+                  "label": "Set Default Track Flag",
+                  "type": "toggle"
+                },
+                {
+                  "default": "",
+                  "description": "Optional track title applied to the embedded subtitle. Supports {lang}, {lang_iso}, {forced}, and {hi} placeholders.",
+                  "key": "track_title",
+                  "label": "Track Title",
+                  "max_length": 128,
+                  "placeholder": "{lang} {hi} {forced}",
+                  "type": "text"
+                },
+                {
+                  "default": false,
+                  "description": "Delete the external sidecar subtitle file after the remuxed MKV has been verified and atomically swapped. Note: remuxing changes the MKV file size and hash tracked by Sonarr/Radarr; keeping sidecars enabled (off) is safest for Bazarr tracking.",
+                  "key": "remove_sidecar",
+                  "label": "Remove Sidecar Subtitle After Remux",
+                  "type": "toggle"
+                }
+              ],
+              "id": "track_behavior",
+              "title": "Track Metadata and Sidecar Policy"
+            },
+            {
+              "description": "Guards checked before writing the hidden staging copy next to the MKV.",
+              "fields": [
+                {
+                  "default": 64,
+                  "description": "Minimum extra free disk space in MiB required beyond the full MKV and subtitle copy size.",
+                  "key": "min_free_margin_mb",
+                  "label": "Minimum Free Space Margin (MiB)",
+                  "max": 4096,
+                  "min": 16,
+                  "step": 16,
+                  "type": "integer"
+                },
+                {
+                  "default": 5.0,
+                  "description": "Extra free disk space percentage of the MKV size required before remuxing. The larger of MiB and percentage margins is enforced.",
+                  "key": "free_margin_percent",
+                  "label": "Free Space Margin (%)",
+                  "max": 50.0,
+                  "min": 0.0,
+                  "step": 1.0,
+                  "type": "number"
+                }
+              ],
+              "id": "safety",
+              "title": "Disk Space Guardrails"
+            },
+            {
+              "description": "Optionally remux sidecar subtitles into MKV files automatically after download or upgrade.",
+              "fields": [
+                {
+                  "default": false,
+                  "description": "Subscribe to subtitle download and upgrade events (runs after AI Subtitle Repair when both are active).",
+                  "key": "auto_run_on_download",
+                  "label": "Run Automatically on Download",
+                  "type": "toggle"
+                },
+                {
+                  "default": "",
+                  "description": "Comma-separated language codes (for example en, hu). Leave blank for all languages.",
+                  "key": "auto_run_languages",
+                  "label": "Languages",
+                  "placeholder": "en, hu",
+                  "type": "text",
+                  "visible_when": {
+                    "auto_run_on_download": true
+                  }
+                },
+                {
+                  "default": "",
+                  "description": "Comma-separated media types (episode, movie, sports, source). Leave blank for all.",
+                  "key": "auto_run_media_types",
+                  "label": "Media Types",
+                  "placeholder": "episode, movie",
+                  "type": "text",
+                  "visible_when": {
+                    "auto_run_on_download": true
+                  }
+                },
+                {
+                  "default": 0,
+                  "description": "Minimum subtitle score eligible for automatic remux.",
+                  "key": "auto_run_min_score",
+                  "label": "Minimum Score",
+                  "max": 100,
+                  "min": 0,
+                  "step": 1,
+                  "type": "integer",
+                  "visible_when": {
+                    "auto_run_on_download": true
+                  }
+                },
+                {
+                  "default": 100,
+                  "description": "Maximum subtitle score eligible for automatic remux.",
+                  "key": "auto_run_max_score",
+                  "label": "Maximum Score",
+                  "max": 100,
+                  "min": 0,
+                  "step": 1,
+                  "type": "integer",
+                  "visible_when": {
+                    "auto_run_on_download": true
+                  }
+                },
+                {
+                  "default": false,
+                  "description": "Skip generated subtitles and outputs marked to skip auto-translation.",
+                  "key": "auto_run_skip_generated",
+                  "label": "Skip Generated Subtitles",
+                  "type": "toggle",
+                  "visible_when": {
+                    "auto_run_on_download": true
+                  }
+                },
+                {
+                  "default": false,
+                  "description": "Skip subtitles downloaded manually.",
+                  "key": "auto_run_skip_manual",
+                  "label": "Skip Manual Downloads",
+                  "type": "toggle",
+                  "visible_when": {
+                    "auto_run_on_download": true
+                  }
+                },
+                {
+                  "default": false,
+                  "description": "Skip subtitles downloaded as upgrades.",
+                  "key": "auto_run_skip_upgrade",
+                  "label": "Skip Upgrades",
+                  "type": "toggle",
+                  "visible_when": {
+                    "auto_run_on_download": true
+                  }
+                }
+              ],
+              "id": "auto_run",
+              "title": "Automatic Post-Download"
+            }
+          ],
+          "slug": "mkv_remux",
+          "test_action": {
+            "label": "Test Muxer Binaries",
+            "op": "test"
+          },
+          "title": "MKV Subtitle Remux"
+        },
+        "settings_version": 1,
+        "source": {
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "plugins/mkv_remux",
+          "ref": "main",
+          "repo": "LavX/bazarr-plugin-catalog",
+          "type": "github"
+        },
+        "version": "0.1.1"
+      }
+    },
+    {
+      "manifest": {
+        "author": "LavX",
+        "bundle_sha256": "4274aacb3d5dac1d27648907d2e7ae2036abb2b294f1dcbd85882ab2f6830165",
+        "dependencies": {
+          "requirements": [
+            {
+              "hashes": [
+                "sha256:704d819265e5d1064d932968e9ee85fff2103ccc78c05b878c06943ba27b8507",
+                "sha256:824025655df929268bfe6b47ed91a00d14209a6f760847cf150be446829e1ce4",
+                "sha256:9c3e1ac3cd5d3329f4d38709ff4c21f0621bbe8779c094d6de8ec8347246fcdc",
+                "sha256:a0750f2156d53446caca85663d0b65d67214e1664b9050454a731ea1418d176a",
+                "sha256:a207eb88a18e30add597c366c1db7e79f48fc94084b8e7dbd0eefb95a645db12",
+                "sha256:ae2b8285d0b4eed24739c3ca9ec0fa424a0247489c01e1d5fe2815a599e11d33",
+                "sha256:c48960d420e90cf305cb1fde0d4e6082cc90512cda87a9acf0b6e04e91cf4abe",
+                "sha256:cc6eb7502facce90349b4097a26821af224aaa0ab36e78304711cdb544352882"
+              ],
+              "name": "numpy",
+              "version": "2.5.5"
+            },
+            {
+              "hashes": [
+                "sha256:c25bd038147951ba3a89efe9ec12cc7d2116cb6f311ff8af84ade398a8bc0616"
+              ],
+              "name": "py3langid",
+              "version": "0.4.0"
+            }
+          ]
+        },
+        "description": "Finds subtitles in the wrong language, with broken characters, that end early or that are out of time, and offers to fix each one.",
+        "endpoints": [],
+        "entry_class": "SubtitleCheckPlugin",
+        "entry_module": "subtitle_check",
+        "files": {
+          "sc_store.py": "d0901c20bc135ac476dcee4f87e3241a4266400b3c33ad2e10c7900df316f913",
+          "sc_text.py": "833a618bdea855b3f23152f0aef7689375c329c61f832ca62a218904e602a7d4",
+          "sc_timing.py": "20d6555055d83c89b9bfdb30686a71fe3b3c2f68f7467a612c77776c46a15499",
+          "subtitle_check.py": "f7dd91d4b06b9e616afa72add3c87f7deb71fb9583966a3ecb5595d33067f649",
+          "ui/app.js": "bc13e93eaf1a27b60d425dfb09568f3ef57d8dd8f43b175dd88760cf12565f53",
+          "ui/index.html": "18a0ad2251bdcadb71e4e3655958dbc9db6ec3faee8d70d759f769ce2a4728c4",
+          "ui/styles.css": "fe71d0626ecc7dc8417477f308fd686492c91e62543eba8a3583782dde0e2307"
+        },
+        "id": "subtitle_check",
+        "kind": "extension",
+        "kind_api": "bazarr.extension.v1",
+        "min_host_version": "2.8.3",
+        "min_sdk_version": "0.3.0",
+        "name": "Subtitle Check",
+        "permissions": [
+          "data_dir"
+        ],
+        "platforms": [
+          "any"
+        ],
+        "provides": [
+          "subtitle.check.v1"
+        ],
+        "python_tags": [
+          "py3"
+        ],
+        "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/subtitle_check",
+        "requires": [
+          "host.jobs.v1",
+          "host.media.v1",
+          "host.plugins.v1",
+          "host.subtitles.v1"
+        ],
+        "runtime": {
+          "artifact": "python",
+          "process": "worker"
+        },
+        "schema_version": 2,
+        "settings": {
+          "fields": [
+            {
+              "default": true,
+              "description": "Check every new or upgraded subtitle when it arrives, after other plugins have changed it.",
+              "key": "check_new",
+              "label": "Check new subtitles",
+              "type": "toggle"
+            },
+            {
+              "default": true,
+              "description": "Compare the subtitle with the sound of the video. Takes about as long as a normal sync.",
+              "key": "check_timing",
+              "label": "Check the timing",
+              "type": "toggle"
+            },
+            {
+              "default": 1.0,
+              "description": "In seconds.",
+              "key": "timing_limit",
+              "label": "Report when off by more than",
+              "max": 10,
+              "min": 0.3,
+              "type": "number"
+            },
+            {
+              "default": false,
+              "description": "At 3:30. Reads new and changed subtitles, then checks the timing of some of them.",
+              "key": "nightly",
+              "label": "Check the library every night",
+              "type": "toggle"
+            },
+            {
+              "default": 50,
+              "description": "How many subtitles one library check compares with the sound. The next run continues with the rest.",
+              "key": "nightly_timing",
+              "label": "Timing checks per run",
+              "max": 1000,
+              "min": 0,
+              "type": "integer"
+            },
+            {
+              "default": false,
+              "description": "Resync a subtitle when two sync engines agree on how late it is. Replace it when it has the wrong language, broken characters or ends early. Each file gets one attempt, and the old file is kept as a backup.",
+              "key": "auto_fix",
+              "label": "Fix automatically",
+              "type": "toggle"
+            }
+          ]
+        },
+        "settings_page": {
+          "description": "Results are on the Subtitle Check page in the sidebar.",
+          "sections": [
+            {
+              "fields": [
+                {
+                  "default": true,
+                  "description": "Check every new or upgraded subtitle when it arrives, after other plugins have changed it.",
+                  "key": "check_new",
+                  "label": "Check new subtitles",
+                  "type": "toggle"
+                },
+                {
+                  "default": true,
+                  "description": "Compare the subtitle with the sound of the video. Takes about as long as a normal sync.",
+                  "key": "check_timing",
+                  "label": "Check the timing",
+                  "type": "toggle"
+                },
+                {
+                  "default": 1.0,
+                  "description": "In seconds.",
+                  "key": "timing_limit",
+                  "label": "Report when off by more than",
+                  "max": 10,
+                  "min": 0.3,
+                  "step": 0.1,
+                  "type": "number"
+                }
+              ],
+              "id": "checks",
+              "title": "What to check"
+            },
+            {
+              "fields": [
+                {
+                  "default": false,
+                  "description": "At 3:30. Reads new and changed subtitles, then checks the timing of some of them.",
+                  "key": "nightly",
+                  "label": "Check the library every night",
+                  "type": "toggle"
+                },
+                {
+                  "default": 50,
+                  "description": "How many subtitles one library check compares with the sound. The next run continues with the rest.",
+                  "key": "nightly_timing",
+                  "label": "Timing checks per run",
+                  "max": 1000,
+                  "min": 0,
+                  "step": 10,
+                  "type": "integer"
+                }
+              ],
+              "id": "library",
+              "title": "Library"
+            },
+            {
+              "fields": [
+                {
+                  "default": false,
+                  "description": "Resync a subtitle when two sync engines agree on how late it is. Replace it when it has the wrong language, broken characters or ends early. Each file gets one attempt, and the old file is kept as a backup.",
+                  "key": "auto_fix",
+                  "label": "Fix automatically",
+                  "type": "toggle"
+                }
+              ],
+              "id": "fixing",
+              "title": "Fixing"
+            }
+          ],
+          "slug": "subtitle_check",
+          "test_action": {
+            "label": "See what can be checked",
+            "op": "test"
+          },
+          "title": "Subtitle Check"
+        },
+        "settings_version": 1,
+        "source": {
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "plugins/subtitle_check",
+          "ref": "main",
+          "repo": "LavX/bazarr-plugin-catalog",
+          "type": "github"
+        },
+        "ui": {
+          "entry": "ui/index.html",
+          "pages": [
+            {
+              "icon": "list",
+              "id": "results",
+              "label": "Subtitle Check"
+            }
+          ]
+        },
+        "version": "0.1.0"
+      }
+    },
+    {
+      "manifest": {
+        "author": "LavX",
+        "bundle_sha256": "3b8375bc657af1af451060bf79156965ce51f9abd9456353c4893ebc1b57bbca",
         "dependencies": {
           "requirements": [
             {
@@ -1786,7 +4000,7 @@
         "entry_class": "WhisperPlugin",
         "entry_module": "whisper",
         "files": {
-          "whisper.py": "ab088343c48a4449a2c96170cfdf8b975f3d805064ada6e22c6bb43a5036909b"
+          "whisper.py": "7b285a5453d1ae2e357428bfbbfa36b34b49683f9e369e5d41fc25aa68964224"
         },
         "id": "whisper",
         "kind": "transcriber",
@@ -1811,6 +4025,7 @@
           "cp314",
           "cp315"
         ],
+        "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/whisper",
         "requires": [],
         "runtime": {
           "artifact": "python",
@@ -2457,16 +4672,18 @@
           "repo": "LavX/bazarr-plugin-catalog",
           "type": "github"
         },
-        "version": "2.4.2"
+        "version": "2.5.0"
       }
     },
     {
       "manifest": {
+        "author": "LavX",
         "bundle_sha256": "e7721b32fb82a641dbe1a163dbe6f9ce487d307bad2446d8ccaea55c25c1a05a",
         "dependencies": {
           "requirements": []
         },
         "description": "Extends WhisperAI with GPU acceleration via Faster-Whisper (Large-v3-Turbo and Large-v3) and Silero VAD on NVIDIA GPUs (CUDA) inside an isolated managed container (~8.6 GB image; models auto-download into persistent cache).",
+        "docs_url": "https://lavx.github.io/bazarr/guides/managed-services.html",
         "endpoints": [],
         "extends": {
           "capability": "whisper.transcriber.v1",
@@ -2492,6 +4709,7 @@
           "whisper_gpu.v1",
           "whisper_gpu_cuda.v1"
         ],
+        "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/whisper_gpu_cuda",
         "requires": [],
         "runtime": {
           "artifact": "oci",
@@ -2537,11 +4755,13 @@
     },
     {
       "manifest": {
+        "author": "LavX",
         "bundle_sha256": "db19e43a1d5c0d90cb6813337e93a1b119f7c253b075ddcc0b0d12de142661f2",
         "dependencies": {
           "requirements": []
         },
         "description": "Extends WhisperAI with GPU acceleration via transcribe.cpp Vulkan GGUF models (Whisper Large-v3-Turbo and Parakeet TDT v3) and Silero VAD on AMD and Intel GPUs (/dev/dri) inside an isolated managed container (~14.5 GB image; models auto-download into persistent cache).",
+        "docs_url": "https://lavx.github.io/bazarr/guides/managed-services.html",
         "endpoints": [],
         "extends": {
           "capability": "whisper.transcriber.v1",
@@ -2566,6 +4786,7 @@
           "whisper_gpu.v1",
           "whisper_gpu_vulkan.v1"
         ],
+        "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/whisper_gpu_vulkan",
         "requires": [],
         "runtime": {
           "artifact": "oci",
@@ -2608,10 +4829,236 @@
         },
         "version": "0.10.1"
       }
+    },
+    {
+      "manifest": {
+        "author": "LavX",
+        "bundle_sha256": "b4d93684ccd5212ba6df64e7c41f95efccf22738e911f7dfc98791180fa1747f",
+        "dependencies": {
+          "requirements": []
+        },
+        "description": "Define and run multi-step subtitle pipelines with conditional gates, fallback branches, scheduled sweeps, event triggers, and authenticated inbound webhooks.",
+        "endpoints": [],
+        "entry_class": "WorkflowPlugin",
+        "entry_module": "workflow",
+        "files": {
+          "ui/app.js": "2911f67421abf7804eac5f0c62c1ec7c8c14f35511e3e0f001a06ea6a93402ab",
+          "ui/graph.js": "01ea956c66c5d9ba86b396a2b8ca2204cc5730543ee81ed863f917c0cd5d93bf",
+          "ui/index.html": "8e9804692f7e02021750e0ecb82d26a2d65370a4c42d83cb684bb04ec2c51e43",
+          "ui/inspector.js": "986f9aa487cef6b97475ffd1c3d6bcf45f3c5f0accaf203001f803bcd9ed24e7",
+          "ui/styles.css": "b659975e93a52aad4e88ba6b25f2964c7cd400a0ddbb3ec9eba6b1bdeae99345",
+          "workflow.py": "2672b0f02183e7b2a03e4f91637e74eca8b58b9797b1de74d297879e4220b3ec",
+          "workflow_lib/__init__.py": "d0172475a3ad71a2b026be26b8b71427c50b3aee37a29c9630d88bf2afdc6d0c",
+          "workflow_lib/executor.py": "531b2fa3e89af6c3562e4189ba4171cbaf0097ebb8a4cf4004b39c6a6f36e856",
+          "workflow_lib/presets.py": "db16e1432da9a91a0cf0408bc60fbfca468a6f736b66ffdbd9c4f2a105c2bf15",
+          "workflow_lib/schema.py": "4ea52edb98a17b8ec6e925721a1f3df5772db78d7e4f29bbf3fd89602f176a35",
+          "workflow_lib/state.py": "9fb88f9862f2b09cd3b20c1646b95726ffd114b18f8a0b15c180b6cd0f12a371"
+        },
+        "id": "workflow",
+        "kind": "workflow",
+        "kind_api": "bazarr.workflow.v1",
+        "min_host_version": "2.8.3",
+        "name": "Subtitle Workflows",
+        "permissions": [
+          "data_dir"
+        ],
+        "platforms": [
+          "any"
+        ],
+        "provides": [
+          "workflow.v1"
+        ],
+        "python_tags": [
+          "py3"
+        ],
+        "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/workflow",
+        "requires": [
+          "host.media.v1",
+          "host.subtitles.v1",
+          "host.plugins.v1",
+          "host.jobs.v1"
+        ],
+        "runtime": {
+          "artifact": "python",
+          "process": "worker"
+        },
+        "schema_version": 2,
+        "settings": {
+          "fields": [
+            {
+              "default": "[]",
+              "description": "JSON array of workflow definitions.",
+              "key": "workflows_json",
+              "label": "Workflows (JSON)",
+              "type": "text"
+            },
+            {
+              "choices": [
+                {
+                  "label": "Transcribe, Repair, and Translate",
+                  "value": "transcribe_repair_translate"
+                },
+                {
+                  "label": "Sync and Repair",
+                  "value": "sync_repair"
+                },
+                {
+                  "label": "Repair and Translate",
+                  "value": "repair_translate"
+                },
+                {
+                  "label": "Search (with Transcribe Fallback) and Repair",
+                  "value": "search_repair"
+                }
+              ],
+              "default": "transcribe_repair_translate",
+              "description": "Built-in workflow template inserted by the Add Preset button.",
+              "key": "preset_to_add",
+              "label": "Preset Template",
+              "type": "choice"
+            },
+            {
+              "description": "Optional HMAC-SHA256 signing secret checked by Bazarr+ for webhook triggers with require_signature enabled. Never sent to the plugin worker.",
+              "key": "webhook_secret",
+              "label": "Webhook Signing Secret",
+              "required": false,
+              "secret": true,
+              "type": "secret"
+            }
+          ]
+        },
+        "settings_page": {
+          "actions": [
+            {
+              "description": "Append the selected preset template to the workflow definitions JSON.",
+              "heavy": false,
+              "id": "add_preset",
+              "label": "Add Preset",
+              "network": false,
+              "op": "run_action",
+              "params": {
+                "action": "add_preset"
+              },
+              "result_field": "workflows_json",
+              "section": "workflows"
+            },
+            {
+              "description": "Validate every workflow definition, DAG edge, schedule, and trigger without saving.",
+              "heavy": false,
+              "id": "validate_all",
+              "label": "Validate All",
+              "network": false,
+              "op": "run_action",
+              "params": {
+                "action": "validate_all"
+              },
+              "section": "workflows"
+            },
+            {
+              "description": "Show the resolved topological execution plan and check live plugin availability.",
+              "heavy": false,
+              "id": "dry_run_plan",
+              "label": "Dry Run Plan",
+              "network": false,
+              "op": "run_action",
+              "params": {
+                "action": "dry_run_plan"
+              },
+              "section": "workflows"
+            }
+          ],
+          "description": "Configure composable multi-step subtitle pipelines, scheduled sweeps, event triggers, and inbound webhooks.",
+          "sections": [
+            {
+              "description": "Store up to 32 workflow definitions with up to 12 steps and 8 triggers each.",
+              "fields": [
+                {
+                  "default": "transcribe_repair_translate",
+                  "description": "Choose a starter pipeline template and click Add Preset to append it below.",
+                  "key": "preset_to_add",
+                  "label": "Preset Template",
+                  "options": [
+                    {
+                      "description": "Transcribe audio, run AI repair on the transcript, then translate when needed.",
+                      "label": "Transcribe, Repair, and Translate",
+                      "value": "transcribe_repair_translate"
+                    },
+                    {
+                      "description": "Synchronize an existing subtitle to the video, then run formatting and timing repair.",
+                      "label": "Sync and Repair",
+                      "value": "sync_repair"
+                    },
+                    {
+                      "description": "Repair an existing subtitle, then translate it to the requested language.",
+                      "label": "Repair and Translate",
+                      "value": "repair_translate"
+                    },
+                    {
+                      "description": "Search regular subtitle providers, fall back to transcription if none match, then repair.",
+                      "label": "Search (with Transcribe Fallback) and Repair",
+                      "value": "search_repair"
+                    }
+                  ],
+                  "type": "choice"
+                },
+                {
+                  "default": "[]",
+                  "description": "JSON array defining workflows, matching rules, steps, optional scheduled task, and triggers.",
+                  "key": "workflows_json",
+                  "label": "Workflows (JSON)",
+                  "max_length": 65536,
+                  "placeholder": "[]",
+                  "type": "textarea"
+                }
+              ],
+              "id": "workflows",
+              "title": "Workflow Definitions"
+            },
+            {
+              "description": "Used by the host to verify X-Bazarr-Signature-256 HMAC signatures on inbound webhooks.",
+              "fields": [
+                {
+                  "description": "Optional HMAC-SHA256 secret kept strictly inside Bazarr+. The workflow worker never reads or receives this value.",
+                  "host_only": true,
+                  "key": "webhook_secret",
+                  "label": "Webhook Signing Secret (Optional)",
+                  "placeholder": "Shared HMAC signing secret",
+                  "type": "secret"
+                }
+              ],
+              "id": "webhooks",
+              "title": "Inbound Webhooks"
+            }
+          ],
+          "slug": "workflow",
+          "test_action": {
+            "label": "Test Workflows",
+            "op": "test"
+          },
+          "title": "Subtitle Workflows"
+        },
+        "settings_version": 1,
+        "source": {
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "plugins/workflow",
+          "ref": "main",
+          "repo": "LavX/bazarr-plugin-catalog",
+          "type": "github"
+        },
+        "ui": {
+          "entry": "ui/index.html",
+          "settings_panel": {
+            "entry": "ui/index.html",
+            "full_bleed": true,
+            "label": "Subtitle Workflows"
+          }
+        },
+        "version": "0.1.3"
+      }
     }
   ],
   "providers": [],
   "schema_version": 2,
-  "signed_version": 1797329435,
-  "source_commit": "935238b3204c5198c0f7d054ed824aab98d12e3b"
+  "signed_version": 1798550522,
+  "source_commit": "aa92f987b947e1c24f17e91136a63ac61086fb48"
 }

@@ -2518,8 +2518,6 @@ class LocalWhisperEngine:
             kwargs["language"] = ""
         if initial_prompt:
             kwargs["initial_prompt"] = initial_prompt
-        else:
-            kwargs["initial_prompt"] = None
         if temperature is not None:
             kwargs["temperature"] = float(temperature)
         if vad_path is not None:

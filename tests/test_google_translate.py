@@ -1496,12 +1496,14 @@ class ManifestTests(unittest.TestCase):
     def test_ci_installs_the_locked_closure_and_the_sdk_tag(self):
         workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
         self.assertIn("plugins/google_translate/plugin.json", workflow)
+        self.assertIn("plugins/ai_repair/plugin.json", workflow)
         self.assertIn("['dependencies']['requirements']", workflow)
         self.assertIn("--no-index --find-links plugins/google_translate/wheels --require-hashes", workflow)
         self.assertIn("-r tests/requirements-google-translate.txt", workflow)
+        self.assertIn("scripts/run_tests.py", workflow)
         tests = TEST_REQUIREMENTS.read_text(encoding="utf-8").splitlines()
         self.assertIn(
-            "bazarr-plugin-sdk @ git+https://github.com/LavX/bazarr-plugin-sdk@cbd544e50a19c1b6cf322bbf30a3beea22308bf7", tests
+            "bazarr-plugin-sdk @ git+https://github.com/LavX/bazarr-plugin-sdk@f13caa9103d5c6c7af04e4fb90a796fa6f55d362", tests
         )
 
     def test_requests_and_urllib3_are_pinned_to_ranges_the_lock_satisfies(self):

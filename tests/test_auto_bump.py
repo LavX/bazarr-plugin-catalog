@@ -94,6 +94,12 @@ class AutoBumpTests(unittest.TestCase):
                         "connection": [
                             {"key": "model", "type": "live_choice", "default": "google/gemini-2.5-flash-lite"},
                             {"key": "routing", "type": "choice", "choices": [{"value": "smartfast", "label": "smartfast"}]},
+                            {
+                                "key": "smart_fast",
+                                "type": "choice",
+                                "show_when": {"field": "routing", "equals": "smartfast"},
+                                "choices": [{"value": "balanced", "label": "Balanced"}],
+                            },
                             {"key": "provider_order", "type": "orderable_list"},
                         ],
                     }
@@ -116,6 +122,7 @@ class AutoBumpTests(unittest.TestCase):
         self.assertEqual(pin["hashes"], [f"sha256:{new_whl_sha}"])
         fields = {f["key"]: f for f in manifest["settings"]["backend_types"]["openrouter"]["fields"]}
         self.assertEqual(fields["model"]["type"], "options")
+        self.assertEqual(fields["smart_fast"]["show_if"], {"equals": "smartfast", "key": "routing"})
         self.assertEqual(fields["provider_order"]["type"], "list")
         self.assertEqual(fields["provider_order"]["forbidden_if"], {"equals": "smartfast", "key": "routing"})
         cli.validate_catalog(root)

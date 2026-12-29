@@ -1,4 +1,5 @@
 {
+  "author": "LavX",
   "bundle_sha256": "e3ccd1c706c6335685cc20a3817e837ee2e96efe7703e9278b8cd5b321925091",
   "dependencies": {
     "requirements": [
@@ -60,10 +61,10 @@
       },
       {
         "hashes": [
-          "sha256:8926327225756b6852bd915c121fc5c5dbf9bc7668049c4f2234ac2feb4fde8a"
+          "sha256:dd89269e8d717b1cd61252c4186208606e0115e58d82cee224b44dc99420fb91"
         ],
         "name": "lavx-ai-subtitle-translator",
-        "version": "2.4.0"
+        "version": "2.6.0"
       },
       {
         "hashes": [
@@ -137,6 +138,7 @@
     ]
   },
   "description": "Translate subtitles with Claude (Anthropic), OpenRouter, Google Gemini, OpenAI-compatible servers, or managed AI CLI harnesses.",
+  "docs_url": "https://lavx.github.io/bazarr/guides/ai-translation.html",
   "endpoints": [
     "https://api.anthropic.com:443",
     "https://generativelanguage.googleapis.com:443",
@@ -165,11 +167,15 @@
     "macos-x86_64",
     "windows-x86_64"
   ],
+  "provides": [
+    "ai_translator.backend.v1"
+  ],
   "python_tags": [
     "cp313",
     "cp314",
     "cp315"
   ],
+  "repository": "https://github.com/LavX/ai-subtitle-translator",
   "runtime": {
     "artifact": "python",
     "process": "worker"
@@ -609,6 +615,21 @@
           },
           {
             "choices": [],
+            "default": 0,
+            "destination": false,
+            "group": null,
+            "help": "0 sends no budget and uses the model's published output ceiling. Set a positive limit to cap worst-case holds or use unlisted priced models.",
+            "help_url": null,
+            "key": "max_tokens",
+            "label": "Output budget per request",
+            "max": 200000,
+            "min": 0,
+            "required": false,
+            "secret": false,
+            "type": "integer"
+          },
+          {
+            "choices": [],
             "default": 0.0,
             "destination": false,
             "group": null,
@@ -823,7 +844,7 @@
             "default": null,
             "destination": true,
             "group": null,
-            "help": "Inside a container, localhost is the container itself: for a server on your machine use its LAN address or host.docker.internal.",
+            "help": "Inside a container, localhost is the container itself: for a server on your machine use its LAN address or host.docker.internal. Under a spend cap, local presets reached via Docker Compose or LAN hostnames require localhost or an explicit local IP literal for automatic zero-cost model overrides; otherwise use the configured model with explicit prices.",
             "help_url": null,
             "key": "base_url",
             "label": "Server address",
@@ -1073,7 +1094,7 @@
           },
           {
             "choices": [],
-            "default": "google/gemini-2.5-flash-lite",
+            "default": "deepseek/deepseek-v4.1-flash-1214",
             "destination": false,
             "group": null,
             "help": null,
@@ -1128,7 +1149,7 @@
                 "value": "xhigh"
               }
             ],
-            "default": "disabled",
+            "default": "low",
             "destination": false,
             "group": null,
             "help": null,
@@ -1172,7 +1193,7 @@
                 "value": "smartfast"
               }
             ],
-            "default": "throughput",
+            "default": "smartfast",
             "destination": false,
             "group": null,
             "help": null,
@@ -1200,7 +1221,7 @@
             "secret": false,
             "show_if": {
               "equals": "smartfast",
-              "field": "routing"
+              "key": "routing"
             },
             "type": "text"
           },
@@ -1387,5 +1408,5 @@
     "repo": "LavX/bazarr-plugin-catalog",
     "type": "github"
   },
-  "version": "2.4.0"
+  "version": "2.6.0"
 }

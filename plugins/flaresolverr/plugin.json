@@ -1,9 +1,11 @@
 {
+  "author": "FlareSolverr",
   "bundle_sha256": "fdf585bd3fb7bceb8c8479eab8bd93d5dcaef08c40f61415440024254247e3f9",
   "dependencies": {
     "requirements": []
   },
   "description": "Solves Cloudflare challenges for subtitle providers inside an isolated managed container.",
+  "docs_url": "https://lavx.github.io/bazarr/guides/managed-services.html",
   "endpoints": [],
   "files": {
     "README.md": "07241faa8b8267a3a16e1987b36bb854c6a76b79c9c9972c7db5cc66504e1744"
@@ -26,6 +28,7 @@
   "provides": [
     "flaresolverr.v1"
   ],
+  "repository": "https://github.com/FlareSolverr/FlareSolverr",
   "requires": [],
   "runtime": {
     "artifact": "oci",

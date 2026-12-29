@@ -34,15 +34,27 @@ jobs:
       - name: Install plugin test dependencies
         # The translator plugin's tests run against the closure its manifest locks, installed from the
         # wheels baked into its bundle with the locked hashes and no index, plus the plugin SDK: a
-        # release of LavX/bazarr-plugin-sdk (tag v0.1.0, pinned here by its commit), which is not on PyPI.
+        # release of LavX/bazarr-plugin-sdk (tag v0.3.0, pinned here by its commit), which is not on PyPI,
+        # and locked plugin test dependencies (numpy, pysubs2) installed with their manifest hashes.
         run: |
           python3 -c "import json;[print(r['name'] + '==' + r['version'] + ' ' + ' '.join('--hash=' + h for h in r['hashes'])) for r in json.load(open('plugins/google_translate/plugin.json'))['dependencies']['requirements']]" > "$RUNNER_TEMP/google-translate-closure.txt"
           python3 -m pip install --quiet --no-index --find-links plugins/google_translate/wheels --require-hashes --only-binary=:all: -r "$RUNNER_TEMP/google-translate-closure.txt"
           python3 -m pip install --quiet -r tests/requirements-google-translate.txt
           python3 -c "import json;[print(r['name'] + '==' + r['version'] + ' ' + ' '.join('--hash=' + h for h in r['hashes'])) for r in json.load(open('plugins/whisper/plugin.json'))['dependencies']['requirements'] if r['name'] == 'numpy']" > "$RUNNER_TEMP/whisper-test-deps.txt"
           python3 -m pip install --quiet --require-hashes --only-binary=:all: -r "$RUNNER_TEMP/whisper-test-deps.txt"
+          python3 -c "import json;[print(r['name'] + '==' + r['version'] + ' ' + ' '.join('--hash=' + h for h in r['hashes'])) for r in json.load(open('plugins/ai_repair/plugin.json'))['dependencies']['requirements'] if r['name'] == 'pysubs2']" > "$RUNNER_TEMP/ai-repair-test-deps.txt"
+          python3 -m pip install --quiet --require-hashes --only-binary=:all: -r "$RUNNER_TEMP/ai-repair-test-deps.txt"
+      - name: Install system test dependencies (ffmpeg)
+        # plugins/mkv_remux E2E tests exercise real ffmpeg/ffprobe remuxing.
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg
       - name: Run test suite
-        run: python3 -B -m unittest discover -s tests
+        run: |
+          python3 -B scripts/run_tests.py \
+            --allow-skip test_host_revocation.VendoredParserTests.test_every_vendored_definition_matches_the_host_checkout \
+            --allow-skip test_host_revocation.VendoredParserTests.test_the_host_file_is_the_one_that_was_vendored \
+            --allow-skip test_signing_committed.CommittedSigningTests.test_the_verifier_and_the_root_match_the_host_checkout
 
   wheel-coverage:
     name: wheel matrix coverage (no drift)
@@ -82,4 +94,4 @@ jobs:
       - name: Compare the vendored parser with the host source
         env:
           BAZARR_PROVIDER_HUB_DIR: ${{ github.workspace }}/host-bazarr/bazarr/provider_hub
-        run: python3 -B -m unittest -v tests.test_host_revocation
+        run: python3 -B scripts/run_tests.py -v tests.test_host_revocation

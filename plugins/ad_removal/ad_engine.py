@@ -7,12 +7,9 @@ endings and everything else that is not an advert stay exactly as they were. Sta
 from __future__ import annotations
 
 import re
-import signal
-import threading
 import unicodedata
 
-from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 # Adverts are allowed to touch this many cues, or this share of the file when that is more. Above it the patterns are
@@ -26,8 +23,6 @@ MAX_PATTERN_LENGTH = 200
 MAX_PATTERNS = 200
 # A line longer than this is matched on its beginning only.
 MAX_MATCH_LENGTH = 500
-# How long one file may take. Reading a long film takes far less, but a user's own expression can take forever.
-MAX_SECONDS = 10.0
 
 _LINES_RE = re.compile(r"[^\r\n]*(?:\r\n|\n|\r)|[^\r\n]+\Z")
 _CLOCK = r"(?:(\d+):)?(\d{1,2}):(\d{1,2})[,.](\d{1,3})"
@@ -36,6 +31,9 @@ _ASS_CLOCK_RE = re.compile(r"\s*(\d+):(\d{1,2}):(\d{1,2})[.:](\d{1,3})\s*\Z")
 _ASS_BREAK_RE = re.compile(r"(\\[Nn])")
 _HTML_TAG_RE = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9]*)[^<>]*>")
 _OVERRIDE_RE = re.compile(r"\{[^{}]*\}")
+# "(a+)+": a repeat of something that already repeats, which can take forever on a line that almost matches.
+_REPEATED_REPEAT_RE = re.compile(r"\([^()]*[+*}][^()]*\)+[+*{]")
+_ESCAPE_OR_SET_RE = re.compile(r"\\.|\[\^?\]?[^\]]*\]")
 _POSITION_RE = re.compile(r"\\(?:an?\d|pos|move)")
 _INVISIBLE_RE = re.compile("[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\u00ad]")
 
@@ -213,9 +211,12 @@ def _compile_own(pattern: str) -> re.Pattern[str]:
         raise ValueError(f"Pattern is longer than {MAX_PATTERN_LENGTH} characters: {pattern[:40]}...")
     if len(pattern) > 2 and pattern.startswith("/") and pattern.endswith("/"):
         try:
-            return re.compile(pattern[1:-1], re.IGNORECASE)
+            compiled = re.compile(pattern[1:-1], re.IGNORECASE)
         except re.error as exc:
             raise ValueError(f"Pattern {pattern} is not a valid expression: {exc}") from exc
+        if _REPEATED_REPEAT_RE.search(_ESCAPE_OR_SET_RE.sub("x", pattern[1:-1])):
+            raise ValueError(f"Pattern {pattern} repeats a part that already repeats, which can take forever.")
+        return compiled
     text = _plain(pattern)
     if len(text) < MIN_PATTERN_LENGTH:
         raise ValueError(f"Pattern is shorter than {MIN_PATTERN_LENGTH} characters: {pattern}")
@@ -322,25 +323,6 @@ class Rules:
         if _SPEECH_RE.search(text) or (text.endswith("?") and not re.search(_SUBTITLE_WORD, text, re.IGNORECASE)):
             return False
         return len(text.split()) >= words
-
-
-@contextmanager
-def time_limit(seconds: float) -> Iterator[None]:
-    """Raise ``TimeoutError`` when the work inside takes longer. ``re`` has no limit of its own, but a signal stops it."""
-    if not hasattr(signal, "setitimer") or threading.current_thread() is not threading.main_thread():
-        yield
-        return
-
-    def stop(*_: object) -> None:
-        raise TimeoutError
-
-    before = signal.signal(signal.SIGALRM, stop)
-    signal.setitimer(signal.ITIMER_REAL, seconds)
-    try:
-        yield
-    finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, before)
 
 
 def _clock_ms(hours: str | None, minutes: str, seconds: str, fraction: str) -> int:

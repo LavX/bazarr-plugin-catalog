@@ -7,7 +7,7 @@ import base64
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from ad_engine import MAX_SECONDS, Result, Rules, clean, time_limit
+from ad_engine import Result, Rules, clean
 from bazarr_plugin_sdk.context import PluginContext
 from bazarr_plugin_sdk.errors import DECLINED, PluginError
 from bazarr_plugin_sdk.post_processor.v1 import PostProcessorPlugin
@@ -20,7 +20,6 @@ HOST_CALL_SECONDS = 60.0
 EVENT_PRIORITY = 40
 EVENTS = ("subtitle_downloaded", "subtitle_upgraded")
 NOTHING_FOUND = "No adverts found."
-TOO_SLOW = "Your own patterns take too long to match. Simplify the expressions between slashes. Nothing was changed."
 
 _UTF8_BOM = b"\xef\xbb\xbf"
 _UTF16_BOMS = {b"\xff\xfe": "utf-16-le", b"\xfe\xff": "utf-16-be"}
@@ -137,11 +136,7 @@ class AdRemovalPlugin(PostProcessorPlugin):
             rules = _rules(config if isinstance(config, Mapping) else {})
         except ValueError as exc:
             raise PluginError(DECLINED, str(exc), reason="invalid_input") from exc
-        try:
-            with time_limit(MAX_SECONDS):
-                result = clean(text, fmt, rules)
-        except TimeoutError as exc:
-            raise PluginError(DECLINED, TOO_SLOW, reason="invalid_input") from exc
+        result = clean(text, fmt, rules)
         reply: dict[str, Any] = {
             "format": fmt,
             "summary": _summary(result),

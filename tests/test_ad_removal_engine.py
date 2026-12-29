@@ -319,6 +319,14 @@ class OwnRuleTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             engine.Rules(patterns=["ab"])
 
+    def test_a_pattern_that_can_take_forever_is_refused(self):
+        for pattern in ("/(a+)+$/", "/(\\w+\\s?)*x/", "/((ab*)){2,}/", "/([a-z]{2,}-?)+/"):
+            with self.subTest(pattern=pattern), self.assertRaisesRegex(ValueError, "take forever"):
+                engine.Rules(patterns=[pattern])
+        for pattern in (r"/^visit .+/", r"/\(a+\)+/", "/[(a+)]+/", "/(?:foo|bar)+ baz*/", "/(www)?.+/"):
+            with self.subTest(pattern=pattern):
+                engine.Rules(patterns=[pattern])
+
     def test_blank_lines_in_the_list_are_ignored(self):
         text = film()
         self.assertEqual(clean(text, patterns=["", "   "]).text, text)

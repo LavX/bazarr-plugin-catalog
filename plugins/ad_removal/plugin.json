@@ -1,6 +1,6 @@
 {
   "author": "LavX",
-  "bundle_sha256": "b4af39bfe9b7028cb79e6fa6202e4c34b8c9867c123074dea603f2bc4c7706ce",
+  "bundle_sha256": "1bbaa0d4869d373526efb611b48dd3efb4022d05687f78c4acb5c3001f12babb",
   "dependencies": {
     "requirements": []
   },
@@ -9,8 +9,8 @@
   "entry_class": "AdRemovalPlugin",
   "entry_module": "ad_removal",
   "files": {
-    "ad_engine.py": "d78a5fd5d82ec2196b247e536bb7968a2b395518a5783556240e6b1c16414611",
-    "ad_removal.py": "ffec36b8c57c2b47c2bfd1a310bcaa9f065da6263da52a6a1647bd6e819b1c1c"
+    "ad_engine.py": "ebd4e56470b97a7d779a25a643556a3a0bb49817574fb6fe50e1c6a12dbac5b8",
+    "ad_removal.py": "dd1a646c5f3cc62277c4db6bc1a690baf58ca0c6ce513738e9e54f9bb783d29c"
   },
   "id": "ad_removal",
   "kind": "post_processor",

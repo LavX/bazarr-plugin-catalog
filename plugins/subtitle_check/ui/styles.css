@@ -1,0 +1,258 @@
+/* The host sets the colours of the user's theme. These are the same values, for the moment before it does. */
+:root {
+  color-scheme: dark;
+  --bg: #121125;
+  --card: #22223a;
+  --text: #e8e8f0;
+  --text-secondary: #b8b8cc;
+  --muted: #9e9fb5;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --hover: rgba(255, 255, 255, 0.05);
+  --accent: #e68a00;
+  --accent-hover: #ffca28;
+  --accent-fg: #121125;
+  --warning: #ffca28;
+  --danger: #ff6b6b;
+}
+
+:root[data-color-scheme="light"] {
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+body {
+  position: relative;
+  margin: 0;
+  padding: 20px 24px 32px;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+h1,
+h2,
+p {
+  margin: 0;
+}
+
+/* The host already shows the page title above this frame. */
+.for-screen-readers {
+  position: absolute;
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+#summary {
+  min-width: 0;
+  color: var(--text-secondary);
+}
+
+.button {
+  flex: none;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.button:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.button.primary {
+  min-height: 36px;
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-weight: 600;
+}
+
+.button.primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.button.quiet {
+  border-color: transparent;
+  color: var(--text-secondary);
+}
+
+.button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.views {
+  display: flex;
+  gap: 20px;
+  margin-top: 20px;
+  border-bottom: 1px solid var(--border);
+}
+
+.view {
+  padding: 8px 0;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.view[aria-pressed="true"] {
+  border-bottom-color: var(--accent);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.view span {
+  color: var(--muted);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.notice {
+  margin-top: 12px;
+  color: var(--text-secondary);
+}
+
+.notice.error {
+  color: var(--danger);
+}
+
+/* One grid for the whole list, so that the columns line up from row to row. */
+.list {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 4fr) auto;
+  column-gap: 20px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* The rows of the last view or page, until the new ones are here. */
+.list[inert] {
+  opacity: 0.5;
+}
+
+.row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+  row-gap: 4px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.name {
+  min-width: 0;
+}
+
+.title {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.language,
+.note {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.problem {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.bad .what {
+  color: var(--danger);
+}
+
+.unsure .what {
+  color: var(--warning);
+}
+
+:root[data-color-scheme="light"] .unsure .what {
+  color: #8a5a00;
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.empty {
+  max-width: 56ch;
+  padding: 40px 0;
+}
+
+.empty h2 {
+  margin-bottom: 4px;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.empty p {
+  color: var(--text-secondary);
+}
+
+.pages {
+  display: flex;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+@media (max-width: 720px) {
+  body {
+    padding: 16px;
+  }
+
+  .list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .title {
+    white-space: normal;
+  }
+
+  .actions {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+    margin-top: 6px;
+  }
+
+  .button {
+    min-height: 40px;
+  }
+}

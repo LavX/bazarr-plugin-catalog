@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en" data-color-scheme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Subtitle Check</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="../../_sdk/ui-bridge.v1.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <h1 class="for-screen-readers">Subtitle Check</h1>
+    <p id="summary" role="status">Loading</p>
+    <button id="check-library" type="button" class="button primary" disabled>Check library</button>
+  </header>
+  <div class="views" role="group" aria-label="Show">
+    <button id="view-open" type="button" class="view" aria-pressed="true">Problems <span id="count-open"></span></button>
+    <button id="view-ignored" type="button" class="view" aria-pressed="false">Ignored <span id="count-ignored"></span></button>
+  </div>
+  <p id="notice" class="notice" hidden></p>
+  <p id="error" class="notice error" role="alert" hidden></p>
+  <main>
+    <ul id="list" class="list"></ul>
+    <div id="empty" class="empty" hidden>
+      <h2 id="empty-title"></h2>
+      <p id="empty-text"></p>
+    </div>
+    <nav id="pages" class="pages" aria-label="Pages" hidden>
+      <button id="previous" type="button" class="button">Previous</button>
+      <button id="next" type="button" class="button">Next</button>
+    </nav>
+  </main>
+</body>
+</html>

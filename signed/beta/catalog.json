@@ -1,9 +1,146 @@
 {
   "channel": "beta",
-  "expires": "2027-03-28T23:53:17Z",
+  "expires": "2027-03-29T13:22:02Z",
   "name": "Bazarr+ Plugin Catalog",
-  "not_before": "2026-12-28T23:53:17Z",
+  "not_before": "2026-12-29T13:22:02Z",
   "plugins": [
+    {
+      "manifest": {
+        "author": "LavX",
+        "bundle_sha256": "1bbaa0d4869d373526efb611b48dd3efb4022d05687f78c4acb5c3001f12babb",
+        "dependencies": {
+          "requirements": []
+        },
+        "description": "Removes adverts for subtitle sites and betting sites from subtitles, and leaves everything else in the file unchanged. Translator credits stay unless you choose otherwise.",
+        "endpoints": [],
+        "entry_class": "AdRemovalPlugin",
+        "entry_module": "ad_removal",
+        "files": {
+          "ad_engine.py": "ebd4e56470b97a7d779a25a643556a3a0bb49817574fb6fe50e1c6a12dbac5b8",
+          "ad_removal.py": "dd1a646c5f3cc62277c4db6bc1a690baf58ca0c6ce513738e9e54f9bb783d29c"
+        },
+        "id": "ad_removal",
+        "kind": "post_processor",
+        "kind_api": "bazarr.post_processor.v1",
+        "min_host_version": "2.8.3",
+        "name": "Ad Removal",
+        "permissions": [],
+        "platforms": [
+          "any"
+        ],
+        "provides": [
+          "subtitle.ad_removal.v1"
+        ],
+        "python_tags": [
+          "py3"
+        ],
+        "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/ad_removal",
+        "requires": [
+          "host.subtitles.v1"
+        ],
+        "runtime": {
+          "artifact": "python",
+          "process": "worker"
+        },
+        "schema_version": 2,
+        "settings": {
+          "fields": [
+            {
+              "default": true,
+              "description": "Clean every new or upgraded subtitle before other plugins see it.",
+              "key": "auto_run_on_download",
+              "label": "Run after each download",
+              "type": "toggle"
+            },
+            {
+              "default": false,
+              "description": "Also remove lines that name the translator or the person who fixed the timing. Off by default, because volunteers made these subtitles.",
+              "key": "remove_credits",
+              "label": "Remove credits too",
+              "type": "toggle"
+            },
+            {
+              "default": "",
+              "description": "One per line. Plain text matches anywhere in a line. Put a regular expression between slashes, such as /^visit .+/.",
+              "key": "own_patterns",
+              "label": "Your own patterns",
+              "type": "text"
+            },
+            {
+              "default": "",
+              "description": "Lines that match stay, whatever else matches them. Same format as your own patterns.",
+              "key": "exceptions",
+              "label": "Never remove",
+              "type": "text"
+            }
+          ]
+        },
+        "settings_page": {
+          "description": "If more than 10 cues or 2% of a file look like adverts, whichever is larger, the file is left alone.",
+          "sections": [
+            {
+              "fields": [
+                {
+                  "default": true,
+                  "description": "Clean every new or upgraded subtitle before other plugins see it.",
+                  "key": "auto_run_on_download",
+                  "label": "Run after each download",
+                  "type": "toggle"
+                },
+                {
+                  "default": false,
+                  "description": "Also remove lines that name the translator or the person who fixed the timing. Off by default, because volunteers made these subtitles.",
+                  "key": "remove_credits",
+                  "label": "Remove credits too",
+                  "type": "toggle"
+                }
+              ],
+              "id": "general",
+              "title": "What to remove"
+            },
+            {
+              "description": "Known subtitle and betting sites are built in.",
+              "fields": [
+                {
+                  "default": "",
+                  "description": "One per line. Plain text matches anywhere in a line. Put a regular expression between slashes, such as /^visit .+/.",
+                  "key": "own_patterns",
+                  "label": "Your own patterns",
+                  "max_length": 20000,
+                  "placeholder": "my-tracker.example",
+                  "type": "textarea"
+                },
+                {
+                  "default": "",
+                  "description": "Lines that match stay, whatever else matches them. Same format as your own patterns.",
+                  "key": "exceptions",
+                  "label": "Never remove",
+                  "max_length": 20000,
+                  "type": "textarea"
+                }
+              ],
+              "id": "patterns",
+              "title": "Patterns"
+            }
+          ],
+          "slug": "ad_removal",
+          "test_action": {
+            "label": "Check patterns",
+            "op": "test"
+          },
+          "title": "Ad Removal"
+        },
+        "settings_version": 1,
+        "source": {
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "plugins/ad_removal",
+          "ref": "main",
+          "repo": "LavX/bazarr-plugin-catalog",
+          "type": "github"
+        },
+        "version": "0.1.0"
+      }
+    },
     {
       "manifest": {
         "author": "LavX",
@@ -875,10 +1012,10 @@
             },
             {
               "hashes": [
-                "sha256:3f4e9e0caff8a41666c980f5a0744f51d8b9b3c1b24fddde37c51b574328eec4"
+                "sha256:dd89269e8d717b1cd61252c4186208606e0115e58d82cee224b44dc99420fb91"
               ],
               "name": "lavx-ai-subtitle-translator",
-              "version": "2.5.0"
+              "version": "2.6.0"
             },
             {
               "hashes": [
@@ -1429,6 +1566,21 @@
                 },
                 {
                   "choices": [],
+                  "default": 0,
+                  "destination": false,
+                  "group": null,
+                  "help": "0 sends no budget and uses the model's published output ceiling. Set a positive limit to cap worst-case holds or use unlisted priced models.",
+                  "help_url": null,
+                  "key": "max_tokens",
+                  "label": "Output budget per request",
+                  "max": 200000,
+                  "min": 0,
+                  "required": false,
+                  "secret": false,
+                  "type": "integer"
+                },
+                {
+                  "choices": [],
                   "default": 0.0,
                   "destination": false,
                   "group": null,
@@ -1893,7 +2045,7 @@
                 },
                 {
                   "choices": [],
-                  "default": "google/gemini-2.5-flash-lite",
+                  "default": "deepseek/deepseek-v4.1-flash-1214",
                   "destination": false,
                   "group": null,
                   "help": null,
@@ -1948,7 +2100,7 @@
                       "value": "xhigh"
                     }
                   ],
-                  "default": "disabled",
+                  "default": "low",
                   "destination": false,
                   "group": null,
                   "help": null,
@@ -1992,7 +2144,7 @@
                       "value": "smartfast"
                     }
                   ],
-                  "default": "throughput",
+                  "default": "smartfast",
                   "destination": false,
                   "group": null,
                   "help": null,
@@ -2207,13 +2359,13 @@
           "repo": "LavX/bazarr-plugin-catalog",
           "type": "github"
         },
-        "version": "2.5.0"
+        "version": "2.6.0"
       }
     },
     {
       "manifest": {
         "author": "LavX",
-        "bundle_sha256": "caae765e9dbd21e73bd992896056ae74507a2ce9e45c3f489a15b403d3381a90",
+        "bundle_sha256": "467444c45f59d7586d3340fad999688c4d07f71ee4a91338d1e7954513e81e47",
         "dependencies": {
           "requirements": []
         },
@@ -2225,10 +2377,10 @@
           "cm_matching.py": "4a332b068d2a324cc872833f9b36a61c162626b577895dd0c5561778e835d314",
           "cm_retrieval.py": "f59aa76267f63547edbf00a1f1a92db57ddcde82dc2f0c26861f17d26343438f",
           "cm_security.py": "f8c2701320ca1b6187aaa158e144158921253d34f60e97fb0f857420637cc359",
-          "cm_storage.py": "7846b54a59393adbb5d92f60697bd2f2d963de292c09e0d4397cb233b1900171",
+          "cm_storage.py": "9f6cde4e0fbf41d26fb7e7fef26060ce29618b22aab69375552d820cdcddc2ca",
           "cm_subtitles.py": "d98bc45c31daecb715f782899de64fc0253ec98130c25de17485fbf2250d73d6",
           "cm_tmdb.py": "bbcc7ed70a44242ccb38d7acedcb6d442d8f4e5fb3f68c98759c03ff74cc78ba",
-          "context_memory.py": "3d2be397bf01b347262d277033ead8aac4c88d771352f321975fb8a945e84324",
+          "context_memory.py": "8558deae8d9638d284e5760311ac5f10bd76dee373a63bd4047157bdc89fabf3",
           "ui/app.js": "e467cf8cb81e17443d0563737526f1161c9c9f3b009acc8ee21de2159ed0adae",
           "ui/index.html": "67391aa7e5840ad5221d89787e0119a98a41da88f5511b50d41454fdfa81010b",
           "ui/styles.css": "60ee78202649a8c21ede8d44561b03e2488c032807963e9a2bd9a790be734aaa"
@@ -2486,7 +2638,7 @@
             ]
           }
         },
-        "version": "1.0.1"
+        "version": "1.0.2"
       }
     },
     {
@@ -3504,6 +3656,226 @@
     {
       "manifest": {
         "author": "LavX",
+        "bundle_sha256": "4274aacb3d5dac1d27648907d2e7ae2036abb2b294f1dcbd85882ab2f6830165",
+        "dependencies": {
+          "requirements": [
+            {
+              "hashes": [
+                "sha256:704d819265e5d1064d932968e9ee85fff2103ccc78c05b878c06943ba27b8507",
+                "sha256:824025655df929268bfe6b47ed91a00d14209a6f760847cf150be446829e1ce4",
+                "sha256:9c3e1ac3cd5d3329f4d38709ff4c21f0621bbe8779c094d6de8ec8347246fcdc",
+                "sha256:a0750f2156d53446caca85663d0b65d67214e1664b9050454a731ea1418d176a",
+                "sha256:a207eb88a18e30add597c366c1db7e79f48fc94084b8e7dbd0eefb95a645db12",
+                "sha256:ae2b8285d0b4eed24739c3ca9ec0fa424a0247489c01e1d5fe2815a599e11d33",
+                "sha256:c48960d420e90cf305cb1fde0d4e6082cc90512cda87a9acf0b6e04e91cf4abe",
+                "sha256:cc6eb7502facce90349b4097a26821af224aaa0ab36e78304711cdb544352882"
+              ],
+              "name": "numpy",
+              "version": "2.5.5"
+            },
+            {
+              "hashes": [
+                "sha256:c25bd038147951ba3a89efe9ec12cc7d2116cb6f311ff8af84ade398a8bc0616"
+              ],
+              "name": "py3langid",
+              "version": "0.4.0"
+            }
+          ]
+        },
+        "description": "Finds subtitles in the wrong language, with broken characters, that end early or that are out of time, and offers to fix each one.",
+        "endpoints": [],
+        "entry_class": "SubtitleCheckPlugin",
+        "entry_module": "subtitle_check",
+        "files": {
+          "sc_store.py": "d0901c20bc135ac476dcee4f87e3241a4266400b3c33ad2e10c7900df316f913",
+          "sc_text.py": "833a618bdea855b3f23152f0aef7689375c329c61f832ca62a218904e602a7d4",
+          "sc_timing.py": "20d6555055d83c89b9bfdb30686a71fe3b3c2f68f7467a612c77776c46a15499",
+          "subtitle_check.py": "f7dd91d4b06b9e616afa72add3c87f7deb71fb9583966a3ecb5595d33067f649",
+          "ui/app.js": "bc13e93eaf1a27b60d425dfb09568f3ef57d8dd8f43b175dd88760cf12565f53",
+          "ui/index.html": "18a0ad2251bdcadb71e4e3655958dbc9db6ec3faee8d70d759f769ce2a4728c4",
+          "ui/styles.css": "fe71d0626ecc7dc8417477f308fd686492c91e62543eba8a3583782dde0e2307"
+        },
+        "id": "subtitle_check",
+        "kind": "extension",
+        "kind_api": "bazarr.extension.v1",
+        "min_host_version": "2.8.3",
+        "min_sdk_version": "0.3.0",
+        "name": "Subtitle Check",
+        "permissions": [
+          "data_dir"
+        ],
+        "platforms": [
+          "any"
+        ],
+        "provides": [
+          "subtitle.check.v1"
+        ],
+        "python_tags": [
+          "py3"
+        ],
+        "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/subtitle_check",
+        "requires": [
+          "host.jobs.v1",
+          "host.media.v1",
+          "host.plugins.v1",
+          "host.subtitles.v1"
+        ],
+        "runtime": {
+          "artifact": "python",
+          "process": "worker"
+        },
+        "schema_version": 2,
+        "settings": {
+          "fields": [
+            {
+              "default": true,
+              "description": "Check every new or upgraded subtitle when it arrives, after other plugins have changed it.",
+              "key": "check_new",
+              "label": "Check new subtitles",
+              "type": "toggle"
+            },
+            {
+              "default": true,
+              "description": "Compare the subtitle with the sound of the video. Takes about as long as a normal sync.",
+              "key": "check_timing",
+              "label": "Check the timing",
+              "type": "toggle"
+            },
+            {
+              "default": 1.0,
+              "description": "In seconds.",
+              "key": "timing_limit",
+              "label": "Report when off by more than",
+              "max": 10,
+              "min": 0.3,
+              "type": "number"
+            },
+            {
+              "default": false,
+              "description": "At 3:30. Reads new and changed subtitles, then checks the timing of some of them.",
+              "key": "nightly",
+              "label": "Check the library every night",
+              "type": "toggle"
+            },
+            {
+              "default": 50,
+              "description": "How many subtitles one library check compares with the sound. The next run continues with the rest.",
+              "key": "nightly_timing",
+              "label": "Timing checks per run",
+              "max": 1000,
+              "min": 0,
+              "type": "integer"
+            },
+            {
+              "default": false,
+              "description": "Resync a subtitle when two sync engines agree on how late it is. Replace it when it has the wrong language, broken characters or ends early. Each file gets one attempt, and the old file is kept as a backup.",
+              "key": "auto_fix",
+              "label": "Fix automatically",
+              "type": "toggle"
+            }
+          ]
+        },
+        "settings_page": {
+          "description": "Results are on the Subtitle Check page in the sidebar.",
+          "sections": [
+            {
+              "fields": [
+                {
+                  "default": true,
+                  "description": "Check every new or upgraded subtitle when it arrives, after other plugins have changed it.",
+                  "key": "check_new",
+                  "label": "Check new subtitles",
+                  "type": "toggle"
+                },
+                {
+                  "default": true,
+                  "description": "Compare the subtitle with the sound of the video. Takes about as long as a normal sync.",
+                  "key": "check_timing",
+                  "label": "Check the timing",
+                  "type": "toggle"
+                },
+                {
+                  "default": 1.0,
+                  "description": "In seconds.",
+                  "key": "timing_limit",
+                  "label": "Report when off by more than",
+                  "max": 10,
+                  "min": 0.3,
+                  "step": 0.1,
+                  "type": "number"
+                }
+              ],
+              "id": "checks",
+              "title": "What to check"
+            },
+            {
+              "fields": [
+                {
+                  "default": false,
+                  "description": "At 3:30. Reads new and changed subtitles, then checks the timing of some of them.",
+                  "key": "nightly",
+                  "label": "Check the library every night",
+                  "type": "toggle"
+                },
+                {
+                  "default": 50,
+                  "description": "How many subtitles one library check compares with the sound. The next run continues with the rest.",
+                  "key": "nightly_timing",
+                  "label": "Timing checks per run",
+                  "max": 1000,
+                  "min": 0,
+                  "step": 10,
+                  "type": "integer"
+                }
+              ],
+              "id": "library",
+              "title": "Library"
+            },
+            {
+              "fields": [
+                {
+                  "default": false,
+                  "description": "Resync a subtitle when two sync engines agree on how late it is. Replace it when it has the wrong language, broken characters or ends early. Each file gets one attempt, and the old file is kept as a backup.",
+                  "key": "auto_fix",
+                  "label": "Fix automatically",
+                  "type": "toggle"
+                }
+              ],
+              "id": "fixing",
+              "title": "Fixing"
+            }
+          ],
+          "slug": "subtitle_check",
+          "test_action": {
+            "label": "See what can be checked",
+            "op": "test"
+          },
+          "title": "Subtitle Check"
+        },
+        "settings_version": 1,
+        "source": {
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "plugins/subtitle_check",
+          "ref": "main",
+          "repo": "LavX/bazarr-plugin-catalog",
+          "type": "github"
+        },
+        "ui": {
+          "entry": "ui/index.html",
+          "pages": [
+            {
+              "icon": "list",
+              "id": "results",
+              "label": "Subtitle Check"
+            }
+          ]
+        },
+        "version": "0.1.0"
+      }
+    },
+    {
+      "manifest": {
+        "author": "LavX",
         "bundle_sha256": "3b8375bc657af1af451060bf79156965ce51f9abd9456353c4893ebc1b57bbca",
         "dependencies": {
           "requirements": [
@@ -4461,7 +4833,7 @@
     {
       "manifest": {
         "author": "LavX",
-        "bundle_sha256": "eb9bd9925e1b050a8cb41bb015c9379947f6cb0897cc8f0c22d667acdc606157",
+        "bundle_sha256": "b4d93684ccd5212ba6df64e7c41f95efccf22738e911f7dfc98791180fa1747f",
         "dependencies": {
           "requirements": []
         },
@@ -4477,7 +4849,7 @@
           "ui/styles.css": "b659975e93a52aad4e88ba6b25f2964c7cd400a0ddbb3ec9eba6b1bdeae99345",
           "workflow.py": "2672b0f02183e7b2a03e4f91637e74eca8b58b9797b1de74d297879e4220b3ec",
           "workflow_lib/__init__.py": "d0172475a3ad71a2b026be26b8b71427c50b3aee37a29c9630d88bf2afdc6d0c",
-          "workflow_lib/executor.py": "53da10d6b9df59b1ab61a6b0105c5c30f1845fceadb1eaed926937a47254e761",
+          "workflow_lib/executor.py": "531b2fa3e89af6c3562e4189ba4171cbaf0097ebb8a4cf4004b39c6a6f36e856",
           "workflow_lib/presets.py": "db16e1432da9a91a0cf0408bc60fbfca468a6f736b66ffdbd9c4f2a105c2bf15",
           "workflow_lib/schema.py": "4ea52edb98a17b8ec6e925721a1f3df5772db78d7e4f29bbf3fd89602f176a35",
           "workflow_lib/state.py": "9fb88f9862f2b09cd3b20c1646b95726ffd114b18f8a0b15c180b6cd0f12a371"
@@ -4681,12 +5053,12 @@
             "label": "Subtitle Workflows"
           }
         },
-        "version": "0.1.2"
+        "version": "0.1.3"
       }
     }
   ],
   "providers": [],
   "schema_version": 2,
-  "signed_version": 1798501997,
-  "source_commit": "8e5ee404b8c724eead5eb80221270582592821e6"
+  "signed_version": 1798550522,
+  "source_commit": "aa92f987b947e1c24f17e91136a63ac61086fb48"
 }

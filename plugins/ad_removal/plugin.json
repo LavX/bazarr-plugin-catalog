@@ -1,0 +1,135 @@
+{
+  "author": "LavX",
+  "bundle_sha256": "1bbaa0d4869d373526efb611b48dd3efb4022d05687f78c4acb5c3001f12babb",
+  "dependencies": {
+    "requirements": []
+  },
+  "description": "Removes adverts for subtitle sites and betting sites from subtitles, and leaves everything else in the file unchanged. Translator credits stay unless you choose otherwise.",
+  "endpoints": [],
+  "entry_class": "AdRemovalPlugin",
+  "entry_module": "ad_removal",
+  "files": {
+    "ad_engine.py": "ebd4e56470b97a7d779a25a643556a3a0bb49817574fb6fe50e1c6a12dbac5b8",
+    "ad_removal.py": "dd1a646c5f3cc62277c4db6bc1a690baf58ca0c6ce513738e9e54f9bb783d29c"
+  },
+  "id": "ad_removal",
+  "kind": "post_processor",
+  "kind_api": "bazarr.post_processor.v1",
+  "min_host_version": "2.8.3",
+  "name": "Ad Removal",
+  "permissions": [],
+  "platforms": [
+    "any"
+  ],
+  "provides": [
+    "subtitle.ad_removal.v1"
+  ],
+  "python_tags": [
+    "py3"
+  ],
+  "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/ad_removal",
+  "requires": [
+    "host.subtitles.v1"
+  ],
+  "runtime": {
+    "artifact": "python",
+    "process": "worker"
+  },
+  "schema_version": 2,
+  "settings": {
+    "fields": [
+      {
+        "default": true,
+        "description": "Clean every new or upgraded subtitle before other plugins see it.",
+        "key": "auto_run_on_download",
+        "label": "Run after each download",
+        "type": "toggle"
+      },
+      {
+        "default": false,
+        "description": "Also remove lines that name the translator or the person who fixed the timing. Off by default, because volunteers made these subtitles.",
+        "key": "remove_credits",
+        "label": "Remove credits too",
+        "type": "toggle"
+      },
+      {
+        "default": "",
+        "description": "One per line. Plain text matches anywhere in a line. Put a regular expression between slashes, such as /^visit .+/.",
+        "key": "own_patterns",
+        "label": "Your own patterns",
+        "type": "text"
+      },
+      {
+        "default": "",
+        "description": "Lines that match stay, whatever else matches them. Same format as your own patterns.",
+        "key": "exceptions",
+        "label": "Never remove",
+        "type": "text"
+      }
+    ]
+  },
+  "settings_page": {
+    "description": "If more than 10 cues or 2% of a file look like adverts, whichever is larger, the file is left alone.",
+    "sections": [
+      {
+        "fields": [
+          {
+            "default": true,
+            "description": "Clean every new or upgraded subtitle before other plugins see it.",
+            "key": "auto_run_on_download",
+            "label": "Run after each download",
+            "type": "toggle"
+          },
+          {
+            "default": false,
+            "description": "Also remove lines that name the translator or the person who fixed the timing. Off by default, because volunteers made these subtitles.",
+            "key": "remove_credits",
+            "label": "Remove credits too",
+            "type": "toggle"
+          }
+        ],
+        "id": "general",
+        "title": "What to remove"
+      },
+      {
+        "description": "Known subtitle and betting sites are built in.",
+        "fields": [
+          {
+            "default": "",
+            "description": "One per line. Plain text matches anywhere in a line. Put a regular expression between slashes, such as /^visit .+/.",
+            "key": "own_patterns",
+            "label": "Your own patterns",
+            "max_length": 20000,
+            "placeholder": "my-tracker.example",
+            "type": "textarea"
+          },
+          {
+            "default": "",
+            "description": "Lines that match stay, whatever else matches them. Same format as your own patterns.",
+            "key": "exceptions",
+            "label": "Never remove",
+            "max_length": 20000,
+            "type": "textarea"
+          }
+        ],
+        "id": "patterns",
+        "title": "Patterns"
+      }
+    ],
+    "slug": "ad_removal",
+    "test_action": {
+      "label": "Check patterns",
+      "op": "test"
+    },
+    "title": "Ad Removal"
+  },
+  "settings_version": 1,
+  "source": {
+    "commit": "0000000000000000000000000000000000000000",
+    "path": "plugins/ad_removal",
+    "ref": "main",
+    "repo": "LavX/bazarr-plugin-catalog",
+    "type": "github"
+  },
+  "version": "0.1.0"
+}

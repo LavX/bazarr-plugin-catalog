@@ -74,16 +74,59 @@ _LANG_ALIASES: dict[str, str] = {
     "rum": "ron", "ru": "rus", "sk": "slk", "slo": "slk", "sl": "slv", "sq": "sqi",
     "alb": "sqi", "sr": "srp", "sv": "swe", "sw": "swa", "ta": "tam", "te": "tel",
     "th": "tha", "tl": "tgl", "tr": "tur", "uk": "ukr", "ur": "urd", "vi": "vie",
-    "zh": "zho", "chi": "zho",
+    "zh": "zho", "chi": "zho", "pb": "pob", "zt": "zht", "ea": "spl",
 }
+
+# The variants Bazarr lists as languages of their own. Any other region or script is the plain language.
+_VARIANT_SUBTAGS: dict[tuple[str, str], str] = {
+    ("por", "br"): "pob",
+    ("zho", "tw"): "zht", ("zho", "hk"): "zht", ("zho", "hant"): "zht",
+    ("spa", "mx"): "spl", ("spa", "419"): "spl", ("spa", "la"): "spl",
+}
+# Per variant: Bazarr's code, and the plain language transcribers and provider searches know.
+_VARIANT_CODES: dict[str, tuple[str, str]] = {"pob": ("pb", "pt"), "zht": ("zt", "zh"), "spl": ("ea", "es")}
+# Written differently from the plain language, so a transcript in that language is not yet the variant.
+_VARIANTS_WITH_OWN_SCRIPT = frozenset({"zht"})
 
 
 def normalize_lang(value: Any) -> str:
     raw = str(value or "").strip().lower()
     if not raw or raw == "*":
         return raw
-    base = raw.split(":", 1)[0].split("-", 1)[0].split("_", 1)[0].strip()
-    return _LANG_ALIASES.get(base, base)
+    base, *subtags = raw.split(":", 1)[0].replace("_", "-").split("-")
+    base = _LANG_ALIASES.get(base.strip(), base.strip())
+    for subtag in subtags:
+        variant = _VARIANT_SUBTAGS.get((base, subtag.strip()))
+        if variant is not None:
+            return variant
+    return base
+
+
+def requested_lang(code: str, country: Any = None, script: Any = None) -> str:
+    """Bazarr's code for the variant a request asks for, or ``code`` unchanged when it asks for none.
+
+    Provider requests name the plain language and send the country and script beside it.
+    """
+    variant = normalize_lang("-".join(str(part) for part in (code, script, country) if part))
+    return _VARIANT_CODES[variant][0] if variant in _VARIANT_CODES else code
+
+
+def plain_lang(code: str) -> str:
+    """The plain language of a variant, or ``code`` unchanged."""
+    variant = normalize_lang(code)
+    return _VARIANT_CODES[variant][1] if variant in _VARIANT_CODES else code
+
+
+def transcript_lang(heard: str, target: str) -> str:
+    """The language of a transcript: ``target`` when speech in it cannot be told from ``heard``."""
+    wanted = normalize_lang(target)
+    if (
+        wanted in _VARIANT_CODES
+        and wanted not in _VARIANTS_WITH_OWN_SCRIPT
+        and normalize_lang(heard) == normalize_lang(plain_lang(target))
+    ):
+        return target
+    return heard
 
 
 def parse_lang_tag(raw: Any) -> tuple[str, bool, bool]:

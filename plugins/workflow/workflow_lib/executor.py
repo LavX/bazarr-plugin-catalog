@@ -22,7 +22,14 @@ from bazarr_plugin_sdk.errors import (
     PluginError,
 )
 
-from .schema import normalize_lang, parse_lang_tag, topological_order
+from .schema import (
+    normalize_lang,
+    parse_lang_tag,
+    plain_lang,
+    requested_lang,
+    topological_order,
+    transcript_lang,
+)
 
 MAX_SUBTITLE_BYTES = 16 * 1024 * 1024
 _PRESERVED_STEP_CODES = frozenset({
@@ -228,6 +235,7 @@ def _first_concrete_lang(request: Mapping[str, Any]) -> str:
         for entry in raw_langs:
             if isinstance(entry, Mapping):
                 code = str(entry.get("alpha3") or entry.get("code") or entry.get("language") or "").strip().lower()
+                code = requested_lang(code, entry.get("country_alpha2"), entry.get("script"))
             else:
                 code, _, _ = parse_lang_tag(entry)
             if code and code != "auto":
@@ -277,7 +285,9 @@ async def execute_workflow(
     audio_lang = str(request.get("audio_language") or "").strip().lower()
     if target_lang == "auto":
         target_lang = ""
-    if not target_lang:
+    if target_lang:
+        target_lang = requested_lang(target_lang, request.get("country_alpha2"), request.get("script"))
+    else:
         target_lang = _first_concrete_lang(request)
 
     max_duration = float(workflow.get("max_duration_seconds") or 1800)
@@ -426,7 +436,7 @@ async def execute_workflow(
                 {
                     "op": "transcribe",
                     "target": target_dict,
-                    "target_language": req_lang,
+                    "target_language": plain_lang(req_lang),
                     "params": step_params,
                 },
                 timeout=step_timeout,
@@ -435,7 +445,7 @@ async def execute_workflow(
             state["content"] = _decode_subtitle(res)
             state["format"] = str(res.get("format") or "srt").strip().lstrip(".").lower()
             if res.get("language"):
-                state["source_lang"] = str(res["language"]).strip().lower()
+                state["source_lang"] = transcript_lang(str(res["language"]).strip().lower(), state["target_lang"])
             state["target_missing"] = False
             return
 
@@ -443,7 +453,7 @@ async def execute_workflow(
             payload: dict[str, Any] = {
                 "op": "search",
                 "target": target_dict,
-                "target_language": str(params.get("target_language") or state["target_lang"] or "en"),
+                "target_language": plain_lang(str(params.get("target_language") or state["target_lang"] or "en")),
                 "hi": state["hi"],
                 "forced": state["forced"],
             }
@@ -597,6 +607,8 @@ async def execute_workflow(
                         **encoded,
                         "format": state["format"],
                         "language": state["source_lang"] or state["target_lang"],
+                        "hi": state["hi"],
+                        "forced": state["forced"],
                         "target": target_dict,
                         "media": media_info,
                         "params": params,

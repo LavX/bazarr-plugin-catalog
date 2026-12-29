@@ -1,8 +1,8 @@
 {
   "channel": "beta",
-  "expires": "2027-03-27T03:21:59Z",
+  "expires": "2027-03-28T23:53:17Z",
   "name": "Bazarr+ Plugin Catalog",
-  "not_before": "2026-12-27T03:21:59Z",
+  "not_before": "2026-12-28T23:53:17Z",
   "plugins": [
     {
       "manifest": {
@@ -78,7 +78,7 @@
     {
       "manifest": {
         "author": "LavX",
-        "bundle_sha256": "e416f677fc33415f9d8d6ed096ba2807a0f0ab442c793c20bc87ce02cd161986",
+        "bundle_sha256": "652cf692b458d983d6f0ac103b4cdc60ac232bff61b58f7957ae83b91c576b46",
         "dependencies": {
           "requirements": [
             {
@@ -95,7 +95,7 @@
         "entry_class": "AiRepairPlugin",
         "entry_module": "ai_repair",
         "files": {
-          "ai_repair.py": "75cbcf929b40821f9a02ec96c17254bd7a71def5516f4c74cdbc64c35126bd55"
+          "ai_repair.py": "871f9a56b5a8457d4a27008969324a29ddf3799dca18536ded92f6500dcd761e"
         },
         "id": "ai_repair",
         "kind": "post_processor",
@@ -808,7 +808,7 @@
           "repo": "LavX/bazarr-plugin-catalog",
           "type": "github"
         },
-        "version": "0.1.0"
+        "version": "0.1.1"
       }
     },
     {
@@ -3014,7 +3014,7 @@
     {
       "manifest": {
         "author": "LavX",
-        "bundle_sha256": "9eb780490c2438f72af96a6d789bed4b9f69362f4a4291e84f1e62fb3cd4c35a",
+        "bundle_sha256": "642acbc1d70398af1ad58801fdffa4e66d448d29c590baf64df20fd102e30987",
         "dependencies": {
           "requirements": []
         },
@@ -3024,7 +3024,7 @@
         "entry_module": "mkv_remux",
         "files": {
           "mkv_engine.py": "1dc2478afd4eee374ac603f7c12219192e4836ac46056a71ab216b06b28faa17",
-          "mkv_probe.py": "58ec93354dfe41da570f2ebe7588668343623a136d68e1deae6ce1566efe0110",
+          "mkv_probe.py": "7620d872cb9535d5f51813008eeedd7fab25f0321917d8f40579750aaa632c97",
           "mkv_remux.py": "734239249eeaf54981cb0eddcf8552c5ca03274297abcf47e4122a8b975a5ee5"
         },
         "id": "mkv_remux",
@@ -3498,7 +3498,7 @@
           "repo": "LavX/bazarr-plugin-catalog",
           "type": "github"
         },
-        "version": "0.1.0"
+        "version": "0.1.1"
       }
     },
     {
@@ -4461,7 +4461,7 @@
     {
       "manifest": {
         "author": "LavX",
-        "bundle_sha256": "0750a222c6ad6b15648bbbe0a90dba53dc124446b0d73715b736f944d2823c9e",
+        "bundle_sha256": "eb9bd9925e1b050a8cb41bb015c9379947f6cb0897cc8f0c22d667acdc606157",
         "dependencies": {
           "requirements": []
         },
@@ -4475,12 +4475,12 @@
           "ui/index.html": "8e9804692f7e02021750e0ecb82d26a2d65370a4c42d83cb684bb04ec2c51e43",
           "ui/inspector.js": "986f9aa487cef6b97475ffd1c3d6bcf45f3c5f0accaf203001f803bcd9ed24e7",
           "ui/styles.css": "b659975e93a52aad4e88ba6b25f2964c7cd400a0ddbb3ec9eba6b1bdeae99345",
-          "workflow.py": "b6e4ea094c38d53959fa4d1f406f346c82f80c40c620155dd4e992b76c9923a0",
+          "workflow.py": "2672b0f02183e7b2a03e4f91637e74eca8b58b9797b1de74d297879e4220b3ec",
           "workflow_lib/__init__.py": "d0172475a3ad71a2b026be26b8b71427c50b3aee37a29c9630d88bf2afdc6d0c",
-          "workflow_lib/executor.py": "90b7cde1143b8c0b633daec8761f0ec11b95efbb4ac7020302923dd808b9ac1c",
+          "workflow_lib/executor.py": "53da10d6b9df59b1ab61a6b0105c5c30f1845fceadb1eaed926937a47254e761",
           "workflow_lib/presets.py": "db16e1432da9a91a0cf0408bc60fbfca468a6f736b66ffdbd9c4f2a105c2bf15",
-          "workflow_lib/schema.py": "0654504fd8178100a61fef88337c40eab41561e3d030e0c9367c87bc9c7547ba",
-          "workflow_lib/state.py": "9ff1bcc5072a75511809ba919c5ed89a42b2c10e18f328d9c94d6593843d066f"
+          "workflow_lib/schema.py": "4ea52edb98a17b8ec6e925721a1f3df5772db78d7e4f29bbf3fd89602f176a35",
+          "workflow_lib/state.py": "9fb88f9862f2b09cd3b20c1646b95726ffd114b18f8a0b15c180b6cd0f12a371"
         },
         "id": "workflow",
         "kind": "workflow",
@@ -4681,12 +4681,12 @@
             "label": "Subtitle Workflows"
           }
         },
-        "version": "0.1.1"
+        "version": "0.1.2"
       }
     }
   ],
   "providers": [],
   "schema_version": 2,
-  "signed_version": 1798341719,
-  "source_commit": "7b98375ec96b41f5b5f015c5f4007e4b513c3581"
+  "signed_version": 1798501997,
+  "source_commit": "8e5ee404b8c724eead5eb80221270582592821e6"
 }

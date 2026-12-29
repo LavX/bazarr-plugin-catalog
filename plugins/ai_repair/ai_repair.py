@@ -279,13 +279,22 @@ _LANG_ALIASES: dict[str, str] = {
     "rum": "ron", "ru": "rus", "sk": "slk", "slo": "slk", "sl": "slv", "sq": "sqi",
     "alb": "sqi", "sr": "srp", "sv": "swe", "sw": "swa", "ta": "tam", "te": "tel",
     "th": "tha", "tl": "tgl", "tr": "tur", "uk": "ukr", "ur": "urd", "vi": "vie",
-    "zh": "zho", "chi": "zho",
+    "zh": "zho", "chi": "zho", "pb": "pob", "zt": "zht", "ea": "spl",
+}
+
+# The variants Bazarr lists as languages of their own. Any other region or script is the plain language.
+_VARIANT_SUBTAGS: dict[tuple[str, str], str] = {
+    ("por", "br"): "pob",
+    ("zho", "tw"): "zht", ("zho", "hk"): "zht", ("zho", "hant"): "zht",
+    ("spa", "mx"): "spl", ("spa", "419"): "spl", ("spa", "la"): "spl",
 }
 
 
 def _norm_lang(value: Any) -> str:
     base = _base_lang(value)
-    return _LANG_ALIASES.get(base, base)
+    base = _LANG_ALIASES.get(base, base)
+    subtags = str(value or "").strip().lower().split(":", 1)[0].replace("_", "-").split("-")[1:]
+    return next((_VARIANT_SUBTAGS[base, tag] for tag in subtags if (base, tag) in _VARIANT_SUBTAGS), base)
 
 
 def _parse_subtitle(raw_text: str, fmt: str) -> pysubs2.SSAFile:
@@ -1603,7 +1612,7 @@ class AiRepairPlugin(PostProcessorPlugin):
         sub_lang = _base_lang(sub.get("language"))
         allowed_langs = {_norm_lang(code) for code in _split_csv(cfg.get("auto_run_languages"))}
         allowed_langs.discard("")
-        if allowed_langs and _norm_lang(sub_lang) not in allowed_langs:
+        if allowed_langs and _norm_lang(sub.get("language")) not in allowed_langs:
             return {"handled": False, "reason": "language_filtered"}
 
         media_type = str(target.get("media_type") or "").strip().lower()
@@ -1654,6 +1663,7 @@ class AiRepairPlugin(PostProcessorPlugin):
                 "content_b64": base64.b64encode(raw_bytes).decode("ascii"),
                 "format": fmt,
                 "language": str(read_res.get("language") or sub_lang),
+                "target": dict(target),
                 "config": dict(cfg),
                 "dry_run": False,
             },

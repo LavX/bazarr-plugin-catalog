@@ -1,6 +1,6 @@
 {
   "author": "LavX",
-  "bundle_sha256": "e416f677fc33415f9d8d6ed096ba2807a0f0ab442c793c20bc87ce02cd161986",
+  "bundle_sha256": "652cf692b458d983d6f0ac103b4cdc60ac232bff61b58f7957ae83b91c576b46",
   "dependencies": {
     "requirements": [
       {
@@ -17,7 +17,7 @@
   "entry_class": "AiRepairPlugin",
   "entry_module": "ai_repair",
   "files": {
-    "ai_repair.py": "75cbcf929b40821f9a02ec96c17254bd7a71def5516f4c74cdbc64c35126bd55"
+    "ai_repair.py": "871f9a56b5a8457d4a27008969324a29ddf3799dca18536ded92f6500dcd761e"
   },
   "id": "ai_repair",
   "kind": "post_processor",
@@ -730,5 +730,5 @@
     "repo": "LavX/bazarr-plugin-catalog",
     "type": "github"
   },
-  "version": "0.1.0"
+  "version": "0.1.1"
 }

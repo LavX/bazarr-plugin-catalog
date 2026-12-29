@@ -1,8 +1,8 @@
 {
   "channel": "beta",
-  "expires": "2027-03-29T13:22:02Z",
+  "expires": "2027-03-29T23:14:49Z",
   "name": "Bazarr+ Plugin Catalog",
-  "not_before": "2026-12-29T13:22:02Z",
+  "not_before": "2026-12-29T23:14:49Z",
   "plugins": [
     {
       "manifest": {
@@ -2360,6 +2360,76 @@
           "type": "github"
         },
         "version": "2.6.0"
+      }
+    },
+    {
+      "manifest": {
+        "author": "LavX",
+        "bundle_sha256": "f201506cd73512af35f38957ac101a25b8a6cec7e2607332353e5cb2de84e7f3",
+        "dependencies": {
+          "requirements": []
+        },
+        "description": "Solves Cloudflare challenges for subtitle providers with a Brave browser pool (CloudflareBypassForScraping) inside an isolated managed container.",
+        "docs_url": "https://lavx.github.io/bazarr/guides/managed-services.html",
+        "endpoints": [],
+        "files": {
+          "README.md": "6b363853a8ef144b40d351147f96cdf345562aea8dc1477cb9cbf395352a7da7"
+        },
+        "id": "cloudflare_bypass",
+        "kind": "service",
+        "kind_api": "bazarr.service.v1",
+        "min_host_version": "2.8.0",
+        "name": "Cloudflare Bypass",
+        "permissions": [
+          "docker",
+          "network"
+        ],
+        "platforms": [
+          "linux-x86_64",
+          "linux-aarch64"
+        ],
+        "provides": [
+          "flaresolverr.v1"
+        ],
+        "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/cloudflare_bypass",
+        "requires": [],
+        "runtime": {
+          "artifact": "oci",
+          "image": "ghcr.io/lavx/bazarr-cloudflare-bypass",
+          "index_digest": "sha256:db0d7f04a4eb8c3b089cfb2def722d3b7b29ab9eaf865ef2f85a3d3277a7cc61",
+          "process": "daemon"
+        },
+        "schema_version": 2,
+        "service_spec": {
+          "env": {
+            "CF_BROWSERS": "2",
+            "LOG_LEVEL": "warning"
+          },
+          "gpu_profile": "none",
+          "health_path": "/health",
+          "health_start_period_seconds": 20,
+          "idle_timeout_seconds": 600,
+          "memory_mb": 1536,
+          "pids_limit": 512,
+          "port": 8191,
+          "pull_deadline_seconds": 900,
+          "pull_idle_timeout_seconds": 120,
+          "read_only_rootfs": true,
+          "route_profile": "flaresolverr",
+          "shm_mb": 256,
+          "startup_timeout_seconds": 120,
+          "tmpfs": {
+            "/tmp": "256m"
+          }
+        },
+        "source": {
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "plugins/cloudflare_bypass",
+          "ref": "main",
+          "repo": "LavX/bazarr-plugin-catalog",
+          "type": "github"
+        },
+        "version": "3.0.0.1"
       }
     },
     {
@@ -5059,6 +5129,6 @@
   ],
   "providers": [],
   "schema_version": 2,
-  "signed_version": 1798550522,
-  "source_commit": "aa92f987b947e1c24f17e91136a63ac61086fb48"
+  "signed_version": 1798586089,
+  "source_commit": "96caa55608164ec689e5c97695ad893e78ba4e10"
 }

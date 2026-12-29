@@ -61,10 +61,10 @@
       },
       {
         "hashes": [
-          "sha256:3f4e9e0caff8a41666c980f5a0744f51d8b9b3c1b24fddde37c51b574328eec4"
+          "sha256:dd89269e8d717b1cd61252c4186208606e0115e58d82cee224b44dc99420fb91"
         ],
         "name": "lavx-ai-subtitle-translator",
-        "version": "2.5.0"
+        "version": "2.6.0"
       },
       {
         "hashes": [
@@ -615,6 +615,21 @@
           },
           {
             "choices": [],
+            "default": 0,
+            "destination": false,
+            "group": null,
+            "help": "0 sends no budget and uses the model's published output ceiling. Set a positive limit to cap worst-case holds or use unlisted priced models.",
+            "help_url": null,
+            "key": "max_tokens",
+            "label": "Output budget per request",
+            "max": 200000,
+            "min": 0,
+            "required": false,
+            "secret": false,
+            "type": "integer"
+          },
+          {
+            "choices": [],
             "default": 0.0,
             "destination": false,
             "group": null,
@@ -1079,7 +1094,7 @@
           },
           {
             "choices": [],
-            "default": "google/gemini-2.5-flash-lite",
+            "default": "deepseek/deepseek-v4.1-flash-1214",
             "destination": false,
             "group": null,
             "help": null,
@@ -1134,7 +1149,7 @@
                 "value": "xhigh"
               }
             ],
-            "default": "disabled",
+            "default": "low",
             "destination": false,
             "group": null,
             "help": null,
@@ -1178,7 +1193,7 @@
                 "value": "smartfast"
               }
             ],
-            "default": "throughput",
+            "default": "smartfast",
             "destination": false,
             "group": null,
             "help": null,
@@ -1393,5 +1408,5 @@
     "repo": "LavX/bazarr-plugin-catalog",
     "type": "github"
   },
-  "version": "2.5.0"
+  "version": "2.6.0"
 }

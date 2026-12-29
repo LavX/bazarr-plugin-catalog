@@ -53,6 +53,8 @@ TIME_LEFT = 120.0
 FURTHEST = 600
 
 GONE = "The subtitle is gone"
+CHANGED_BEFORE = "The file had changed, so it was checked again"
+CHANGED_DURING = "The file changed meanwhile"
 
 RESYNC = "resync"
 REPLACE = "replace"
@@ -355,6 +357,7 @@ class SubtitleCheckPlugin(ExtensionPlugin):
         # Timing says nothing about a file that has to be replaced anyway.
         judged = key.forced or any(finding.check != sc_text.ACCENTS for finding in findings)
         if timing and settings["check_timing"] and not judged and self._can_measure(host):
+            store.follow_limit(float(settings["timing_limit"]))
             verdict = self._judge_timing(host, target, key.ref, fmt, raw, float(settings["timing_limit"]))
         checked = Checked(findings, verdict)
         store.save(
@@ -495,9 +498,8 @@ class SubtitleCheckPlugin(ExtensionPlugin):
             "file_version": str(reply.get("file_version") or described["file_version"]),
         }
         if seen_version and file["file_version"] != seen_version:
-            note = "The file had changed, so it was checked again"
-            self._check(ctx, settings, key.target, key.ref, timing=True, note=note)
-            return note
+            self._check(ctx, settings, key.target, key.ref, timing=True, note=CHANGED_BEFORE)
+            return CHANGED_BEFORE
         provider = ""
         try:
             if action == RESYNC:
@@ -507,7 +509,7 @@ class SubtitleCheckPlugin(ExtensionPlugin):
         except PluginError as error:
             if error.code == CANCELLED:
                 raise
-            note = "The file changed meanwhile" if error.code == CONFLICT else f"Failed: {error.message}"
+            note = CHANGED_DURING if error.code == CONFLICT else f"Failed: {error.message}"
         ctx.progress(3, 3, note)
         self._check(ctx, settings, key.target, key.ref, timing=True, provider=provider, note=note)
         return note
@@ -525,8 +527,8 @@ class SubtitleCheckPlugin(ExtensionPlugin):
             return ""
         note = self._fix(ctx, settings, key, action, row["file_version"])
         after = store.get(key)
-        if after is not None:
-            # One attempt, whether it helped or not.
+        if after is not None and note not in (CHANGED_BEFORE, CHANGED_DURING):
+            # One attempt, whether it helped or not. A file that changed was not tried yet.
             store.set(key, attempted_version=after["file_version"])
         return note
 
@@ -641,6 +643,7 @@ class SubtitleCheckPlugin(ExtensionPlugin):
             done += 1
         timed = 0
         if not out_of_time() and settings["check_timing"] and self._can_measure(host):
+            store.follow_limit(float(settings["timing_limit"]))
             budget = store.waiting_for_timing()[: int(settings["nightly_timing"])]
             for key in budget:
                 if out_of_time():

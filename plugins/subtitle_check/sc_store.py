@@ -145,6 +145,13 @@ class Store:
         """Longest untouched first, so files that cannot be timed do not hold up the others."""
         return self._keys("timing_done=0 ORDER BY checked_at")
 
+    def follow_limit(self, limit: float) -> None:
+        """Timing results hold for the limit they were judged by. Another limit puts them back in the queue."""
+        if self.recall("timing_limit") != limit:
+            with self._open() as db:
+                db.execute("UPDATE checks SET timing_done=0 WHERE timing<>''")
+            self.remember("timing_limit", limit)
+
     def not_yet_fixed(self) -> list[Key]:
         """Bad files that were neither ignored nor tried."""
         return self._keys("status='bad' AND file_version NOT IN (attempted_version, ignored_version) ORDER BY checked_at")

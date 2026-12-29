@@ -1,6 +1,6 @@
 {
   "author": "LavX",
-  "bundle_sha256": "ce051f69571877ebc6d672f53cae3e73764ad63a7f513bf7ccc6769a40f8eead",
+  "bundle_sha256": "4274aacb3d5dac1d27648907d2e7ae2036abb2b294f1dcbd85882ab2f6830165",
   "dependencies": {
     "requirements": [
       {
@@ -31,10 +31,10 @@
   "entry_class": "SubtitleCheckPlugin",
   "entry_module": "subtitle_check",
   "files": {
-    "sc_store.py": "ef089f1659d5eb153751b6f2c4aa368ad4236b7e1d915155d0476b5d07e63d9c",
+    "sc_store.py": "d0901c20bc135ac476dcee4f87e3241a4266400b3c33ad2e10c7900df316f913",
     "sc_text.py": "833a618bdea855b3f23152f0aef7689375c329c61f832ca62a218904e602a7d4",
     "sc_timing.py": "20d6555055d83c89b9bfdb30686a71fe3b3c2f68f7467a612c77776c46a15499",
-    "subtitle_check.py": "2ba65d2d25bb51dcfbeb8b6faffbac0480a21c52dfefd86832321d77f72a7bf5",
+    "subtitle_check.py": "f7dd91d4b06b9e616afa72add3c87f7deb71fb9583966a3ecb5595d33067f649",
     "ui/app.js": "bc13e93eaf1a27b60d425dfb09568f3ef57d8dd8f43b175dd88760cf12565f53",
     "ui/index.html": "18a0ad2251bdcadb71e4e3655958dbc9db6ec3faee8d70d759f769ce2a4728c4",
     "ui/styles.css": "fe71d0626ecc7dc8417477f308fd686492c91e62543eba8a3583782dde0e2307"

@@ -507,6 +507,30 @@ class AutomaticTests(Case):
         self.event(target, ref, auto_fix=True)
         self.assertEqual((len(self.host.written), self.shown()[0]["problems"]), (1, ["4.0 s late"]))
 
+    def test_a_file_that_changes_before_or_during_the_fix_keeps_its_attempt(self):
+        for moment in ("before", "during"):
+            with self.subTest(moment=moment):
+                self.setUp()
+                target, ref = self.host.add(raw=srt("es"))
+                self.library()
+                other = srt("es", line="another wrong one")
+                self.host.found = [("two", srt(line="good"), "srt")]
+                read, where = self.host._subtitles_read, (("movie", 1, None), ("hu", False, False))
+
+                def change(*_args):
+                    self.host.before_write, self.host._subtitles_read = None, read
+                    self.host.put(*where, other)
+
+                if moment == "before":
+                    self.host._subtitles_read = lambda params: (change(), read(params))[1]
+                    self.plugin._fix_automatically(self.ctx, self.plugin._settings({}), plugin_module.Key.of(target, ref))
+                else:
+                    self.host.before_write = change
+                    self.library(auto_fix=True)
+                self.assertEqual((self.host.written, len(self.shown())), ([], 1))
+                self.assertEqual(self.library(auto_fix=True)["fixed"], 1)
+                self.assertEqual((len(self.host.written), self.shown()), (1, []))
+
     def test_an_ignored_file_is_left_alone(self):
         target, ref = self.host.add(raw=srt("es"))
         self.event(target, ref)
@@ -546,6 +570,15 @@ class LibraryTests(Case):
             "Replaced by Subtitle Check", "Replaced by Subtitle Check", "Resynced by Subtitle Check",
         ])  # fmt: skip
         self.assertEqual((self.shown(), self.library(auto_fix=True)["fixed"]), ([], 0))
+
+    def test_another_limit_is_applied_to_files_that_were_timed_before(self):
+        self.host.engines = dict(LATE)
+        self.host.add(1)
+        self.host.add(2, BROKEN)
+        self.assertEqual((self.library()["timed"], len(self.shown())), (1, 2))
+        self.assertEqual((self.library(timing_limit=10)["timed"], len(self.shown())), (1, 1))
+        self.assertEqual(self.library(timing_limit=10)["timed"], 0)
+        self.assertEqual((self.library(timing_limit=2)["timed"], len(self.shown())), (1, 2))
 
     def test_files_that_cannot_be_timed_do_not_hold_up_the_others(self):
         for number in range(1, 5):

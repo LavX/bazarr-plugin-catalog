@@ -2792,8 +2792,10 @@ class ContextMemoryStore:
                         name = clean_text(fields.get("name") or fields.get("canonical_name") or "", max_chars=MAX_NAME_CHARS)
                         has_gender = "gender" in fields
                         g = normalize_gender(fields.get("gender") or "") if has_gender else None
-                        role = clean_text(fields.get("role") or "", max_chars=MAX_ROLE_CHARS)
-                        desc = clean_text(fields.get("short_desc") or "", max_chars=MAX_NOTE_CHARS)
+                        has_role = "role" in fields
+                        role = clean_text(fields.get("role") or "", max_chars=MAX_ROLE_CHARS) if has_role else None
+                        has_short_desc = "short_desc" in fields
+                        desc = clean_text(fields.get("short_desc") or "", max_chars=MAX_NOTE_CHARS) if has_short_desc else None
                         raw_etype = str(fields.get("entity_type") or "").strip().lower()
                         etype = raw_etype if raw_etype in VALID_ENTITY_TYPES else ""
                         if name and not validate_no_injection(name, strict_name=True)[0]:
@@ -2804,12 +2806,28 @@ class ContextMemoryStore:
                                 canonical_name = CASE WHEN ? != '' THEN ? ELSE canonical_name END,
                                 entity_type = CASE WHEN ? != '' THEN ? ELSE entity_type END,
                                 gender = CASE WHEN ? THEN ? ELSE gender END,
-                                role = ?, short_desc = ?,
+                                role = CASE WHEN ? THEN ? ELSE role END,
+                                short_desc = CASE WHEN ? THEN ? ELSE short_desc END,
                                 season = COALESCE(?, season),
                                 trust_tier = 'pinned', stale = 0, updated_at = ?
                             WHERE id = ? AND title_key = ?;
                             """,
-                            (name, name, etype, etype, 1 if has_gender else 0, g or "", role, desc, edit_season, now, int(item_id), title_key),
+                            (
+                                name,
+                                name,
+                                etype,
+                                etype,
+                                1 if has_gender else 0,
+                                g or "",
+                                1 if has_role else 0,
+                                role or "",
+                                1 if has_short_desc else 0,
+                                desc or "",
+                                edit_season,
+                                now,
+                                int(item_id),
+                                title_key,
+                            ),
                         )
                         if prev_ent["trust_tier"] == "candidate":
                             conn.execute(

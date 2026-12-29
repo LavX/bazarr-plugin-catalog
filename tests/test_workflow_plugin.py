@@ -133,7 +133,7 @@ class WorkflowManifestTests(unittest.TestCase):
         manifest = json.loads((PLUGIN_DIR / "plugin.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["schema_version"], 2)
         self.assertEqual(manifest["id"], "workflow")
-        self.assertEqual(manifest["version"], "0.1.2")
+        self.assertEqual(manifest["version"], "0.1.3")
         self.assertEqual(manifest["kind"], "workflow")
         self.assertEqual(manifest["kind_api"], "bazarr.workflow.v1")
         self.assertEqual(manifest["min_host_version"], "2.8.3")
@@ -2058,6 +2058,133 @@ class WorkflowPluginTests(unittest.TestCase):
             fail_on["id"] = None
             self.assertEqual(post([1, 2])["status"], 202)
             self.assertEqual(queued, [1, 2])
+
+    def test_terminal_remux_sidecar_removed_suppresses_final_write(self):
+        srt = "1\n00:00:01,000 --> 00:00:02,000\nhello\n"
+        writes: list[dict[str, Any]] = []
+
+        def make_subs_handler():
+            def subs_h(p):
+                if p["op"] == "read":
+                    return {"content_b64": _b64(srt), "format": "srt", "language": "en", "hi": False, "forced": False, "file_version": "v1"}
+                if p["op"] == "write":
+                    writes.append(dict(p))
+                    return {"file_version": "v2"}
+                if p["op"] == "translate":
+                    return {"content_b64": _b64(srt), "format": "srt"}
+                return {}
+            return subs_h
+
+        # 1. Terminal mkv_remux with sidecar_removed=True (and passthrough bytes) suppresses final sidecar write.
+        def plugins_removed_passthrough(p):
+            if p["op"] == "catalog":
+                return {"plugins": [{"id": "mkv_remux", "kind": "post_processor", "provides": ["subtitle.mkv_remux.v1"]}]}
+            return {"content_b64": _b64(srt), "format": "srt", "status": "remuxed", "sidecar_removed": True}
+
+        wf_remux = _simple_workflow(
+            "remux_remove",
+            match={"requires_existing_subtitle": True},
+            steps=[{
+                "id": "remux",
+                "label": "Remux",
+                "kind": "post_processor",
+                "target": {"plugin_id": "mkv_remux"},
+                "params": {"remove_sidecar": True},
+            }],
+        )
+        parsed, errors = self.schema.parse_workflows(_cfg([wf_remux]))
+        self.assertEqual(errors, [])
+
+        writes.clear()
+        ctx = _FakeCtx(handlers={"host.plugins.v1": plugins_removed_passthrough, "host.subtitles.v1": make_subs_handler()})
+        out = asyncio.run(self.executor.execute_workflow(parsed[0], {
+            "target": {"media_type": "movie", "id": 10},
+            "target_language": "en",
+            "write": True,
+        }, ctx))
+        self.assertTrue(out["ok"])
+        self.assertFalse(out["written"])
+        self.assertTrue(out["sidecar_removed"])
+        self.assertEqual(writes, [])
+        self.assertTrue(out["step_trace"][0].get("sidecar_removed"))
+
+        # 2. Terminal mkv_remux returning sidecar_removed=True without passthrough bytes also succeeds cleanly.
+        def plugins_removed_no_content(p):
+            if p["op"] == "catalog":
+                return {"plugins": [{"id": "mkv_remux", "kind": "post_processor", "provides": ["subtitle.mkv_remux.v1"]}]}
+            return {"format": "srt", "status": "remuxed", "sidecar_removed": True}
+
+        writes.clear()
+        ctx_nc = _FakeCtx(handlers={"host.plugins.v1": plugins_removed_no_content, "host.subtitles.v1": make_subs_handler()})
+        out_nc = asyncio.run(self.executor.execute_workflow(parsed[0], {
+            "target": {"media_type": "movie", "id": 10},
+            "target_language": "en",
+            "write": True,
+        }, ctx_nc))
+        self.assertTrue(out_nc["ok"])
+        self.assertFalse(out_nc["written"])
+        self.assertTrue(out_nc["sidecar_removed"])
+        self.assertEqual(writes, [])
+
+        # 3. Trailing skipped step preserves sidecar_removed and still suppresses write.
+        wf_trailing_skip = _simple_workflow(
+            "remux_then_skipped",
+            match={"requires_existing_subtitle": True},
+            steps=[
+                {"id": "remux", "label": "Remux", "kind": "post_processor", "target": {"plugin_id": "mkv_remux"}},
+                {
+                    "id": "tr_skip",
+                    "label": "Translate",
+                    "kind": "translator",
+                    "depends_on": ["remux"],
+                    "when": {"source_lang_ne_target": True},
+                },
+            ],
+        )
+        parsed_skip, errors = self.schema.parse_workflows(_cfg([wf_trailing_skip]))
+        self.assertEqual(errors, [])
+        writes.clear()
+        ctx_skip = _FakeCtx(handlers={"host.plugins.v1": plugins_removed_passthrough, "host.subtitles.v1": make_subs_handler()})
+        out_skip = asyncio.run(self.executor.execute_workflow(parsed_skip[0], {
+            "target": {"media_type": "movie", "id": 10},
+            "target_language": "en",
+            "write": True,
+        }, ctx_skip))
+        self.assertTrue(out_skip["ok"])
+        self.assertFalse(out_skip["written"])
+        self.assertTrue(out_skip["sidecar_removed"])
+        self.assertEqual(writes, [])
+
+        # 4. Non-terminal remux followed by an active translator writes the newly translated target subtitle.
+        writes.clear()
+        ctx_tr = _FakeCtx(handlers={"host.plugins.v1": plugins_removed_passthrough, "host.subtitles.v1": make_subs_handler()})
+        out_tr = asyncio.run(self.executor.execute_workflow(parsed_skip[0], {
+            "target": {"media_type": "movie", "id": 10},
+            "target_language": "hu",
+            "write": True,
+        }, ctx_tr))
+        self.assertTrue(out_tr["ok"])
+        self.assertTrue(out_tr["written"])
+        self.assertNotIn("sidecar_removed", out_tr)
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(writes[0]["language"], "hu")
+
+        # 5. Terminal remux with sidecar_removed=False still performs the final sidecar write.
+        def plugins_kept(p):
+            if p["op"] == "catalog":
+                return {"plugins": [{"id": "mkv_remux", "kind": "post_processor", "provides": ["subtitle.mkv_remux.v1"]}]}
+            return {"content_b64": _b64(srt), "format": "srt", "status": "remuxed", "sidecar_removed": False}
+
+        writes.clear()
+        ctx_kept = _FakeCtx(handlers={"host.plugins.v1": plugins_kept, "host.subtitles.v1": make_subs_handler()})
+        out_kept = asyncio.run(self.executor.execute_workflow(parsed[0], {
+            "target": {"media_type": "movie", "id": 10},
+            "target_language": "en",
+            "write": True,
+        }, ctx_kept))
+        self.assertTrue(out_kept["ok"])
+        self.assertTrue(out_kept["written"])
+        self.assertEqual(len(writes), 1)
 
 
 if __name__ == "__main__":

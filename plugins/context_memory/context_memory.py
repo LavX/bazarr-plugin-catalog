@@ -1077,6 +1077,10 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         raw_b64 = req.get("content_b64")
         sub_fmt = str(req.get("format") or "srt").lstrip(".").lower()
         source_sha = str(req.get("source_sub_sha256") or "")
+        selected_sub_ref: Mapping[str, Any] | None = (
+            req["subtitle_ref"] if isinstance(req.get("subtitle_ref"), Mapping) else None
+        )
+        read_res: Mapping[str, Any] | None = None
 
         if isinstance(raw_b64, str) and raw_b64:
             parsed = parse_subtitle(base64.b64decode(raw_b64), sub_fmt)
@@ -1087,7 +1091,7 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         else:
             if host is None or not isinstance(tgt, Mapping):
                 raise PluginError(NOT_FOUND, "No source subtitle or host target available.")
-            sub_ref = req.get("subtitle_ref")
+            sub_ref = selected_sub_ref
             if not isinstance(sub_ref, Mapping):
                 external_subs = [s for s in subtitles if not s.get("embedded")]
                 if source_lang:
@@ -1098,10 +1102,14 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
                     sub_ref = external_subs[0]
             if not isinstance(sub_ref, Mapping):
                 raise PluginError(NOT_FOUND, "No external source subtitle found on this media item.")
+            selected_sub_ref = sub_ref
             if not source_lang and sub_ref.get("language"):
                 source_lang = normalize_lang(str(sub_ref["language"]))
-            read_res = host.subtitles.read_sync(_host_target(tgt) or tgt, sub_ref, timeout=20.0)
-            raw_bytes, sub_fmt = subtitle_bytes_from_host_result(read_res)
+            raw_read_res = host.subtitles.read_sync(_host_target(tgt) or tgt, sub_ref, timeout=20.0)
+            read_res = raw_read_res if isinstance(raw_read_res, Mapping) else None
+            if not source_lang and read_res is not None and read_res.get("language"):
+                source_lang = normalize_lang(str(read_res["language"]))
+            raw_bytes, sub_fmt = subtitle_bytes_from_host_result(raw_read_res)
             parsed = parse_subtitle(raw_bytes, sub_fmt)
 
         if parsed is not None:
@@ -1239,13 +1247,22 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         if parsed is not None and (should_write or bool(req.get("return_content", False)) or not should_write):
             out_b64 = base64.b64encode(output_text.encode("utf-8")).decode("ascii")
         if should_write and out_b64 is not None:
+            def _resolve_flag(key: str) -> bool:
+                if key in req and req.get(key) is not None:
+                    return bool(req.get(key))
+                if read_res is not None and key in read_res and read_res.get(key) is not None:
+                    return bool(read_res.get(key))
+                if selected_sub_ref is not None and key in selected_sub_ref and selected_sub_ref.get(key) is not None:
+                    return bool(selected_sub_ref.get(key))
+                return False
+
             written_info = dict(
                 host.subtitles.write_sync(
                     _host_target(tgt) or tgt,
                     content_b64=out_b64,
                     language=target_lang,
-                    hi=bool(req.get("hi", False)),
-                    forced=bool(req.get("forced", False)),
+                    hi=_resolve_flag("hi"),
+                    forced=_resolve_flag("forced"),
                     format=parsed.fmt,
                     create_backup=True,
                     history_note="Translated with Per-Title Context Memory",

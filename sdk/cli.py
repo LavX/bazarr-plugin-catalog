@@ -120,7 +120,9 @@ PLUGIN_PLATFORMS = frozenset({
 PLUGIN_RUNTIMES = frozenset({
     ("python", "worker"), ("archive", "worker"), ("archive", "daemon"), ("oci", "daemon"), ("none", "external"),
 })
-PLUGIN_PERMISSIONS = frozenset({"network", "media_read", "media_write", "data_dir", "binaries", "docker", "interactive_login"})
+PLUGIN_PERMISSIONS = frozenset(
+    {"network", "media_read", "media_write", "data_dir", "binaries", "docker", "interactive_login", "vpn_tunnel"}
+)
 PLUGIN_LOGIN_KEYS = frozenset({"argv", "flow", "paths"})
 PLUGIN_LOGIN_FLOWS = frozenset({"device_code", "paste_code"})
 PLUGIN_SETTING_TYPES = frozenset({
@@ -569,16 +571,24 @@ def _validate_plugin_login(where, manifest, permissions):
 # allowlisted values, so a manifest never names a device, a Docker flag or a command. The rules mirror the
 # host's bazarr/provider_hub/service_spec.py; the host re-validates on install.
 SERVICE_SPEC_KEYS = frozenset({
-    "port", "health_path", "gpu_profile", "route_profile", "env", "cache_volume", "read_only_rootfs", "tmpfs",
-    "memory_mb", "cpus", "pids_limit", "shm_mb", "startup_timeout_seconds", "pull_deadline_seconds",
-    "pull_idle_timeout_seconds", "health_start_period_seconds", "idle_timeout_seconds", "gpu_help",
+    "port", "control_port", "health_path", "health_mode", "gpu_profile", "network_profile", "lifecycle",
+    "route_profile", "egress_routing", "env", "runtime_env_allowlist", "secret_file_allowlist",
+    "cache_volume", "state_volume", "read_only_rootfs", "tmpfs", "memory_mb", "cpus", "pids_limit",
+    "shm_mb", "startup_timeout_seconds", "pull_deadline_seconds", "pull_idle_timeout_seconds",
+    "health_start_period_seconds", "idle_timeout_seconds", "gpu_help",
 })
-SERVICE_SPEC_REQUIRED_KEYS = frozenset({"port", "health_path", "gpu_profile", "route_profile"})
+SERVICE_SPEC_REQUIRED_KEYS = frozenset({"port", "gpu_profile", "route_profile"})
 SERVICE_GPU_PROFILES = frozenset({"none", "cuda", "vulkan"})
-SERVICE_ROUTE_PROFILES = frozenset({"flaresolverr", "ai_harness", "openai_audio"})
+SERVICE_NETWORK_PROFILES = frozenset({"none", "vpn_tunnel"})
+SERVICE_LIFECYCLES = frozenset({"on_demand", "persistent"})
+SERVICE_HEALTH_MODES = frozenset({"http_python", "image_default"})
+SERVICE_STATE_VOLUMES = frozenset({"/data"})
+SERVICE_EGRESS_ROUTING = frozenset({"inherit", "bypass"})
+SERVICE_ROUTE_PROFILES = frozenset({"flaresolverr", "ai_harness", "openai_audio", "egress_proxy"})
 # (minimum, maximum) of each integer limit.
 SERVICE_SPEC_INT_RANGES = {
     "port": (1024, 65535),
+    "control_port": (1024, 65535),
     "memory_mb": (128, 16384),
     "pids_limit": (32, 4096),
     "shm_mb": (64, 1024),
@@ -591,10 +601,13 @@ SERVICE_SPEC_INT_RANGES = {
 SERVICE_SPEC_CPUS_RANGE = (0.25, 16.0)
 SERVICE_ENV_MAX_ENTRIES = 32
 SERVICE_ENV_MAX_VALUE = 512
+SERVICE_RUNTIME_ENV_ALLOWLIST_MAX = 64
+SERVICE_SECRET_FILE_ALLOWLIST_MAX = 32
 _SERVICE_ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
+_SERVICE_SECRET_FILE_RE = re.compile(r"^/data/secrets/[A-Za-z0-9._-]{1,64}\Z")
 SERVICE_ENV_DENIED_KEYS = frozenset({
     "PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "PYTHONPATH", "PYTHONHOME", "DOCKER_HOST", "HTTP_PROXY",
-    "HTTPS_PROXY", "NO_PROXY", "HOME", "TMPDIR",
+    "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "HOME", "TMPDIR", "CUDA_VISIBLE_DEVICES",
 })
 SERVICE_ENV_DENIED_PREFIXES = ("NVIDIA_", "AMD_", "DOCKER_", "BAZARR_", "LD_")
 SERVICE_CACHE_ROOTS = ("/cache", "/data", "/models", "/root/.cache", "/tmp/cache", "/var/cache", "/home")
@@ -653,6 +666,10 @@ _SETTINGS_PAGE_TEMPLATE_RE = re.compile(r"\{([^{}]*)\}")
 # or pinned to an older release. When bazarr_plugin_sdk.kinds is importable, each served kind API is
 # loaded directly from its KindSpec and merged on top of these fallbacks.
 _FALLBACK_KIND_API_METHODS = {
+    "bazarr.egress_proxy.v1": frozenset({
+        "describe", "validate", "migrate", "resolve_route", "get_status", "test", "run_action",
+        "on_install", "on_upgrade", "on_uninstall", "on_enable", "on_disable",
+    }),
     "bazarr.extension.v1": frozenset({
         "describe", "validate", "migrate", "contributions", "options", "test", "run", "on_task", "on_event",
         "on_webhook", "run_action", "on_install", "on_upgrade", "on_uninstall", "on_enable", "on_disable",
@@ -681,6 +698,11 @@ _FALLBACK_KIND_API_METHODS = {
 # settings field name when it is one of these: anything else is merged into the config the worker receives and
 # could override a field that the host has granted, origin-bound or validated.
 _FALLBACK_KIND_API_METHOD_PARAMS = {
+    "bazarr.egress_proxy.v1": {
+        "migrate": frozenset({"from_version", "settings"}),
+        "on_upgrade": frozenset({"from_version"}),
+        "run_action": frozenset({"action"}),
+    },
     "bazarr.extension.v1": {
         "migrate": frozenset({"from_version", "settings"}),
         "options": frozenset({"field"}),
@@ -815,21 +837,50 @@ def validate_service_spec(where, manifest):
     for key in SERVICE_SPEC_INT_RANGES:
         if key in spec:
             _spec_int(where, spec, key)
-    health_path = spec["health_path"]
-    if (
-        not isinstance(health_path, str) or not health_path.startswith("/") or len(health_path) > SERVICE_HEALTH_PATH_MAX
-        or ".." in health_path or any(ch.isspace() or ch in "?#\\\x00" for ch in health_path)
-    ):
+    if "control_port" in spec and spec["control_port"] == spec["port"]:
+        raise CatalogError(f"{where} service_spec.control_port must differ from service_spec.port")
+    health_mode = spec.get("health_mode", "http_python")
+    if not isinstance(health_mode, str) or health_mode not in SERVICE_HEALTH_MODES:
         raise CatalogError(
-            f"{where} service_spec.health_path must be an absolute URL path of at most {SERVICE_HEALTH_PATH_MAX} "
-            "characters with no '..', whitespace, query or fragment"
+            f"{where} service_spec.health_mode must be one of {', '.join(sorted(SERVICE_HEALTH_MODES))}"
         )
+    if "health_path" in spec:
+        health_path = spec["health_path"]
+        if (
+            not isinstance(health_path, str) or not health_path.startswith("/") or len(health_path) > SERVICE_HEALTH_PATH_MAX
+            or ".." in health_path or any(ch.isspace() or ch in "?#\\\x00" for ch in health_path)
+        ):
+            raise CatalogError(
+                f"{where} service_spec.health_path must be an absolute URL path of at most {SERVICE_HEALTH_PATH_MAX} "
+                "characters with no '..', whitespace, query or fragment"
+            )
+    elif health_mode == "http_python":
+        raise CatalogError(f"{where} service_spec must declare health_path when health_mode is http_python")
     if spec["gpu_profile"] not in SERVICE_GPU_PROFILES:
         raise CatalogError(f"{where} service_spec.gpu_profile must be one of {', '.join(sorted(SERVICE_GPU_PROFILES))}")
+    network_profile = spec.get("network_profile", "none")
+    if not isinstance(network_profile, str) or network_profile not in SERVICE_NETWORK_PROFILES:
+        raise CatalogError(
+            f"{where} service_spec.network_profile must be one of {', '.join(sorted(SERVICE_NETWORK_PROFILES))}"
+        )
+    permissions = manifest.get("permissions") or []
+    if network_profile == "vpn_tunnel" and "vpn_tunnel" not in permissions:
+        raise CatalogError(f"{where} service_spec.network_profile 'vpn_tunnel' requires the vpn_tunnel permission")
+    lifecycle = spec.get("lifecycle", "on_demand")
+    if not isinstance(lifecycle, str) or lifecycle not in SERVICE_LIFECYCLES:
+        raise CatalogError(f"{where} service_spec.lifecycle must be one of {', '.join(sorted(SERVICE_LIFECYCLES))}")
     if spec["route_profile"] not in SERVICE_ROUTE_PROFILES:
         raise CatalogError(
             f"{where} service_spec.route_profile must be one of {', '.join(sorted(SERVICE_ROUTE_PROFILES))}"
         )
+    if "egress_routing" in spec:
+        egress_routing = spec["egress_routing"]
+        if not isinstance(egress_routing, str) or egress_routing not in SERVICE_EGRESS_ROUTING:
+            raise CatalogError(
+                f"{where} service_spec.egress_routing must be one of {', '.join(sorted(SERVICE_EGRESS_ROUTING))}"
+            )
+        if spec["route_profile"] == "egress_proxy" and egress_routing == "inherit":
+            raise CatalogError(f"{where} service_spec.egress_routing cannot be inherit for egress_proxy route_profile")
     env = spec.get("env", {})
     if not isinstance(env, dict) or len(env) > SERVICE_ENV_MAX_ENTRIES:
         raise CatalogError(f"{where} service_spec.env must be an object of at most {SERVICE_ENV_MAX_ENTRIES} entries")
@@ -846,8 +897,28 @@ def validate_service_spec(where, manifest):
                 f"{where} service_spec.env.{key} must be text of at most {SERVICE_ENV_MAX_VALUE} characters "
                 "on one line"
             )
+    if "runtime_env_allowlist" in spec:
+        allowlist = spec["runtime_env_allowlist"]
+        if (
+            not isinstance(allowlist, list)
+            or not allowlist
+            or len(allowlist) > SERVICE_RUNTIME_ENV_ALLOWLIST_MAX
+            or len(set(allowlist)) != len(allowlist)
+            or not all(isinstance(k, str) for k in allowlist)
+        ):
+            raise CatalogError(
+                f"{where} service_spec.runtime_env_allowlist must list 1 to {SERVICE_RUNTIME_ENV_ALLOWLIST_MAX} unique keys"
+            )
+        for key in allowlist:
+            if not _SERVICE_ENV_KEY_RE.match(key):
+                raise CatalogError(
+                    f"{where} service_spec.runtime_env_allowlist key {key!r} must be an upper-case variable name"
+                )
+            if key in SERVICE_ENV_DENIED_KEYS or key.startswith(SERVICE_ENV_DENIED_PREFIXES):
+                raise CatalogError(f"{where} service_spec.runtime_env_allowlist must not allow {key}")
     if spec["route_profile"] == "flaresolverr" and env.get("LOG_LEVEL", "warning") != "warning":
         raise CatalogError(f"{where} service_spec.env.LOG_LEVEL must stay warning for a FlareSolverr route profile")
+    cache = None
     if "cache_volume" in spec:
         cache = spec["cache_volume"]
         if not _spec_container_path(cache) or not _under_roots(cache, SERVICE_CACHE_ROOTS) or cache == "/home":
@@ -855,6 +926,36 @@ def validate_service_spec(where, manifest):
                 f"{where} service_spec.cache_volume must be an absolute container path under "
                 f"{', '.join(SERVICE_CACHE_ROOTS)}"
             )
+    state_vol = None
+    if "state_volume" in spec:
+        state_vol = spec["state_volume"]
+        if not isinstance(state_vol, str) or state_vol not in SERVICE_STATE_VOLUMES:
+            raise CatalogError(
+                f"{where} service_spec.state_volume must be one of {', '.join(sorted(SERVICE_STATE_VOLUMES))}"
+            )
+        if cache is not None and (
+            cache == state_vol or cache.startswith(state_vol + "/") or state_vol.startswith(cache + "/")
+        ):
+            raise CatalogError(f"{where} service_spec.state_volume must not overlap service_spec.cache_volume")
+    if "secret_file_allowlist" in spec:
+        secret_files = spec["secret_file_allowlist"]
+        if (
+            not isinstance(secret_files, list)
+            or not secret_files
+            or len(secret_files) > SERVICE_SECRET_FILE_ALLOWLIST_MAX
+            or len(set(secret_files)) != len(secret_files)
+            or not all(isinstance(p, str) for p in secret_files)
+        ):
+            raise CatalogError(
+                f"{where} service_spec.secret_file_allowlist must list 1 to {SERVICE_SECRET_FILE_ALLOWLIST_MAX} unique paths"
+            )
+        if state_vol != "/data":
+            raise CatalogError(f"{where} service_spec.secret_file_allowlist requires service_spec.state_volume '/data'")
+        for path in secret_files:
+            if not _SERVICE_SECRET_FILE_RE.match(path) or path.rsplit("/", 1)[-1] in (".", ".."):
+                raise CatalogError(
+                    f"{where} service_spec.secret_file_allowlist path {path!r} must be directly under /data/secrets/"
+                )
     if "read_only_rootfs" in spec and not isinstance(spec["read_only_rootfs"], bool):
         raise CatalogError(f"{where} service_spec.read_only_rootfs must be true or false")
     if "tmpfs" in spec:
@@ -867,6 +968,12 @@ def validate_service_spec(where, manifest):
             if not _spec_container_path(path) or not _under_roots(path, SERVICE_TMPFS_ROOTS):
                 raise CatalogError(
                     f"{where} service_spec.tmpfs path {path!r} must be under {', '.join(SERVICE_TMPFS_ROOTS)}"
+                )
+            if state_vol is not None and (
+                path == state_vol or path.startswith(state_vol + "/") or state_vol.startswith(path + "/")
+            ):
+                raise CatalogError(
+                    f"{where} service_spec.tmpfs path {path!r} must not overlap service_spec.state_volume"
                 )
             if (
                 not isinstance(size, str) or not _SERVICE_TMPFS_SIZE_RE.match(size)

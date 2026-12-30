@@ -30,6 +30,13 @@ _SEMVER_RE = re.compile(
 _DIGEST_RE = re.compile(r"^sha256:[a-f0-9]{64}$")
 _AI_TRANSLATOR_PACKAGE = "lavx-ai-subtitle-translator"
 _AI_HARNESS_IMAGE = "ghcr.io/lavx/bazarr-ai-harness"
+_GLUETUN_IMAGE = "qmcgaw/gluetun"
+_SERVICE_IMAGE_TARGETS = {
+    "bazarr-ai-harness": ("ai_harness", _AI_HARNESS_IMAGE),
+    "ai_harness": ("ai_harness", _AI_HARNESS_IMAGE),
+    "gluetun": ("gluetun_daemon", _GLUETUN_IMAGE),
+    "gluetun_daemon": ("gluetun_daemon", _GLUETUN_IMAGE),
+}
 _BACKEND_ENDPOINTS = {
     "anthropic": ["https://api.anthropic.com:443"],
     "gemini": ["https://generativelanguage.googleapis.com:443"],
@@ -238,24 +245,26 @@ def _next_service_version(current_version: str, tag: str | None) -> str:
     return f"{match.group('major')}.{match.group('minor')}.{int(match.group('patch')) + 1}"
 
 
-def bump_ai_harness(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
-    """Apply a ``bazarr-ai-harness`` OCI index digest release payload."""
-    service = payload.get("service") or "bazarr-ai-harness"
-    if service != "bazarr-ai-harness":
+def bump_service_image(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
+    """Apply an OCI index digest release payload for a managed service plugin."""
+    service = str(payload.get("service") or payload.get("plugin") or "bazarr-ai-harness").strip()
+    target = _SERVICE_IMAGE_TARGETS.get(service)
+    if target is None:
         raise BumpError(f"unsupported service for service-image-release: {service!r}")
-    image = str(payload.get("image") or _AI_HARNESS_IMAGE).strip()
-    if image != _AI_HARNESS_IMAGE:
-        raise BumpError(f"unexpected AI Harness image: {image!r}")
+    plugin_id, expected_image = target
+    image = str(payload.get("image") or expected_image).strip()
+    if image != expected_image:
+        raise BumpError(f"unexpected {plugin_id} image: {image!r}")
     digest = str(payload.get("digest") or "").strip()
     if not _DIGEST_RE.fullmatch(digest):
         raise BumpError(f"digest must match sha256:<64 hex>: {digest!r}")
 
-    plugin_dir = root / "plugins" / "ai_harness"
+    plugin_dir = root / "plugins" / plugin_id
     manifest_path = plugin_dir / "plugin.json"
     manifest = cli.read_json(manifest_path)
     runtime = manifest.setdefault("runtime", {})
     if runtime.get("image") == image and runtime.get("index_digest") == digest:
-        return {"changed": False, "plugin": "ai_harness", "digest": digest}
+        return {"changed": False, "plugin": plugin_id, "digest": digest}
 
     new_version = _next_service_version(str(manifest["version"]), payload.get("tag"))
     runtime["image"] = image
@@ -271,16 +280,21 @@ def bump_ai_harness(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
     short_digest = digest.removeprefix("sha256:")[:12]
     return {
         "changed": True,
-        "plugin": "ai_harness",
+        "plugin": plugin_id,
         "version": new_version,
         "digest": digest,
-        "branch": f"auto-bump/ai_harness-{short_digest}",
-        "title": f"chore(catalog): bump ai_harness to {new_version} ({short_digest})",
+        "branch": f"auto-bump/{plugin_id}-{short_digest}",
+        "title": f"chore(catalog): bump {plugin_id} to {new_version} ({short_digest})",
         "body": (
-            f"Automated OCI index digest update for `ai_harness` `{new_version}`.\n\n"
+            f"Automated OCI index digest update for `{plugin_id}` `{new_version}`.\n\n"
             f"- Image: `{image}@{digest}`"
         ),
     }
+
+
+def bump_ai_harness(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
+    """Apply a ``bazarr-ai-harness`` OCI index digest release payload."""
+    return bump_service_image(root, payload)
 
 
 def apply_event(
@@ -299,7 +313,7 @@ def apply_event(
             settings_fetcher=settings_fetcher,
         )
     if event_type == "service-image-release":
-        return bump_ai_harness(root, payload)
+        return bump_service_image(root, payload)
     raise BumpError(f"unsupported dispatch event type: {event_type!r}")
 
 

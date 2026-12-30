@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en" data-color-scheme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gluetun VPN Setup</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="../../_sdk/ui-bridge.v1.js" defer></script>
+  <script src="settings.js" defer></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="header-row">
+      <div>
+        <h1>Gluetun VPN Setup</h1>
+        <p id="setup-subtitle">Configure how Bazarr+ routes outbound internet traffic through Gluetun.</p>
+      </div>
+      <span id="header-status-pill" class="status-pill">Checking</span>
+    </header>
+
+    <div id="feedback-banner" class="banner hidden" role="status"></div>
+
+    <nav class="step-nav" role="tablist" aria-label="Setup steps">
+      <button id="step-btn-1" type="button" class="step-btn active" data-step="1">1. Connection Mode</button>
+      <button id="step-btn-2" type="button" class="step-btn" data-step="2">2. Provider and Credentials</button>
+      <button id="step-btn-3" type="button" class="step-btn" data-step="3">3. Verify and Enable</button>
+    </nav>
+
+    <section id="step-panel-1" class="section">
+      <h2>Choose connection mode</h2>
+      <p id="host-cap-summary">Detecting host Docker and Gluetun environment...</p>
+
+      <div class="mode-list" role="radiogroup" aria-label="Gluetun connection mode">
+        <label class="mode-option" data-mode="managed_service">
+          <input type="radio" name="gluetun-mode" value="managed_service">
+          <div>
+            <div class="mode-title">Managed Gluetun Container</div>
+            <div id="managed-mode-desc" class="mode-desc">
+              Bazarr+ manages the pinned Gluetun VPN daemon container automatically. Requires Docker socket and /dev/net/tun.
+            </div>
+          </div>
+        </label>
+
+        <label class="mode-option" data-mode="external_proxy">
+          <input type="radio" name="gluetun-mode" value="external_proxy">
+          <div>
+            <div class="mode-title">External or Existing Gluetun</div>
+            <div id="external-mode-desc" class="mode-desc">
+              Connect to a Gluetun container you already run in Docker Compose or on your network via its HTTP proxy and Control Server.
+            </div>
+          </div>
+        </label>
+
+        <label class="mode-option" data-mode="monitor_only">
+          <input type="radio" name="gluetun-mode" value="monitor_only">
+          <div>
+            <div class="mode-title">Monitor Only (network_mode: service:gluetun)</div>
+            <div id="monitor-mode-desc" class="mode-desc">
+              Bazarr+ already shares Gluetun's network namespace. Show live VPN status and exit IP without overriding proxy routing.
+            </div>
+          </div>
+        </label>
+
+        <label class="mode-option" data-mode="disabled">
+          <input type="radio" name="gluetun-mode" value="disabled">
+          <div>
+            <div class="mode-title">Disabled</div>
+            <div class="mode-desc">Keep Gluetun installed without routing Bazarr+ traffic through a VPN.</div>
+          </div>
+        </label>
+      </div>
+
+      <div id="compose-snippet-wrap" class="section hidden">
+        <h3>Minimal Docker Compose example</h3>
+        <pre id="compose-snippet" class="code-block">services:
+  gluetun:
+    image: qmcgaw/gluetun:v3.40.0
+    cap_add: [NET_ADMIN]
+    devices: [/dev/net/tun:/dev/net/tun]
+    environment:
+      - VPN_SERVICE_PROVIDER=mullvad
+      - VPN_TYPE=wireguard
+      - HTTPPROXY=on
+      - HTTPPROXY_LISTENING_ADDRESS=:8888</pre>
+      </div>
+
+      <div class="btn-row">
+        <button id="btn-detect" type="button" class="btn">Re-detect Environment</button>
+        <button id="btn-next-1" type="button" class="btn btn-primary">Next: Credentials</button>
+      </div>
+    </section>
+
+    <section id="step-panel-2" class="section hidden">
+      <div id="managed-creds-wrap">
+        <h2>VPN provider and credentials</h2>
+        <div class="form-grid">
+          <div class="field">
+            <label for="provider-search">Search VPN providers (35+ supported)</label>
+            <input id="provider-search" type="text" placeholder="Filter by provider name...">
+          </div>
+          <div class="field">
+            <label for="provider-select">VPN Provider</label>
+            <select id="provider-select"></select>
+          </div>
+          <div class="field">
+            <label for="protocol-select">Protocol</label>
+            <select id="protocol-select">
+              <option value="wireguard">WireGuard</option>
+              <option value="openvpn">OpenVPN</option>
+            </select>
+          </div>
+        </div>
+
+        <p id="provider-hint"></p>
+
+        <div id="conf-dropzone" class="dropzone">
+          <div class="field">
+            <label for="conf-paste">Quick Import: drop or paste WireGuard (.conf) or OpenVPN (.ovpn)</label>
+            <textarea id="conf-paste" placeholder="Paste WireGuard .conf or OpenVPN .ovpn contents here, or drop a file..."></textarea>
+          </div>
+          <div class="btn-row">
+            <button id="btn-parse-wg" type="button" class="btn btn-sm">Import WireGuard .conf</button>
+            <button id="btn-parse-ovpn" type="button" class="btn btn-sm">Import and Sanitize OpenVPN .ovpn</button>
+          </div>
+          <div id="import-summary" class="banner hidden"></div>
+        </div>
+
+        <div id="wg-fields" class="form-grid">
+          <div class="field">
+            <label for="wg-private-key">WireGuard Private Key (stored encrypted)</label>
+            <input id="wg-private-key" type="password" autocomplete="off" placeholder="Leave blank to keep saved key">
+          </div>
+          <div class="field">
+            <label for="wg-addresses">WireGuard Addresses</label>
+            <input id="wg-addresses" type="text" placeholder="10.64.0.2/32">
+          </div>
+          <div class="field">
+            <label for="wg-preshared-key">WireGuard Preshared Key (optional)</label>
+            <input id="wg-preshared-key" type="password" autocomplete="off" placeholder="Optional">
+          </div>
+          <div class="field">
+            <label for="wg-public-key">Custom Peer Public Key (Custom provider only)</label>
+            <input id="wg-public-key" type="text" placeholder="Optional">
+          </div>
+          <div class="field">
+            <label for="wg-endpoint-ip">Custom Endpoint IP or Host</label>
+            <input id="wg-endpoint-ip" type="text" placeholder="Optional">
+          </div>
+          <div class="field">
+            <label for="wg-endpoint-port">Custom Endpoint Port</label>
+            <input id="wg-endpoint-port" type="text" placeholder="51820">
+          </div>
+          <div class="field">
+            <label for="wg-mtu">WireGuard MTU (optional)</label>
+            <input id="wg-mtu" type="text" placeholder="1320">
+          </div>
+        </div>
+
+        <div id="ovpn-fields" class="form-grid hidden">
+          <div class="field">
+            <label for="ovpn-user">OpenVPN Username (stored encrypted)</label>
+            <input id="ovpn-user" type="password" autocomplete="off" placeholder="Leave blank to keep saved username">
+          </div>
+          <div class="field">
+            <label for="ovpn-password">OpenVPN Password (stored encrypted)</label>
+            <input id="ovpn-password" type="password" autocomplete="off" placeholder="Leave blank to keep saved password">
+          </div>
+        </div>
+
+        <div class="form-grid">
+          <div class="field">
+            <label for="server-countries">Server Country</label>
+            <input id="server-countries" type="text" list="country-list" placeholder="e.g. Netherlands, Switzerland">
+            <datalist id="country-list"></datalist>
+          </div>
+          <div class="field">
+            <label for="server-cities">Server City (optional)</label>
+            <input id="server-cities" type="text" placeholder="e.g. Amsterdam">
+          </div>
+          <div class="field">
+            <label for="server-regions">Server Region (optional)</label>
+            <input id="server-regions" type="text" placeholder="Optional">
+          </div>
+        </div>
+      </div>
+
+      <div id="external-creds-wrap" class="hidden">
+        <h2>External Gluetun endpoints</h2>
+        <div class="form-grid">
+          <div class="field">
+            <label for="ext-proxy-url">HTTP / HTTPS Proxy URL</label>
+            <input id="ext-proxy-url" type="text" placeholder="http://gluetun:8888">
+          </div>
+          <div class="field">
+            <label for="ext-control-url">Control Server URL (optional)</label>
+            <input id="ext-control-url" type="text" placeholder="http://gluetun:8000">
+          </div>
+          <div class="field">
+            <label for="ext-proxy-user">Proxy Username (optional)</label>
+            <input id="ext-proxy-user" type="password" autocomplete="off" placeholder="Optional">
+          </div>
+          <div class="field">
+            <label for="ext-proxy-pass">Proxy Password (optional)</label>
+            <input id="ext-proxy-pass" type="password" autocomplete="off" placeholder="Optional">
+          </div>
+          <div class="field">
+            <label for="ext-control-key">Control Server API Key (optional)</label>
+            <input id="ext-control-key" type="password" autocomplete="off" placeholder="Optional">
+          </div>
+        </div>
+      </div>
+
+      <div class="btn-row">
+        <button id="btn-back-2" type="button" class="btn">Back</button>
+        <button id="btn-next-2" type="button" class="btn btn-primary">Next: Verify and Bypass</button>
+      </div>
+    </section>
+
+    <section id="step-panel-3" class="section hidden">
+      <h2>Smart bypass and Kill-Switch</h2>
+
+      <label class="check-row">
+        <input id="chk-kill-switch" type="checkbox" checked>
+        <span>Enable Fail-Closed Kill-Switch (recommended: blocks clearnet leaks if VPN drops)</span>
+      </label>
+
+      <label class="check-row">
+        <input id="chk-bypass-local" type="checkbox" checked>
+        <span>Bypass local networks (RFC1918, Docker services, and configured Arr / Media Server hosts)</span>
+      </label>
+
+      <label class="check-row">
+        <input id="chk-route-remote-arr" type="checkbox">
+        <span>Route remote public-domain Arr and Media Server hosts through VPN</span>
+      </label>
+
+      <div>
+        <h3>Detected local Arr and Media Server targets</h3>
+        <div id="local-target-chips" class="chip-list"></div>
+      </div>
+
+      <div class="field">
+        <label for="custom-bypass">Additional Bypass CIDRs or Domains (comma or newline separated)</label>
+        <textarea id="custom-bypass" placeholder="10.20.0.0/16, .mycorp.internal"></textarea>
+      </div>
+
+      <div id="verify-result" class="banner hidden"></div>
+
+      <div class="btn-row">
+        <button id="btn-back-3" type="button" class="btn">Back</button>
+        <button id="btn-save-only" type="button" class="btn">Save Settings</button>
+        <button id="btn-apply-verify" type="button" class="btn btn-primary">Save, Verify VPN IP, and Enable</button>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

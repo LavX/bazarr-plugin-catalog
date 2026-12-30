@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en" data-color-scheme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VPN Status</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="../../_sdk/ui-bridge.v1.js" defer></script>
+  <script src="status.js" defer></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="header-row">
+      <div>
+        <h1>Gluetun VPN Status</h1>
+        <p>Live egress tunnel status, companion routing, split-tunnel tester, and scrubbed daemon logs.</p>
+      </div>
+      <div class="btn-row">
+        <span id="status-pill" class="status-pill">Loading</span>
+        <button id="btn-refresh" type="button" class="btn btn-sm">Refresh</button>
+        <button id="btn-reconnect" type="button" class="btn btn-sm">Reconnect</button>
+        <button id="btn-pause" type="button" class="btn btn-danger btn-sm">Emergency Pause</button>
+      </div>
+    </header>
+
+    <div id="status-banner" class="banner hidden" role="status"></div>
+
+    <section class="section">
+      <h2>Tunnel overview</h2>
+      <div class="kv-list">
+        <div class="kv-key">Exit IP</div>
+        <div class="kv-val">
+          <span id="val-exit-ip" class="blurred">Unavailable</span>
+          <button id="btn-toggle-ip" type="button" class="btn btn-sm">Show IP</button>
+        </div>
+        <div class="kv-key">Location</div>
+        <div id="val-location" class="kv-val">Unknown</div>
+        <div class="kv-key">Provider / Mode</div>
+        <div id="val-provider" class="kv-val">Disabled</div>
+        <div class="kv-key">Kill-Switch</div>
+        <div id="val-kill-switch" class="kv-val">Enabled</div>
+      </div>
+
+      <div class="counter-row">
+        <span>Proxied: <strong id="cnt-proxied">0</strong></span>
+        <span>Bypassed: <strong id="cnt-bypassed">0</strong></span>
+        <span>Blocked: <strong id="cnt-blocked">0</strong></span>
+      </div>
+    </section>
+
+    <section class="section">
+      <h2>Managed companion containers</h2>
+      <div id="companion-chips" class="chip-list"></div>
+    </section>
+
+    <section class="section">
+      <h2>Quick location switcher</h2>
+      <div class="field-row">
+        <input id="switch-country" type="text" placeholder="Country (e.g. Netherlands)">
+        <input id="switch-city" type="text" placeholder="City (optional)">
+        <button id="btn-switch-loc" type="button" class="btn btn-primary btn-sm">Switch</button>
+      </div>
+    </section>
+
+    <section class="section">
+      <h2>Split-tunnel route tester</h2>
+      <div class="field-row">
+        <input id="route-test-input" type="text" placeholder="https://api.opensubtitles.com or 192.168.1.50:8989">
+        <button id="btn-test-route" type="button" class="btn btn-sm">Test Route</button>
+      </div>
+      <div id="route-test-output" class="banner hidden"></div>
+    </section>
+
+    <section class="section">
+      <h2>Scrubbed Gluetun logs</h2>
+      <div class="btn-row">
+        <button id="btn-load-logs" type="button" class="btn btn-sm">Load Recent Logs</button>
+      </div>
+      <pre id="logs-output" class="code-block">Click Load Recent Logs to fetch scrubbed container output.</pre>
+    </section>
+  </main>
+</body>
+</html>

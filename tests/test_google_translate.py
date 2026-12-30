@@ -1503,7 +1503,7 @@ class ManifestTests(unittest.TestCase):
         self.assertIn("scripts/run_tests.py", workflow)
         tests = TEST_REQUIREMENTS.read_text(encoding="utf-8").splitlines()
         self.assertIn(
-            "bazarr-plugin-sdk @ git+https://github.com/LavX/bazarr-plugin-sdk@f13caa9103d5c6c7af04e4fb90a796fa6f55d362", tests
+            "bazarr-plugin-sdk @ git+https://github.com/LavX/bazarr-plugin-sdk@c8d0e64c9f30e9ea0f2c4acf1916a00a759bd5a0", tests
         )
 
     def test_requests_and_urllib3_are_pinned_to_ranges_the_lock_satisfies(self):

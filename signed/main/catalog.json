@@ -1,8 +1,8 @@
 {
   "channel": "main",
-  "expires": "2027-03-29T23:21:20Z",
+  "expires": "2027-03-30T19:15:25Z",
   "name": "Bazarr+ Plugin Catalog",
-  "not_before": "2026-12-29T23:21:20Z",
+  "not_before": "2026-12-30T19:15:25Z",
   "plugins": [
     {
       "manifest": {
@@ -2365,7 +2365,7 @@
     {
       "manifest": {
         "author": "LavX",
-        "bundle_sha256": "f201506cd73512af35f38957ac101a25b8a6cec7e2607332353e5cb2de84e7f3",
+        "bundle_sha256": "8c53aba438a85d6799d714476980f9482711003f005f20d7c057130172054d6b",
         "dependencies": {
           "requirements": []
         },
@@ -2373,7 +2373,7 @@
         "docs_url": "https://lavx.github.io/bazarr/guides/managed-services.html",
         "endpoints": [],
         "files": {
-          "README.md": "6b363853a8ef144b40d351147f96cdf345562aea8dc1477cb9cbf395352a7da7"
+          "README.md": "287cd6f701907352d078fab4afd7b474ecad469dd14948cb89a0c1b5ff9e7e9f"
         },
         "id": "cloudflare_bypass",
         "kind": "service",
@@ -2396,7 +2396,7 @@
         "runtime": {
           "artifact": "oci",
           "image": "ghcr.io/lavx/bazarr-cloudflare-bypass",
-          "index_digest": "sha256:db0d7f04a4eb8c3b089cfb2def722d3b7b29ab9eaf865ef2f85a3d3277a7cc61",
+          "index_digest": "sha256:b76648d8f9327b31cc1c3969a455169e44757e16e674dc9146f6a079a3dfcf39",
           "process": "daemon"
         },
         "schema_version": 2,
@@ -2429,7 +2429,7 @@
           "repo": "LavX/bazarr-plugin-catalog",
           "type": "github"
         },
-        "version": "3.0.0.1"
+        "version": "3.0.0.3"
       }
     },
     {
@@ -3231,6 +3231,87 @@
           "type": "github"
         },
         "version": "0.1.1"
+      }
+    },
+    {
+      "manifest": {
+        "author": "LavX",
+        "bundle_sha256": "7e3f2720543ec4a9988ac03e33e512ef331510b52b8666411e8e0fdf224f3d89",
+        "dependencies": {
+          "requirements": []
+        },
+        "description": "Translates subtitles through a self-hosted Lingarr server. Configure one engine instance per Lingarr server with its URL, optional API key, and request timeout.",
+        "endpoints": [],
+        "entry_class": "LingarrPlugin",
+        "entry_module": "lingarr",
+        "files": {
+          "lingarr.py": "e403a9e08e0eb847bf12a780e8d7889c399e5d63834fa4b42ba29c6c648e4d6b"
+        },
+        "id": "lingarr",
+        "kind": "translator",
+        "kind_api": "bazarr.translator.v1",
+        "min_host_version": "2.8.0",
+        "name": "Lingarr",
+        "permissions": [
+          "network"
+        ],
+        "platforms": [
+          "any"
+        ],
+        "python_tags": [
+          "py3"
+        ],
+        "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/lingarr",
+        "runtime": {
+          "artifact": "python",
+          "process": "worker"
+        },
+        "schema_version": 2,
+        "settings": {
+          "fields": [
+            {
+              "default": "http://lingarr:9876",
+              "destination": true,
+              "help": "Base URL of your Lingarr server, for example http://lingarr:9876. Each engine instance connects to one Lingarr server.",
+              "key": "server_url",
+              "label": "Server URL",
+              "required": true,
+              "secret": false,
+              "type": "text"
+            },
+            {
+              "default": null,
+              "destination": false,
+              "help": "Optional Lingarr API key sent as X-Api-Key. Bound to the server URL origin.",
+              "key": "api_token",
+              "label": "API key",
+              "required": false,
+              "secret": true,
+              "type": "secret"
+            },
+            {
+              "default": 1920,
+              "destination": false,
+              "help": "Maximum time in seconds to wait for a Lingarr translation request before timing out. Defaults to 1920 seconds (32 minutes).",
+              "key": "request_timeout_seconds",
+              "label": "Request timeout (seconds)",
+              "max": 7200,
+              "min": 30,
+              "required": false,
+              "secret": false,
+              "type": "integer"
+            }
+          ]
+        },
+        "settings_version": 1,
+        "source": {
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "plugins/lingarr",
+          "ref": "main",
+          "repo": "LavX/bazarr-plugin-catalog",
+          "type": "github"
+        },
+        "version": "0.1.0"
       }
     },
     {
@@ -5129,6 +5210,6 @@
   ],
   "providers": [],
   "schema_version": 2,
-  "signed_version": 1798586480,
-  "source_commit": "fdb16e08184d2c5313113fb3c7fe73deacab2c4a"
+  "signed_version": 1798658125,
+  "source_commit": "b6d9318ef495d53c4b92cb82c17bb49aac897ed2"
 }

@@ -1,0 +1,111 @@
+{
+  "author": "LavX",
+  "bundle_sha256": "052c10dc951e6c39b174a04923d8c6903d7f17bceb553ca66faccc2a3d838207",
+  "dependencies": {
+    "requirements": []
+  },
+  "description": "Converts PGS and VobSub image subtitle frames into SRT text using any OpenAI-compatible vision API endpoint.",
+  "endpoints": [],
+  "entry_class": "VlmOcrPlugin",
+  "entry_module": "vlm_ocr",
+  "files": {
+    "vlm_ocr.py": "2b8322e43d8d73ebe9f80cc317352ba592936ff67dcc94bac0d6e5e13731ca31"
+  },
+  "id": "vlm_ocr",
+  "kind": "ocr_engine",
+  "kind_api": "bazarr.ocr_engine.v1",
+  "min_host_version": "2.9.0",
+  "min_sdk_version": "0.4.0",
+  "name": "VLM Vision OCR",
+  "permissions": [
+    "network"
+  ],
+  "platforms": [
+    "any"
+  ],
+  "provides": [
+    "ocr_engine.vlm.v1"
+  ],
+  "python_tags": [
+    "py3"
+  ],
+  "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/vlm_ocr",
+  "requires": [],
+  "runtime": {
+    "artifact": "python",
+    "process": "worker"
+  },
+  "schema_version": 2,
+  "settings": {
+    "fields": [
+      {
+        "default": "http://localhost:11434/v1",
+        "description": "Base URL of an OpenAI-compatible vision endpoint (for example Ollama, vLLM, or OpenAI).",
+        "key": "endpoint_url",
+        "label": "Endpoint URL",
+        "type": "text"
+      },
+      {
+        "default": "qwen2.5vl",
+        "description": "Vision model identifier used to transcribe subtitle bitmap frames.",
+        "key": "model",
+        "label": "Model",
+        "type": "text"
+      },
+      {
+        "default": "",
+        "description": "Optional API key sent as a Bearer token, stored encrypted in Bazarr+ secret_store.",
+        "key": "api_key",
+        "label": "API Key",
+        "secret": true,
+        "type": "secret"
+      }
+    ]
+  },
+  "settings_page": {
+    "description": "Connect an OpenAI-compatible vision endpoint to OCR PGS and VobSub subtitle images.",
+    "sections": [
+      {
+        "fields": [
+          {
+            "default": "http://localhost:11434/v1",
+            "description": "Base URL of an OpenAI-compatible vision endpoint.",
+            "key": "endpoint_url",
+            "label": "Endpoint URL",
+            "type": "text"
+          },
+          {
+            "default": "qwen2.5vl",
+            "description": "Vision model identifier used to transcribe subtitle bitmap frames.",
+            "key": "model",
+            "label": "Model",
+            "type": "text"
+          },
+          {
+            "description": "Optional API key stored encrypted in secret_store.",
+            "key": "api_key",
+            "label": "API Key",
+            "type": "secret"
+          }
+        ],
+        "id": "connection",
+        "title": "Vision Endpoint"
+      }
+    ],
+    "slug": "vlm_ocr",
+    "test_action": {
+      "label": "Test connection",
+      "op": "test"
+    },
+    "title": "VLM Vision OCR"
+  },
+  "settings_version": 1,
+  "source": {
+    "commit": "0000000000000000000000000000000000000000",
+    "path": "plugins/vlm_ocr",
+    "ref": "main",
+    "repo": "LavX/bazarr-plugin-catalog",
+    "type": "github"
+  },
+  "version": "1.0.0"
+}

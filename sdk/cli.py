@@ -665,23 +665,40 @@ _SETTINGS_PAGE_TEMPLATE_RE = re.compile(r"\{([^{}]*)\}")
 # Fallback tables kept in sync with bazarr-plugin-sdk 0.2.0 for environments where the SDK is absent
 # or pinned to an older release. When bazarr_plugin_sdk.kinds is importable, each served kind API is
 # loaded directly from its KindSpec and merged on top of these fallbacks.
+_STANDARD_WORKER_METHODS = frozenset({
+    "describe", "validate", "migrate", "contributions", "options", "test", "on_task", "on_event",
+    "on_webhook", "run_action", "on_install", "on_upgrade", "on_uninstall", "on_enable", "on_disable",
+})
+
+
+def _standard_worker_params(primary_op: str) -> dict[str, frozenset[str]]:
+    return {
+        "migrate": frozenset({"from_version", "settings"}),
+        "options": frozenset({"field"}),
+        primary_op: frozenset({"request"}),
+        "on_task": frozenset({"task_id"}),
+        "on_event": frozenset({"event"}),
+        "on_upgrade": frozenset({"from_version"}),
+        "on_webhook": frozenset({"request"}),
+        "run_action": frozenset({"action"}),
+    }
+
+
 _FALLBACK_KIND_API_METHODS = {
     "bazarr.egress_proxy.v1": frozenset({
         "describe", "validate", "migrate", "resolve_route", "get_status", "test", "run_action",
         "on_install", "on_upgrade", "on_uninstall", "on_enable", "on_disable",
     }),
-    "bazarr.extension.v1": frozenset({
-        "describe", "validate", "migrate", "contributions", "options", "test", "run", "on_task", "on_event",
-        "on_webhook", "run_action", "on_install", "on_upgrade", "on_uninstall", "on_enable", "on_disable",
-    }),
-    "bazarr.post_processor.v1": frozenset({
-        "describe", "validate", "migrate", "contributions", "options", "test", "process", "on_task", "on_event",
-        "on_webhook", "run_action", "on_install", "on_upgrade", "on_uninstall", "on_enable", "on_disable",
-    }),
+    "bazarr.extension.v1": _STANDARD_WORKER_METHODS | {"run"},
+    "bazarr.media_source.v1": _STANDARD_WORKER_METHODS | {"list_items"},
+    "bazarr.notifier.v1": _STANDARD_WORKER_METHODS | {"send"},
+    "bazarr.ocr_engine.v1": _STANDARD_WORKER_METHODS | {"recognize"},
+    "bazarr.post_processor.v1": _STANDARD_WORKER_METHODS | {"process"},
     "bazarr.subtitle_provider.v1": frozenset({
         "describe", "validate", "test", "search", "download",
         "on_install", "on_upgrade", "on_uninstall", "on_enable", "on_disable",
     }),
+    "bazarr.sync_engine.v1": _STANDARD_WORKER_METHODS | {"sync"},
     "bazarr.transcriber.v1": frozenset({
         "describe", "validate", "options", "test", "detect_language", "transcribe", "download_model",
         "delete_model",
@@ -703,31 +720,17 @@ _FALLBACK_KIND_API_METHOD_PARAMS = {
         "on_upgrade": frozenset({"from_version"}),
         "run_action": frozenset({"action"}),
     },
-    "bazarr.extension.v1": {
-        "migrate": frozenset({"from_version", "settings"}),
-        "options": frozenset({"field"}),
-        "run": frozenset({"request"}),
-        "on_task": frozenset({"task_id"}),
-        "on_event": frozenset({"event"}),
-        "on_upgrade": frozenset({"from_version"}),
-        "on_webhook": frozenset({"request"}),
-        "run_action": frozenset({"action"}),
-    },
-    "bazarr.post_processor.v1": {
-        "migrate": frozenset({"from_version", "settings"}),
-        "options": frozenset({"field"}),
-        "process": frozenset({"request"}),
-        "on_task": frozenset({"task_id"}),
-        "on_event": frozenset({"event"}),
-        "on_upgrade": frozenset({"from_version"}),
-        "on_webhook": frozenset({"request"}),
-        "run_action": frozenset({"action"}),
-    },
+    "bazarr.extension.v1": _standard_worker_params("run"),
+    "bazarr.media_source.v1": _standard_worker_params("list_items"),
+    "bazarr.notifier.v1": _standard_worker_params("send"),
+    "bazarr.ocr_engine.v1": _standard_worker_params("recognize"),
+    "bazarr.post_processor.v1": _standard_worker_params("process"),
     "bazarr.subtitle_provider.v1": {
         "search": frozenset({"video", "languages"}),
         "download": frozenset({"subtitle"}),
         "on_upgrade": frozenset({"from_version"}),
     },
+    "bazarr.sync_engine.v1": _standard_worker_params("sync"),
     "bazarr.transcriber.v1": {
         "options": frozenset({"field"}),
         "detect_language": frozenset({"request"}),

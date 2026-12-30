@@ -1,0 +1,109 @@
+{
+  "author": "LavX",
+  "bundle_sha256": "724a264381bc5b8620decb43642c3156fd7cc0fcbcb5ae67c08573a526b6ac9a",
+  "dependencies": {
+    "requirements": []
+  },
+  "description": "Shifts subtitle timestamps by a fixed millisecond offset or linear framerate ratio (such as 23.976 to 25.000 fps) for SRT and WebVTT tracks.",
+  "endpoints": [],
+  "entry_class": "OffsetSyncPlugin",
+  "entry_module": "offset_sync",
+  "files": {
+    "offset_sync.py": "92a5b9c43cb42682ec5650ba1cef8997b02a47eb6144e861766dc8c3076974e8"
+  },
+  "id": "offset_sync",
+  "kind": "sync_engine",
+  "kind_api": "bazarr.sync_engine.v1",
+  "min_host_version": "2.9.0",
+  "min_sdk_version": "0.4.0",
+  "name": "Offset & FPS Sync",
+  "permissions": [],
+  "platforms": [
+    "any"
+  ],
+  "provides": [
+    "sync_engine.offset.v1"
+  ],
+  "python_tags": [
+    "py3"
+  ],
+  "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/offset_sync",
+  "requires": [],
+  "runtime": {
+    "artifact": "python",
+    "process": "worker"
+  },
+  "schema_version": 2,
+  "settings": {
+    "fields": [
+      {
+        "default": 0,
+        "description": "Default timing shift in milliseconds applied when no per-call offset is provided.",
+        "key": "default_offset_ms",
+        "label": "Default offset (ms)",
+        "type": "number"
+      },
+      {
+        "default": "",
+        "description": "Optional default source framerate (for example 23.976).",
+        "key": "source_fps",
+        "label": "Source FPS",
+        "type": "text"
+      },
+      {
+        "default": "",
+        "description": "Optional default target framerate (for example 25.000).",
+        "key": "target_fps",
+        "label": "Target FPS",
+        "type": "text"
+      }
+    ]
+  },
+  "settings_page": {
+    "description": "Pure-Python subtitle timing shift and framerate stretch engine.",
+    "sections": [
+      {
+        "fields": [
+          {
+            "default": 0,
+            "description": "Default timing shift in milliseconds applied when no per-call offset is provided.",
+            "key": "default_offset_ms",
+            "label": "Default offset (ms)",
+            "type": "number"
+          },
+          {
+            "default": "",
+            "description": "Optional default source framerate (for example 23.976).",
+            "key": "source_fps",
+            "label": "Source FPS",
+            "type": "text"
+          },
+          {
+            "default": "",
+            "description": "Optional default target framerate (for example 25.000).",
+            "key": "target_fps",
+            "label": "Target FPS",
+            "type": "text"
+          }
+        ],
+        "id": "general",
+        "title": "Alignment defaults"
+      }
+    ],
+    "slug": "offset_sync",
+    "test_action": {
+      "label": "Test engine",
+      "op": "test"
+    },
+    "title": "Offset & FPS Sync"
+  },
+  "settings_version": 1,
+  "source": {
+    "commit": "0000000000000000000000000000000000000000",
+    "path": "plugins/offset_sync",
+    "ref": "main",
+    "repo": "LavX/bazarr-plugin-catalog",
+    "type": "github"
+  },
+  "version": "1.0.0"
+}

@@ -1,8 +1,8 @@
 {
   "channel": "beta",
-  "expires": "2027-03-30T13:26:01Z",
+  "expires": "2027-03-30T19:16:22Z",
   "name": "Bazarr+ Plugin Catalog",
-  "not_before": "2026-12-30T13:26:01Z",
+  "not_before": "2026-12-30T19:16:22Z",
   "plugins": [
     {
       "manifest": {
@@ -2396,7 +2396,7 @@
         "runtime": {
           "artifact": "oci",
           "image": "ghcr.io/lavx/bazarr-cloudflare-bypass",
-          "index_digest": "sha256:ea8b901ef5a6e60fbbaa2708b3151dd0c5950c82043394c5bf092b0f75507329",
+          "index_digest": "sha256:b76648d8f9327b31cc1c3969a455169e44757e16e674dc9146f6a079a3dfcf39",
           "process": "daemon"
         },
         "schema_version": 2,
@@ -2429,7 +2429,7 @@
           "repo": "LavX/bazarr-plugin-catalog",
           "type": "github"
         },
-        "version": "3.0.0.2"
+        "version": "3.0.0.3"
       }
     },
     {
@@ -4290,6 +4290,216 @@
     {
       "manifest": {
         "author": "LavX",
+        "bundle_sha256": "f42a3e0813557fc783d1022d69322226186ad7c6198505695ca098581fda6946",
+        "dependencies": {
+          "requirements": []
+        },
+        "description": "Scans read-only media folders and parses Kodi and Jellyfin .nfo sidecar files to expose standalone movie and episode libraries.",
+        "endpoints": [],
+        "entry_class": "NfoFolderSourcePlugin",
+        "entry_module": "nfo_folder_source",
+        "files": {
+          "nfo_folder_source.py": "f37fb3a783645796908393363e2c52a859f3adaa958ded33fe6c89ef361722b0"
+        },
+        "id": "nfo_folder_source",
+        "kind": "media_source",
+        "kind_api": "bazarr.media_source.v1",
+        "min_host_version": "2.9.0",
+        "min_sdk_version": "0.4.0",
+        "name": "NFO Folder Source",
+        "permissions": [
+          "media_read"
+        ],
+        "platforms": [
+          "any"
+        ],
+        "provides": [
+          "media_source.nfo_folder.v1"
+        ],
+        "python_tags": [
+          "py3"
+        ],
+        "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/nfo_folder_source",
+        "requires": [],
+        "runtime": {
+          "artifact": "python",
+          "process": "worker"
+        },
+        "schema_version": 2,
+        "settings": {
+          "fields": [
+            {
+              "default": "",
+              "description": "Absolute media folder paths to scan, one per line.",
+              "key": "roots",
+              "label": "Media folders",
+              "type": "text"
+            },
+            {
+              "default": 500,
+              "description": "Maximum items returned per list_items scan call (1 to 5000).",
+              "key": "max_items",
+              "label": "Max items per scan",
+              "type": "number"
+            }
+          ]
+        },
+        "settings_page": {
+          "description": "Index local video libraries using sibling Kodi or Jellyfin .nfo metadata files.",
+          "sections": [
+            {
+              "fields": [
+                {
+                  "default": "",
+                  "description": "Absolute media folder paths to scan, one per line.",
+                  "key": "roots",
+                  "label": "Media folders",
+                  "type": "textarea"
+                },
+                {
+                  "default": 500,
+                  "description": "Maximum items returned per scan call (1 to 5000).",
+                  "key": "max_items",
+                  "label": "Max items per scan",
+                  "type": "number"
+                }
+              ],
+              "id": "folders",
+              "title": "Media Folders"
+            }
+          ],
+          "slug": "nfo_folder_source",
+          "test_action": {
+            "label": "Verify folders",
+            "op": "test"
+          },
+          "title": "NFO Folder Source"
+        },
+        "settings_version": 1,
+        "source": {
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "plugins/nfo_folder_source",
+          "ref": "main",
+          "repo": "LavX/bazarr-plugin-catalog",
+          "type": "github"
+        },
+        "version": "1.0.0"
+      }
+    },
+    {
+      "manifest": {
+        "author": "LavX",
+        "bundle_sha256": "0f09390acd1b5c1821d38fd1cafb199e7475062e98f408f73e8f3732b0738cf6",
+        "dependencies": {
+          "requirements": []
+        },
+        "description": "Shifts subtitle timestamps by a fixed millisecond offset or linear framerate ratio (such as 23.976 to 25.000 fps) for SRT and WebVTT tracks.",
+        "endpoints": [],
+        "entry_class": "OffsetSyncPlugin",
+        "entry_module": "offset_sync",
+        "files": {
+          "offset_sync.py": "f023661593481a9172b485a1cbb0976d08760c9a6b21cc1d28576cee0861393c"
+        },
+        "id": "offset_sync",
+        "kind": "sync_engine",
+        "kind_api": "bazarr.sync_engine.v1",
+        "min_host_version": "2.9.0",
+        "min_sdk_version": "0.4.0",
+        "name": "Offset & FPS Sync",
+        "permissions": [],
+        "platforms": [
+          "any"
+        ],
+        "provides": [
+          "sync_engine.offset.v1"
+        ],
+        "python_tags": [
+          "py3"
+        ],
+        "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/offset_sync",
+        "requires": [],
+        "runtime": {
+          "artifact": "python",
+          "process": "worker"
+        },
+        "schema_version": 2,
+        "settings": {
+          "fields": [
+            {
+              "default": 0,
+              "description": "Default timing shift in milliseconds applied when no per-call offset is provided.",
+              "key": "default_offset_ms",
+              "label": "Default offset (ms)",
+              "type": "number"
+            },
+            {
+              "default": "",
+              "description": "Optional default source framerate (for example 23.976).",
+              "key": "source_fps",
+              "label": "Source FPS",
+              "type": "text"
+            },
+            {
+              "default": "",
+              "description": "Optional default target framerate (for example 25.000).",
+              "key": "target_fps",
+              "label": "Target FPS",
+              "type": "text"
+            }
+          ]
+        },
+        "settings_page": {
+          "description": "Pure-Python subtitle timing shift and framerate stretch engine.",
+          "sections": [
+            {
+              "fields": [
+                {
+                  "default": 0,
+                  "description": "Default timing shift in milliseconds applied when no per-call offset is provided.",
+                  "key": "default_offset_ms",
+                  "label": "Default offset (ms)",
+                  "type": "number"
+                },
+                {
+                  "default": "",
+                  "description": "Optional default source framerate (for example 23.976).",
+                  "key": "source_fps",
+                  "label": "Source FPS",
+                  "type": "text"
+                },
+                {
+                  "default": "",
+                  "description": "Optional default target framerate (for example 25.000).",
+                  "key": "target_fps",
+                  "label": "Target FPS",
+                  "type": "text"
+                }
+              ],
+              "id": "general",
+              "title": "Alignment defaults"
+            }
+          ],
+          "slug": "offset_sync",
+          "test_action": {
+            "label": "Test engine",
+            "op": "test"
+          },
+          "title": "Offset & FPS Sync"
+        },
+        "settings_version": 1,
+        "source": {
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "plugins/offset_sync",
+          "ref": "main",
+          "repo": "LavX/bazarr-plugin-catalog",
+          "type": "github"
+        },
+        "version": "1.0.0"
+      }
+    },
+    {
+      "manifest": {
+        "author": "LavX",
         "bundle_sha256": "4274aacb3d5dac1d27648907d2e7ae2036abb2b294f1dcbd85882ab2f6830165",
         "dependencies": {
           "requirements": [
@@ -4505,6 +4715,232 @@
           ]
         },
         "version": "0.1.0"
+      }
+    },
+    {
+      "manifest": {
+        "author": "LavX",
+        "bundle_sha256": "0dd4d18ac1edf9e228007bde8940b0c7b941d2f9936d392c77978e390df0ec10",
+        "dependencies": {
+          "requirements": []
+        },
+        "description": "Converts PGS and VobSub image subtitle frames into SRT text using any OpenAI-compatible vision API endpoint.",
+        "endpoints": [],
+        "entry_class": "VlmOcrPlugin",
+        "entry_module": "vlm_ocr",
+        "files": {
+          "vlm_ocr.py": "1b98d07fa540c4256d81cd6fc116712ad0155aa1eca06fc0fc5f0038bf2e4524"
+        },
+        "id": "vlm_ocr",
+        "kind": "ocr_engine",
+        "kind_api": "bazarr.ocr_engine.v1",
+        "min_host_version": "2.9.0",
+        "min_sdk_version": "0.4.0",
+        "name": "VLM Vision OCR",
+        "permissions": [
+          "network"
+        ],
+        "platforms": [
+          "any"
+        ],
+        "provides": [
+          "ocr_engine.vlm.v1"
+        ],
+        "python_tags": [
+          "py3"
+        ],
+        "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/vlm_ocr",
+        "requires": [],
+        "runtime": {
+          "artifact": "python",
+          "process": "worker"
+        },
+        "schema_version": 2,
+        "settings": {
+          "fields": [
+            {
+              "default": "http://localhost:11434/v1",
+              "description": "Base URL of an OpenAI-compatible vision endpoint (for example Ollama, vLLM, or OpenAI).",
+              "key": "endpoint_url",
+              "label": "Endpoint URL",
+              "type": "text"
+            },
+            {
+              "default": "qwen2.5vl",
+              "description": "Vision model identifier used to transcribe subtitle bitmap frames.",
+              "key": "model",
+              "label": "Model",
+              "type": "text"
+            },
+            {
+              "default": "",
+              "description": "Optional API key sent as a Bearer token, stored encrypted in Bazarr+ secret_store.",
+              "key": "api_key",
+              "label": "API Key",
+              "secret": true,
+              "type": "secret"
+            }
+          ]
+        },
+        "settings_page": {
+          "description": "Connect an OpenAI-compatible vision endpoint to OCR PGS and VobSub subtitle images.",
+          "sections": [
+            {
+              "fields": [
+                {
+                  "default": "http://localhost:11434/v1",
+                  "description": "Base URL of an OpenAI-compatible vision endpoint.",
+                  "key": "endpoint_url",
+                  "label": "Endpoint URL",
+                  "type": "text"
+                },
+                {
+                  "default": "qwen2.5vl",
+                  "description": "Vision model identifier used to transcribe subtitle bitmap frames.",
+                  "key": "model",
+                  "label": "Model",
+                  "type": "text"
+                },
+                {
+                  "description": "Optional API key stored encrypted in secret_store.",
+                  "key": "api_key",
+                  "label": "API Key",
+                  "type": "secret"
+                }
+              ],
+              "id": "connection",
+              "title": "Vision Endpoint"
+            }
+          ],
+          "slug": "vlm_ocr",
+          "test_action": {
+            "label": "Test connection",
+            "op": "test"
+          },
+          "title": "VLM Vision OCR"
+        },
+        "settings_version": 1,
+        "source": {
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "plugins/vlm_ocr",
+          "ref": "main",
+          "repo": "LavX/bazarr-plugin-catalog",
+          "type": "github"
+        },
+        "version": "1.0.0"
+      }
+    },
+    {
+      "manifest": {
+        "author": "LavX",
+        "bundle_sha256": "91723a87bf0c0cdf9c5f9ab685bd5997eddff71dca8682ea95f4be4ed5fd45d8",
+        "dependencies": {
+          "requirements": []
+        },
+        "description": "Delivers Bazarr+ subtitle notifications via JSON webhooks, Discord embeds, or ntfy endpoints with encrypted credentials.",
+        "endpoints": [],
+        "entry_class": "WebhookNotifierPlugin",
+        "entry_module": "webhook_notifier",
+        "files": {
+          "webhook_notifier.py": "2121b3d3b660edced08801d2f5f5eccb8c14cfc05e4c95b99cfae4556799d68a"
+        },
+        "id": "webhook_notifier",
+        "kind": "notifier",
+        "kind_api": "bazarr.notifier.v1",
+        "min_host_version": "2.9.0",
+        "min_sdk_version": "0.4.0",
+        "name": "Webhook Notifier",
+        "permissions": [
+          "network"
+        ],
+        "platforms": [
+          "any"
+        ],
+        "provides": [
+          "notifier.webhook.v1"
+        ],
+        "python_tags": [
+          "py3"
+        ],
+        "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/webhook_notifier",
+        "requires": [],
+        "runtime": {
+          "artifact": "python",
+          "process": "worker"
+        },
+        "schema_version": 2,
+        "settings": {
+          "fields": [
+            {
+              "default": "json",
+              "description": "Payload format to send: json, discord, or ntfy.",
+              "key": "payload_format",
+              "label": "Payload format",
+              "type": "text"
+            },
+            {
+              "default": "",
+              "description": "Destination HTTP or HTTPS webhook URL stored encrypted in secret_store.",
+              "key": "webhook_url",
+              "label": "Webhook URL",
+              "secret": true,
+              "type": "secret"
+            },
+            {
+              "default": "",
+              "description": "Optional Bearer token sent in the Authorization header.",
+              "key": "auth_token",
+              "label": "Bearer Token",
+              "secret": true,
+              "type": "secret"
+            }
+          ]
+        },
+        "settings_page": {
+          "description": "Send subtitle notifications to any JSON webhook, Discord channel webhook, or ntfy topic.",
+          "sections": [
+            {
+              "fields": [
+                {
+                  "default": "json",
+                  "description": "Payload format: json, discord, or ntfy.",
+                  "key": "payload_format",
+                  "label": "Payload format",
+                  "type": "text"
+                },
+                {
+                  "description": "Destination webhook URL stored encrypted in secret_store.",
+                  "key": "webhook_url",
+                  "label": "Webhook URL",
+                  "type": "secret"
+                },
+                {
+                  "description": "Optional Bearer token sent in the Authorization header.",
+                  "key": "auth_token",
+                  "label": "Bearer Token",
+                  "type": "secret"
+                }
+              ],
+              "id": "delivery",
+              "title": "Webhook Delivery"
+            }
+          ],
+          "slug": "webhook_notifier",
+          "test_action": {
+            "label": "Send test notification",
+            "op": "test"
+          },
+          "title": "Webhook Notifier"
+        },
+        "settings_version": 1,
+        "source": {
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "plugins/webhook_notifier",
+          "ref": "main",
+          "repo": "LavX/bazarr-plugin-catalog",
+          "type": "github"
+        },
+        "version": "1.0.0"
       }
     },
     {
@@ -5693,6 +6129,6 @@
   ],
   "providers": [],
   "schema_version": 2,
-  "signed_version": 1798637161,
-  "source_commit": "febe59e4f61b4bb18ec3b831f4915df803a6fc5a"
+  "signed_version": 1798658182,
+  "source_commit": "03f320a965926f9a40cbcd4b301a2187abe5f405"
 }

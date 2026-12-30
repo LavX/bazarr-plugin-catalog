@@ -85,6 +85,23 @@ class TestOffsetSyncPlugin(unittest.TestCase):
         self.assertEqual(count, 1)
         self.assertIn("00:00:01,500 --> 00:00:03,500", shifted)
 
+        vtt_short = "WEBVTT\n\n00:01.000 --> 00:03.000\nShort VTT cue\n"
+        vtt_shifted, vtt_count = shift_subtitle_text(vtt_short, fmt="vtt", offset_ms=500, fps_ratio=1.0)
+        self.assertEqual(vtt_count, 1)
+        self.assertIn("00:00:01.500 --> 00:00:03.500", vtt_shifted)
+
+        with LoopbackHost(OffsetSyncPlugin, kind="sync_engine") as host:
+            host.wait_ready(5.0)
+            fps_sample = "1\n00:01:40,000 --> 00:01:42,000\nAt 100s\n"
+            resp = host.request(
+                "sync",
+                {"request": {"content": fps_sample, "format": "srt", "source_fps": 24, "target_fps": 25}},
+                wait=5.0,
+            )
+            self.assertTrue(resp.ok)
+            self.assertEqual(resp.value["fps_ratio"], 0.96)
+            self.assertIn("00:01:36,000 --> 00:01:37,920", resp.value["content"])
+
     def test_rejects_nan_and_invalid_base64(self) -> None:
         with LoopbackHost(OffsetSyncPlugin, kind="sync_engine") as host:
             host.wait_ready(5.0)
@@ -205,6 +222,25 @@ class TestWebhookNotifierPlugin(unittest.TestCase):
             post_calls = [item for item in srv.received if item[0] == "POST" and item[1] == "/hook"]
             self.assertGreaterEqual(len(post_calls), 2)
             self.assertEqual(post_calls[0][2].get("Authorization"), "Bearer hook-secret-token")
+
+            with LoopbackHost(WebhookNotifierPlugin, kind="notifier") as host:
+                host.wait_ready(5.0)
+                ntfy_resp = host.request(
+                    "send",
+                    {
+                        "request": {
+                            "title": "字幕ダウンロード完了",
+                            "message": "Japanese subtitle ready",
+                            "config": {"payload_format": "ntfy"},
+                        }
+                    },
+                    secrets={"webhook_url": hook_url},
+                    wait=5.0,
+                )
+                self.assertTrue(ntfy_resp.ok)
+                self.assertTrue(ntfy_resp.value["ok"])
+                last_headers = srv.received[-1][2]
+                self.assertTrue(last_headers.get("Title", "").startswith("=?utf-8?"))
         finally:
             srv.close_server()
 

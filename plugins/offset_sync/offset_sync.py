@@ -20,14 +20,14 @@ _SRT_TS_RE = re.compile(
     r"(?P<eh>\d{2}):(?P<em>\d{2}):(?P<es>\d{2}),(?P<ems>\d{3})"
 )
 _VTT_TS_RE = re.compile(
-    r"(?P<sh>\d{2}):(?P<sm>\d{2}):(?P<ss>\d{2})\.(?P<sms>\d{3})"
+    r"(?:(?P<sh>\d{2}):)?(?P<sm>\d{2}):(?P<ss>\d{2})\.(?P<sms>\d{3})"
     r"\s*-->\s*"
-    r"(?P<eh>\d{2}):(?P<em>\d{2}):(?P<es>\d{2})\.(?P<ems>\d{3})"
+    r"(?:(?P<eh>\d{2}):)?(?P<em>\d{2}):(?P<es>\d{2})\.(?P<ems>\d{3})"
 )
 
 
-def _to_ms(h: str, m: str, s: str, ms: str) -> int:
-    return ((int(h) * 3600) + (int(m) * 60) + int(s)) * 1000 + int(ms)
+def _to_ms(h: str | None, m: str, s: str, ms: str) -> int:
+    return ((int(h or 0) * 3600) + (int(m) * 60) + int(s)) * 1000 + int(ms)
 
 
 def _format_ms(total_ms: int, sep: str) -> str:
@@ -142,7 +142,7 @@ class OffsetSyncPlugin(SyncEnginePlugin):
         offset_ms = _parse_offset_ms(request.get("offset_ms", cfg.get("default_offset_ms", 0.0)))
         source_fps = _parse_fps(request.get("source_fps", cfg.get("source_fps")), 23.976)
         target_fps = _parse_fps(request.get("target_fps", cfg.get("target_fps")), source_fps)
-        fps_ratio = target_fps / source_fps if source_fps else 1.0
+        fps_ratio = source_fps / target_fps if target_fps else 1.0
 
         aligned, cue_count = shift_subtitle_text(
             raw_text,

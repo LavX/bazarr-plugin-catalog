@@ -1,6 +1,6 @@
 {
   "author": "LavX",
-  "bundle_sha256": "7c33124b372b63ad004f890f80edee3ced0f339e3f6e6c0b21c67bf146e45d06",
+  "bundle_sha256": "0f09390acd1b5c1821d38fd1cafb199e7475062e98f408f73e8f3732b0738cf6",
   "dependencies": {
     "requirements": []
   },
@@ -9,7 +9,7 @@
   "entry_class": "OffsetSyncPlugin",
   "entry_module": "offset_sync",
   "files": {
-    "offset_sync.py": "619fafc2735ae09a1b2a46453b5f1a37d0d13b62dd216746c39a77f713121979"
+    "offset_sync.py": "f023661593481a9172b485a1cbb0976d08760c9a6b21cc1d28576cee0861393c"
   },
   "id": "offset_sync",
   "kind": "sync_engine",

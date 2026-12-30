@@ -8,6 +8,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Mapping
+from email.header import Header
 from typing import Any
 
 from bazarr_plugin_sdk.context import PluginContext
@@ -50,6 +51,15 @@ def _build_body(payload_format: str, title: str, message: str, request: Mapping[
         "links": request.get("links") if isinstance(request.get("links"), list) else [],
     }
     return json.dumps(body).encode("utf-8"), "application/json"
+
+
+def _encode_header_value(value: str) -> str:
+    sanitized = " ".join(value.replace("\r", " ").replace("\n", " ").split())[:200]
+    try:
+        sanitized.encode("ascii")
+        return sanitized
+    except UnicodeEncodeError:
+        return Header(sanitized, "utf-8", maxlinelen=1000).encode()
 
 
 def _post_webhook(url: str, body: bytes, headers: dict[str, str], timeout: float) -> dict[str, Any]:
@@ -119,7 +129,7 @@ class WebhookNotifierPlugin(NotifierPlugin):
 
         headers = {"Content-Type": content_type, "User-Agent": "BazarrPlus-WebhookNotifier/1.0"}
         if fmt == "ntfy":
-            headers["Title"] = title[:200]
+            headers["Title"] = _encode_header_value(title)
         auth_token = str(secrets.get("auth_token") or "").strip()
         if auth_token:
             headers["Authorization"] = f"Bearer {auth_token}"

@@ -31,7 +31,7 @@
   "runtime": {
     "artifact": "oci",
     "image": "ghcr.io/lavx/bazarr-cloudflare-bypass",
-    "index_digest": "sha256:ea8b901ef5a6e60fbbaa2708b3151dd0c5950c82043394c5bf092b0f75507329",
+    "index_digest": "sha256:b76648d8f9327b31cc1c3969a455169e44757e16e674dc9146f6a079a3dfcf39",
     "process": "daemon"
   },
   "schema_version": 2,
@@ -64,5 +64,5 @@
     "repo": "LavX/bazarr-plugin-catalog",
     "type": "github"
   },
-  "version": "3.0.0.2"
+  "version": "3.0.0.3"
 }

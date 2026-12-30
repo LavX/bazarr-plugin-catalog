@@ -23,6 +23,11 @@ from egress import is_public, open_public, url_is_public
 LOG_LEVEL = os.environ.get("LOG_LEVEL", "info").upper()
 PORT = int(os.environ.get("PORT", "8191"))
 
+# CF_HEADLESS is off in the Dockerfile. Headless mode calls itself HeadlessChrome, and overriding that user agent
+# empties navigator.userAgentData.brands. Cloudflare refuses both (Turnstile error 600010). A normal browser on
+# Chromium's headless display needs no X server and keeps its own identity, but its window has no size by default.
+WINDOW_ARGS = ("--ozone-platform=headless", "--window-size=1280,900")
+
 
 class Session(BrowserContextSession):
     def all_cookies(self) -> list[dict[str, Any]]:
@@ -52,6 +57,7 @@ class PublicBrowserPool(upstream_pool.BrowserPool):
             *self._browser_args(locale),
             f"--proxy-server={self._relay.url}",
             "--proxy-bypass-list=<-loopback>",
+            *WINDOW_ARGS,
         ]
 
     async def start(self) -> None:

@@ -4,7 +4,9 @@ docker run --rm --entrypoint python3 -v "$PWD/smoke_test.py:/app/smoke_test.py:r
 """
 
 import asyncio
+import html
 import json
+import re
 import sys
 import threading
 import time
@@ -33,6 +35,12 @@ LEADS_TO_PRIVATE = {
 # Cloudflare's own test sitekeys: the first always passes, the second always fails.
 TURNSTILE_PASSES = "1x00000000000000000000AA"
 TURNSTILE_FAILS = "2x00000000000000000000AB"
+# What Turnstile sees of the browser. The brands list goes empty when the user agent is overridden.
+IDENTITY = (
+    "<title>Identity</title><pre></pre><script>document.querySelector('pre').textContent = JSON.stringify({"
+    "agent: navigator.userAgent, brands: navigator.userAgentData.brands.map(b => b.brand), "
+    "page: [innerWidth, innerHeight]})</script>"
+)
 STUCK = "<html><head><title>Just a moment...</title></head><body><script>window._cf_chl_opt={}</script></body></html>"
 
 
@@ -75,6 +83,8 @@ class Site(BaseHTTPRequestHandler):
             self.page("<title>Plain</title><p>cloudflare, access denied</p>", headers=[("Set-Cookie", "sid=1; Path=/")])
         elif self.path == "/challenged":
             self.page("<title>Results</title><p>rows</p>") if "cf_clearance=ok" in cookies else self.page(RELOAD, 403)
+        elif self.path == "/identity":
+            self.page(IDENTITY)
         elif self.path == "/stuck":
             self.page(STUCK, 403)
         elif self.path == "/empty":
@@ -158,6 +168,11 @@ async def main():
     results.append(check("a page without a challenge", status == 200 and "rows" not in solution["response"], answer))
     results.append(check("its cookie comes back", [c["name"] for c in solution.get("cookies", [])] == ["sid"], solution))
     results.append(check("no headless marker in the user agent", "Headless" not in solution.get("userAgent", "Headless")))
+    status, answer, solution, took = await ask("/identity")
+    found = re.search(r"<pre>(.*?)</pre>", solution.get("response", ""))
+    seen = json.loads(html.unescape(found.group(1))) if found else {}
+    results.append(check("the browser names its brands", "Chromium" in seen.get("brands", []), seen))
+    results.append(check("its page has a real size", min(seen.get("page", [0])) > 400, seen))
     status, answer, solution, took = challenged
     results.append(check("a challenge that clears", status == 200 and "rows" in solution.get("response", ""), answer))
     results.append(check("reported as solved", answer["message"] == "Challenge solved!" and solution.get("status") == 200, answer))

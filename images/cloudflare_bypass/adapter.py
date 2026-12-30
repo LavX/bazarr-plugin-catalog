@@ -4,6 +4,9 @@ Subtitle providers already speak FlareSolverr's /v1: ``request.get`` and ``reque
 answered with the page, its cookies and the browser's user agent. This module answers the same calls with the
 Brave pool, so a provider needs no change to use it.
 
+``turnstile.solve`` is our own addition for a site that asks for a Turnstile token in one of its API calls. It
+takes the ``sitekey`` and ``action`` of the site's widget and answers with ``solution.turnstile_token``.
+
 Nothing here imports the browser packages. ``server.py`` passes them in, and the tests pass in stand-ins.
 """
 
@@ -14,6 +17,7 @@ import base64
 import html
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -51,6 +55,9 @@ PAGE_JS = (
     "return JSON.stringify([document.readyState, document.title || '',"
     " (performance.getEntriesByType('navigation')[0] || {}).responseStatus || 0])"
 )
+# The characters Cloudflare uses in both. Nothing else may reach the page that shows the widget.
+WIDGET_VALUE = re.compile(r"[A-Za-z0-9_-]{1,100}")
+
 # A field named "submit" hides form.submit(), so the method is taken from the prototype.
 SUBMIT_JS = "HTMLFormElement.prototype.submit.call(document.forms[0])"
 
@@ -66,6 +73,8 @@ class SolveRequest:
     cookies: dict[str, str]
     form: list[tuple[str, str]] | None
     only_cookies: bool
+    sitekey: str | None = None
+    action: str | None = None
 
 
 def timeout_seconds(payload: dict[str, Any]) -> float:
@@ -103,24 +112,34 @@ def _request_form(payload: dict[str, Any]) -> list[tuple[str, str]]:
     return fields
 
 
+def _widget_value(payload: dict[str, Any], name: str) -> str:
+    value = payload.get(name)
+    if not isinstance(value, str) or not WIDGET_VALUE.fullmatch(value):
+        raise SolveError(f"{name} must be the one of the site's Turnstile widget")
+    return value
+
+
 def parse_request(payload: dict[str, Any]) -> SolveRequest:
     command = payload.get("cmd")
     if isinstance(command, str) and command.startswith("sessions."):
         raise SolveError("sessions are not supported: every request gets a clean browser context")
-    if command not in ("request.get", "request.post"):
-        raise SolveError("cmd must be request.get or request.post")
+    if command not in ("request.get", "request.post", "turnstile.solve"):
+        raise SolveError("cmd must be request.get, request.post or turnstile.solve")
     url = payload.get("url")
     if not isinstance(url, str) or urlsplit(url).scheme not in ("http", "https") or not urlsplit(url).hostname:
         raise SolveError("url must be an http or https address")
     if payload.get("proxy"):
         # Going on without it would send the request from an address the caller meant to hide.
         raise SolveError("proxy is not supported")
+    turnstile = command == "turnstile.solve"
     return SolveRequest(
         url=url,
         timeout=timeout_seconds(payload),
         cookies=_request_cookies(payload),
         form=_request_form(payload) if command == "request.post" else None,
         only_cookies=bool(payload.get("returnOnlyCookies")),
+        sitekey=_widget_value(payload, "sitekey") if turnstile else None,
+        action=_widget_value(payload, "action") if turnstile and payload.get("action") is not None else None,
     )
 
 
@@ -170,6 +189,7 @@ class Adapter:
         *,
         session_factory: Callable[[Any], Any],
         click: Callable[[Any], bool],
+        solve_turnstile: Callable[..., Any],
         url_allowed: Callable[[str], bool],
         version: str,
         clock: Callable[[], float] = time.monotonic,
@@ -180,6 +200,7 @@ class Adapter:
         self.grace = 5.0
         self._session_factory = session_factory
         self._click = click
+        self._solve_turnstile = solve_turnstile
         self._url_allowed = url_allowed
         self._clock = clock
         self._sleep = sleep
@@ -247,6 +268,8 @@ class Adapter:
             raise SolveError(self._timeout_message(request))
         with self._session_factory(browser) as session:
             tab = session.tab
+            if request.sitekey is not None:
+                return True, self._turnstile_solution(session, request, deadline)
             if request.cookies:
                 session.set_cookies(request.cookies, request.url)
             if request.form is not None:
@@ -270,6 +293,20 @@ class Adapter:
             if not request.only_cookies:
                 solution |= {"headers": {}, "response": page}
             return challenged, solution
+
+    def _turnstile_solution(self, session: Any, request: SolveRequest, deadline: float) -> dict[str, Any]:
+        # The widget is shown on a page of our own at the site's address, so the site itself is not contacted.
+        result = self._solve_turnstile(
+            session.tab,
+            url=request.url,
+            sitekey=request.sitekey,
+            action=request.action,
+            timeout=deadline - self._clock(),
+            log=logger.debug,
+        )
+        if not result.success or not result.token:
+            raise SolveError(f"Turnstile was not solved ({str(result.error)[:100]})")
+        return {"url": request.url, "turnstile_token": result.token, "userAgent": session.user_agent()}
 
     def _open(self, tab: Any, url: str, deadline: float) -> bool:
         left = (deadline - self._clock()) * NAVIGATION_SHARE

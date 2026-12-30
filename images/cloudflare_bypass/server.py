@@ -12,6 +12,7 @@ from cf_bypasser.browser import pool as upstream_pool
 from cf_bypasser.browser import relay as upstream_relay
 from cf_bypasser.browser.context import BrowserContextSession
 from cf_bypasser.core.challenge import click_turnstile
+from cf_bypasser.core.turnstile import inject_and_solve_turnstile
 from cf_bypasser.utils.constants import APP_VERSION
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -68,6 +69,7 @@ def create_app() -> FastAPI:
         pool,
         session_factory=Session,
         click=click_turnstile,
+        solve_turnstile=inject_and_solve_turnstile,
         url_allowed=url_is_public,
         version=APP_VERSION,
     )

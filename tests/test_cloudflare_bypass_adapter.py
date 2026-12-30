@@ -7,6 +7,7 @@ import sys
 import unittest
 from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -117,8 +118,11 @@ class FakePool:
 
 
 class AdapterTestCase(unittest.TestCase):
+    turnstile_result = SimpleNamespace(success=True, token="0.token", error=None)
+
     def build(self, tab, cookies=(), pool=None, allowed=True, clicks=None):
         self.clock = Clock()
+        self.turnstile_calls = []
         self.session = FakeSession(tab, cookies)
         self.pool = pool or FakePool()
 
@@ -127,10 +131,15 @@ class AdapterTestCase(unittest.TestCase):
                 clicks.append(self.clock.now)
             return clicks is not None
 
+        def solve_turnstile(tab, **options):
+            self.turnstile_calls.append((tab, options))
+            return self.turnstile_result
+
         return adapter.Adapter(
             self.pool,
             session_factory=lambda browser: self.session,
             click=click,
+            solve_turnstile=solve_turnstile,
             url_allowed=allowed if callable(allowed) else lambda url: allowed,
             version="3.0.0",
             clock=self.clock,
@@ -310,6 +319,56 @@ class PostTests(AdapterTestCase):
                 status, answer = self.call(self.build(FakeTab([RESULTS])), cmd="request.post", postData=body)
                 self.assertEqual((status, answer["status"]), (500, "error"))
                 self.assertIn("postData", answer["message"])
+
+
+class TurnstileTests(AdapterTestCase):
+    def solve(self, solver, **payload):
+        return self.call(solver, **{"cmd": "turnstile.solve", "sitekey": "0x4AAA_b-c", **payload})
+
+    def test_a_token_is_returned_for_the_sites_widget(self):
+        tab = FakeTab([RESULTS])
+        status, body = self.solve(self.build(tab), action="download")
+        self.assertEqual((status, body["status"]), (200, "ok"))
+        self.assertEqual(
+            body["solution"],
+            {"url": URL, "turnstile_token": "0.token", "userAgent": "Mozilla/5.0 Chrome/159"},
+        )
+        [(used, options)] = self.turnstile_calls
+        self.assertIs(used, tab)
+        self.assertEqual((options["url"], options["sitekey"], options["action"]), (URL, "0x4AAA_b-c", "download"))
+        self.assertEqual(options["timeout"], 25.0)
+
+    def test_the_action_is_optional(self):
+        self.assertEqual(self.solve(self.build(FakeTab([RESULTS])))[0], 200)
+        self.assertIsNone(self.turnstile_calls[0][1]["action"])
+
+    def test_a_widget_that_is_not_solved_is_an_error_with_its_code(self):
+        self.turnstile_result = SimpleNamespace(success=False, token=None, error="110200")
+        with self.assertLogs("cloudflare_bypass", "WARNING"):
+            status, body = self.solve(self.build(FakeTab([RESULTS])))
+        self.assertEqual((status, body["status"], "solution" in body), (500, "error", False))
+        self.assertIn("110200", body["message"])
+
+    def test_unusable_requests_never_reach_the_browser(self):
+        for pattern, payload in (
+            ("sitekey", {"sitekey": None}),
+            ("sitekey", {"sitekey": "a</script>"}),
+            ("action", {"action": "a</script>"}),
+            ("action", {"action": 7}),
+            ("proxy", {"proxy": {"url": "http://p:1"}}),
+            ("url", {"url": "file:///etc/passwd"}),
+        ):
+            with self.subTest(payload=payload), self.assertLogs("cloudflare_bypass", "WARNING"):
+                status, body = self.solve(self.build(FakeTab([RESULTS])), **payload)
+                self.assertEqual(status, 500)
+                self.assertRegex(body["message"], pattern)
+                self.assertEqual(self.turnstile_calls, [])
+
+    def test_a_private_address_is_refused(self):
+        with self.assertLogs("cloudflare_bypass", "WARNING"):
+            status, body = self.solve(self.build(FakeTab([RESULTS]), allowed=False))
+        self.assertEqual((status, self.turnstile_calls), (500, []))
+        self.assertIn("private", body["message"])
 
 
 class RequestTests(AdapterTestCase):

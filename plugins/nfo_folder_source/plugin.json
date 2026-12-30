@@ -1,6 +1,6 @@
 {
   "author": "LavX",
-  "bundle_sha256": "132563fc791e019075d81ee08c8e73320f06c2b330f30e09bb73fc7a4dd20086",
+  "bundle_sha256": "f42a3e0813557fc783d1022d69322226186ad7c6198505695ca098581fda6946",
   "dependencies": {
     "requirements": []
   },
@@ -9,7 +9,7 @@
   "entry_class": "NfoFolderSourcePlugin",
   "entry_module": "nfo_folder_source",
   "files": {
-    "nfo_folder_source.py": "4eb31c22aca6ee4760b5563b7fb82c45af6506d865d7ac11eec5d9878c547f40"
+    "nfo_folder_source.py": "f37fb3a783645796908393363e2c52a859f3adaa958ded33fe6c89ef361722b0"
   },
   "id": "nfo_folder_source",
   "kind": "media_source",

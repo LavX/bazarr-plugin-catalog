@@ -1,6 +1,6 @@
 {
   "author": "LavX",
-  "bundle_sha256": "052c10dc951e6c39b174a04923d8c6903d7f17bceb553ca66faccc2a3d838207",
+  "bundle_sha256": "0dd4d18ac1edf9e228007bde8940b0c7b941d2f9936d392c77978e390df0ec10",
   "dependencies": {
     "requirements": []
   },
@@ -9,7 +9,7 @@
   "entry_class": "VlmOcrPlugin",
   "entry_module": "vlm_ocr",
   "files": {
-    "vlm_ocr.py": "2b8322e43d8d73ebe9f80cc317352ba592936ff67dcc94bac0d6e5e13731ca31"
+    "vlm_ocr.py": "1b98d07fa540c4256d81cd6fc116712ad0155aa1eca06fc0fc5f0038bf2e4524"
   },
   "id": "vlm_ocr",
   "kind": "ocr_engine",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import urllib.error
 import urllib.parse
@@ -37,14 +38,24 @@ def _format_srt_ms(ms: int) -> str:
 
 def _build_srt(cues: list[dict[str, Any]]) -> str:
     blocks: list[str] = []
-    for idx, cue in enumerate(cues, start=1):
+    for cue in cues:
         text = str(cue.get("text") or "").strip()
         if not text:
             continue
         start = _format_srt_ms(int(cue.get("start_ms", 0)))
         end = _format_srt_ms(int(cue.get("end_ms", 1000)))
-        blocks.append(f"{idx}\n{start} --> {end}\n{text}\n")
+        blocks.append(f"{len(blocks) + 1}\n{start} --> {end}\n{text}\n")
     return "\n".join(blocks)
+
+
+def _probe_models(url: str, headers: dict[str, str], timeout: float) -> dict[str, Any]:
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+            ok = 200 <= resp.status < 300
+            return {"ok": ok, "message": f"Endpoint responded with HTTP {resp.status}."}
+    except urllib.error.URLError as exc:
+        return {"ok": False, "message": f"Could not reach OCR endpoint: {exc}"}
 
 
 def _post_json(url: str, payload: dict[str, Any], headers: dict[str, str], timeout: float) -> dict[str, Any]:
@@ -102,13 +113,7 @@ class VlmOcrPlugin(OcrEnginePlugin):
         api_key = str((secrets or {}).get("api_key") or "").strip()
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
-        req = urllib.request.Request(f"{endpoint}/models", headers=headers, method="GET")
-        try:
-            with urllib.request.urlopen(req, timeout=10.0) as resp:  # noqa: S310
-                ok = 200 <= resp.status < 300
-                return {"ok": ok, "message": f"Endpoint responded with HTTP {resp.status}."}
-        except urllib.error.URLError as exc:
-            return {"ok": False, "message": f"Could not reach OCR endpoint: {exc}"}
+        return await asyncio.to_thread(_probe_models, f"{endpoint}/models", headers, 10.0)
 
     async def recognize(self, request: dict[str, Any], ctx: PluginContext) -> dict[str, Any]:
         cfg = request.get("config") if isinstance(request.get("config"), Mapping) else {}
@@ -163,7 +168,9 @@ class VlmOcrPlugin(OcrEnginePlugin):
                     }
                 ],
             }
-            data = _post_json(f"{endpoint}/chat/completions", payload, headers, timeout=60.0)
+            data = await asyncio.to_thread(
+                _post_json, f"{endpoint}/chat/completions", payload, headers, 60.0
+            )
             choices = data.get("choices") or []
             text = ""
             if isinstance(choices, list) and choices:

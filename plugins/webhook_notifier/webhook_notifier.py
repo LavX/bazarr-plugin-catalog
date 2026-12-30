@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import urllib.error
 import urllib.parse
@@ -49,6 +50,18 @@ def _build_body(payload_format: str, title: str, message: str, request: Mapping[
         "links": request.get("links") if isinstance(request.get("links"), list) else [],
     }
     return json.dumps(body).encode("utf-8"), "application/json"
+
+
+def _post_webhook(url: str, body: bytes, headers: dict[str, str], timeout: float) -> dict[str, Any]:
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+            ok = 200 <= resp.status < 300
+            return {"ok": ok, "status_code": resp.status}
+    except urllib.error.HTTPError as exc:
+        return {"ok": False, "status_code": exc.code, "message": f"HTTP {exc.code}"}
+    except urllib.error.URLError as exc:
+        return {"ok": False, "message": f"Webhook delivery failed: {exc}"}
 
 
 class WebhookNotifierPlugin(NotifierPlugin):
@@ -111,15 +124,7 @@ class WebhookNotifierPlugin(NotifierPlugin):
         if auth_token:
             headers["Authorization"] = f"Bearer {auth_token}"
 
-        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-        try:
-            with urllib.request.urlopen(req, timeout=15.0) as resp:  # noqa: S310
-                ok = 200 <= resp.status < 300
-                return {"ok": ok, "status_code": resp.status}
-        except urllib.error.HTTPError as exc:
-            return {"ok": False, "status_code": exc.code, "message": f"HTTP {exc.code}"}
-        except urllib.error.URLError as exc:
-            return {"ok": False, "message": f"Webhook delivery failed: {exc}"}
+        return await asyncio.to_thread(_post_webhook, url, body, headers, 15.0)
 
     async def run_action(
         self,

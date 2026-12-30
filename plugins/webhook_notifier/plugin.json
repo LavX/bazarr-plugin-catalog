@@ -1,6 +1,6 @@
 {
   "author": "LavX",
-  "bundle_sha256": "ab64e32d0edb37078c084b6d5205370a38fb7beaf6005a148e78b803fdcc0bd9",
+  "bundle_sha256": "85020bd0cdef97d0dd80aae0220bee49dde0b9eb161d788b0c3082e2917482d0",
   "dependencies": {
     "requirements": []
   },
@@ -9,7 +9,7 @@
   "entry_class": "WebhookNotifierPlugin",
   "entry_module": "webhook_notifier",
   "files": {
-    "webhook_notifier.py": "d900afda9c9672eb5eea8cfc8c6bf2601415aac1dcfc68d579341e13c0656d22"
+    "webhook_notifier.py": "82f712210871b15462bed79114515433b5cb1b8893743e0358dc4b7f9211838a"
   },
   "id": "webhook_notifier",
   "kind": "notifier",

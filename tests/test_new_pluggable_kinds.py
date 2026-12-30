@@ -26,7 +26,7 @@ from bazarr_plugin_sdk.testing import (  # noqa: E402
 )
 from nfo_folder_source import NfoFolderSourcePlugin  # noqa: E402
 from offset_sync import OffsetSyncPlugin, shift_subtitle_text  # noqa: E402
-from vlm_ocr import VlmOcrPlugin  # noqa: E402
+from vlm_ocr import VlmOcrPlugin, _build_srt  # noqa: E402
 from webhook_notifier import WebhookNotifierPlugin  # noqa: E402
 
 
@@ -85,6 +85,19 @@ class TestOffsetSyncPlugin(unittest.TestCase):
         self.assertEqual(count, 1)
         self.assertIn("00:00:01,500 --> 00:00:03,500", shifted)
 
+    def test_rejects_nan_and_invalid_base64(self) -> None:
+        with LoopbackHost(OffsetSyncPlugin, kind="sync_engine") as host:
+            host.wait_ready(5.0)
+            bad_b64 = host.request("sync", {"request": {"content_b64": "!!!not-base64!!!", "format": "srt"}}, wait=5.0)
+            self.assertFalse(bad_b64.ok)
+            self.assertEqual(bad_b64.code, "invalid_config")
+            bad_offset = host.request("sync", {"request": {"content": "", "offset_ms": "nan"}}, wait=5.0)
+            self.assertFalse(bad_offset.ok)
+            self.assertEqual(bad_offset.code, "invalid_config")
+            bad_fps = host.request("sync", {"request": {"content": "", "source_fps": "nan"}}, wait=5.0)
+            self.assertFalse(bad_fps.ok)
+            self.assertEqual(bad_fps.code, "invalid_config")
+
     def test_conformance_and_loopback(self) -> None:
         sample = "1\n00:00:01,000 --> 00:00:02,000\nLine one\n"
         run_sync_engine_conformance(
@@ -107,6 +120,18 @@ class TestOffsetSyncPlugin(unittest.TestCase):
 
 
 class TestVlmOcrPlugin(unittest.TestCase):
+    def test_build_srt_skips_empty_cues_without_number_gaps(self) -> None:
+        srt = _build_srt(
+            [
+                {"start_ms": 0, "end_ms": 1000, "text": "   "},
+                {"start_ms": 1000, "end_ms": 2000, "text": "First"},
+                {"start_ms": 2000, "end_ms": 3000, "text": ""},
+                {"start_ms": 3000, "end_ms": 4000, "text": "Second"},
+            ]
+        )
+        self.assertTrue(srt.startswith("1\n00:00:01,000 --> 00:00:02,000\nFirst\n"))
+        self.assertIn("\n2\n00:00:03,000 --> 00:00:04,000\nSecond\n", srt)
+
     def test_conformance_and_recognition(self) -> None:
         srv = _MockHttpServer()
         try:

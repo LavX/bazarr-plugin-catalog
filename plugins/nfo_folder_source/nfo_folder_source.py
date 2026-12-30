@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import os
 import xml.etree.ElementTree as ET
@@ -113,7 +114,7 @@ class NfoFolderSourcePlugin(MediaSourcePlugin):
         roots = _parse_roots((config or {}).get("roots"))
         if not roots:
             return {"ok": False, "message": "Add at least one media folder path."}
-        missing = [str(root) for root in roots if not root.is_dir()]
+        missing = await asyncio.to_thread(lambda: [str(root) for root in roots if not root.is_dir()])
         if missing:
             return {"ok": False, "message": f"Folder not found: {', '.join(missing)}"}
         return {"ok": True, "message": f"Verified {len(roots)} readable media folder(s)."}
@@ -122,16 +123,22 @@ class NfoFolderSourcePlugin(MediaSourcePlugin):
         cfg = request.get("config") if isinstance(request.get("config"), Mapping) else {}
         roots = _parse_roots(request.get("roots", cfg.get("roots")))
         limit = max(1, min(int(request.get("limit") or cfg.get("max_items") or 500), 5000))
-        items: list[dict[str, Any]] = []
         for root in roots:
             if not root.is_absolute():
                 raise PluginError(INVALID_CONFIG, f"Media root must be absolute: {root}")
-            if not root.is_dir():
-                continue
-            remaining = limit - len(items)
-            if remaining <= 0:
-                break
-            items.extend(_scan_root(root, limit=remaining))
+
+        def _collect() -> list[dict[str, Any]]:
+            found: list[dict[str, Any]] = []
+            for root in roots:
+                if not root.is_dir():
+                    continue
+                remaining = limit - len(found)
+                if remaining <= 0:
+                    break
+                found.extend(_scan_root(root, limit=remaining))
+            return found
+
+        items = await asyncio.to_thread(_collect)
         return {"items": items, "total": len(items), "cursor": None}
 
     async def run_action(

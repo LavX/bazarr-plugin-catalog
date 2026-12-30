@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import binascii
+import math
 import re
 from collections.abc import Mapping
 from typing import Any
@@ -68,8 +70,18 @@ def _parse_fps(value: Any, fallback: float) -> float:
         parsed = float(value)
     except (TypeError, ValueError) as exc:
         raise PluginError(INVALID_CONFIG, f"Invalid framerate value: {value!r}") from exc
-    if parsed <= 0 or parsed > 240:
+    if not math.isfinite(parsed) or parsed <= 0 or parsed > 240:
         raise PluginError(INVALID_CONFIG, f"Framerate out of range: {parsed}")
+    return parsed
+
+
+def _parse_offset_ms(value: Any) -> float:
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError) as exc:
+        raise PluginError(INVALID_CONFIG, f"Invalid offset_ms value: {value!r}") from exc
+    if not math.isfinite(parsed) or abs(parsed) > 3_600_000:
+        raise PluginError(INVALID_CONFIG, "offset_ms must be a finite number within +/- 3600000 ms.")
     return parsed
 
 
@@ -90,11 +102,9 @@ class OffsetSyncPlugin(SyncEnginePlugin):
         for key in ("default_offset_ms",):
             raw = cfg.get(key, 0)
             try:
-                val = float(raw)
-                if abs(val) > 3_600_000:
-                    errors.append(f"{key} must be within +/- 3600000 ms.")
-            except (TypeError, ValueError):
-                errors.append(f"{key} must be numeric.")
+                _parse_offset_ms(raw)
+            except PluginError as exc:
+                errors.append(str(exc))
         for key in ("source_fps", "target_fps"):
             raw = cfg.get(key)
             if raw not in (None, ""):
@@ -122,11 +132,14 @@ class OffsetSyncPlugin(SyncEnginePlugin):
             raise PluginError(INVALID_CONFIG, f"Unsupported subtitle format: {fmt}")
 
         if isinstance(request.get("content_b64"), str):
-            raw_text = base64.b64decode(request["content_b64"]).decode("utf-8", errors="replace")
+            try:
+                raw_text = base64.b64decode(request["content_b64"], validate=True).decode("utf-8", errors="replace")
+            except (ValueError, binascii.Error) as exc:
+                raise PluginError(INVALID_CONFIG, f"content_b64 must be valid base64: {exc}") from exc
         else:
             raw_text = str(request.get("content") or "")
 
-        offset_ms = float(request.get("offset_ms", cfg.get("default_offset_ms", 0.0)))
+        offset_ms = _parse_offset_ms(request.get("offset_ms", cfg.get("default_offset_ms", 0.0)))
         source_fps = _parse_fps(request.get("source_fps", cfg.get("source_fps")), 23.976)
         target_fps = _parse_fps(request.get("target_fps", cfg.get("target_fps")), source_fps)
         fps_ratio = target_fps / source_fps if source_fps else 1.0

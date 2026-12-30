@@ -484,6 +484,154 @@ class LingarrUnitTests(unittest.TestCase):
         self.assertEqual(err.exception.code, "dependency_unavailable")
         self.assertNotIn("super-secret-key", str(err.exception))
 
+    def test_socket_tracker_handles_ssl_socket_without_dup_and_https_connect_mixin(self):
+        class _FakeSSLSocket:
+            def __init__(self):
+                self.shutdown_called = False
+
+            def dup(self):
+                raise NotImplementedError("SSLSocket.dup() is not implemented")
+
+            def shutdown(self, how):
+                self.shutdown_called = True
+
+        tracker = self.mod._SocketTracker()
+        fake_ssl = _FakeSSLSocket()
+        tracker.register(fake_ssl)
+        tracker.abort()
+        self.assertTrue(fake_ssl.shutdown_called)
+
+        # Verify HTTPS connection subclass wraps _create_connection before TLS wrap.
+        self.mod._THREAD_LOCAL.tracker = tracker
+        try:
+            conn = self.mod._TrackedHTTPSConnection("lingarr.example", 443)
+            self.assertIs(conn._tracker, tracker)
+        finally:
+            self.mod._THREAD_LOCAL.tracker = None
+
+    def test_post_send_remote_disconnect_is_not_retried_and_not_declined(self):
+        import http.client
+
+        calls = []
+
+        def fake_open(req, timeout=None):
+            calls.append(req.full_url)
+            raise http.client.RemoteDisconnected("Remote end closed connection without response")
+
+        with mock.patch.object(self.mod._OPENER, "open", side_effect=fake_open):
+            with self.assertRaises(PluginError) as err:
+                asyncio.run(
+                    self.plugin.translate(
+                        {
+                            "config": {"settings": {"server_url": "http://127.0.0.1:9876"}},
+                            "source": {"code": "en"},
+                            "target": {"code": "de"},
+                            "lines": [{"position": 0, "text": "Hello"}],
+                        },
+                        _DummyCtx(),
+                    )
+                )
+        self.assertEqual(err.exception.code, "dependency_unavailable")
+        self.assertEqual(len(calls), 1)
+
+    def test_remote_cancel_orders_descending_disambiguates_and_skips_ambiguous(self):
+        cancelled = []
+
+        def handler(entry, _srv):
+            if entry["path"] == "/api/TranslationRequest/requests":
+                return (
+                    200,
+                    {
+                        "items": [
+                            {"id": 10, "title": "Shared Title", "targetLanguage": "fr", "completedAt": None},
+                            {"id": 11, "title": "Shared Title", "targetLanguage": "de", "completedAt": None},
+                        ]
+                    },
+                )
+            if entry["path"] == "/api/TranslationRequest/cancel":
+                cancelled.append(entry["body"])
+                return (200, {"ok": True})
+            return None
+
+        srv = _FakeLingarr(handler)
+        self.addCleanup(srv.close)
+        # Disambiguates by targetLanguage -> cancels only id 11.
+        self.mod._cancel_remote_job(srv.url, "Shared Title", "tok", target_lang="de")
+        self.assertEqual([c["id"] for c in cancelled], [11])
+        req = next(r for r in srv.requests if r["path"] == "/api/TranslationRequest/requests")
+        self.assertEqual(req["query"].get("ascending"), ["false"])
+
+        # Ambiguous (both items lack targetLanguage) -> cancels neither.
+        cancelled.clear()
+
+        def ambiguous_handler(entry, _srv):
+            if entry["path"] == "/api/TranslationRequest/requests":
+                return (
+                    200,
+                    {
+                        "items": [
+                            {"id": 20, "title": "Shared Title", "completedAt": None},
+                            {"id": 21, "title": "Shared Title", "completedAt": None},
+                        ]
+                    },
+                )
+            if entry["path"] == "/api/TranslationRequest/cancel":
+                cancelled.append(entry["body"])
+                return (200, {"ok": True})
+            return None
+
+        srv2 = _FakeLingarr(ambiguous_handler)
+        self.addCleanup(srv2.close)
+        self.mod._cancel_remote_job(srv2.url, "Shared Title", "tok", target_lang="de")
+        self.assertEqual(cancelled, [])
+
+    def test_cancel_aborts_immediately_and_bounds_hung_cleanup_within_grace(self):
+        started = threading.Event()
+        release_cancel = threading.Event()
+
+        def hung_handler(entry, srv):
+            if entry["path"] == "/api/translate/content":
+                started.set()
+                srv.release.wait(10.0)
+                return (200, [{"position": 0, "line": "late"}])
+            if entry["path"] == "/api/TranslationRequest/requests":
+                release_cancel.wait(10.0)
+                return (200, {"items": []})
+            return None
+
+        srv = _FakeLingarr(hung_handler)
+        self.addCleanup(srv.close)
+        self.addCleanup(release_cancel.set)
+        ctx = _DummyCtx()
+
+        def trigger():
+            started.wait(2.0)
+            ctx.cancelled.set()
+
+        t = threading.Thread(target=trigger, daemon=True)
+        t.start()
+        t0 = time.monotonic()
+        with mock.patch.object(self.mod, "CANCEL_POLL_INTERVAL", 0.05), mock.patch.object(
+            self.mod, "CANCEL_HTTP_TIMEOUT_SECONDS", 0.3
+        ), mock.patch.object(self.mod, "CANCEL_CLEANUP_BUDGET_SECONDS", 0.4):
+            with self.assertRaises(PluginError) as err:
+                asyncio.run(
+                    self.plugin.translate(
+                        {
+                            "config": {"settings": {"server_url": srv.url}},
+                            "source": {"code": "en"},
+                            "target": {"code": "fr"},
+                            "media": {"type": "movie", "title": "Hung Film"},
+                            "lines": [{"position": 0, "text": "Hi"}],
+                        },
+                        ctx,
+                    )
+                )
+        elapsed = time.monotonic() - t0
+        t.join(timeout=2.0)
+        self.assertEqual(err.exception.code, "cancelled")
+        self.assertLess(elapsed, 2.0)
+
 
 @unittest.skipUnless(HAVE_SDK, "needs bazarr-plugin-sdk")
 class LingarrConformanceTests(unittest.TestCase):

@@ -42,7 +42,8 @@ DEFAULT_TIMEOUT_SECONDS = 1920
 MIN_TIMEOUT_SECONDS = 30
 MAX_TIMEOUT_SECONDS = 7200
 TEST_TIMEOUT_SECONDS = 15.0
-CANCEL_HTTP_TIMEOUT_SECONDS = 30.0
+CANCEL_HTTP_TIMEOUT_SECONDS = 1.0
+CANCEL_CLEANUP_BUDGET_SECONDS = 2.0
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 READ_CHUNK_BYTES = 64 * 1024
 
@@ -106,26 +107,34 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-class _TrackedHTTPConnection(http.client.HTTPConnection):
+class _TrackedConnectionMixin:
+    """Tracks raw sockets before TLS wrapping (so dup() works on HTTPS) and records when bytes are sent."""
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._tracker = getattr(_THREAD_LOCAL, "tracker", None)
+        if self._tracker is not None:
+            orig_create = self._create_connection
 
-    def connect(self):
-        super().connect()
-        if self._tracker is not None and self.sock is not None:
-            self._tracker.register(self.sock)
+            def _tracked_create(address, timeout=None, source_address=None):
+                sock = orig_create(address, timeout, source_address)
+                self._tracker.register(sock)
+                return sock
+
+            self._create_connection = _tracked_create
+
+    def send(self, data):
+        if self._tracker is not None:
+            self._tracker.mark_sent()
+        return super().send(data)
 
 
-class _TrackedHTTPSConnection(http.client.HTTPSConnection):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self._tracker = getattr(_THREAD_LOCAL, "tracker", None)
+class _TrackedHTTPConnection(_TrackedConnectionMixin, http.client.HTTPConnection):
+    pass
 
-    def connect(self):
-        super().connect()
-        if self._tracker is not None and self.sock is not None:
-            self._tracker.register(self.sock)
+
+class _TrackedHTTPSConnection(_TrackedConnectionMixin, http.client.HTTPSConnection):
+    pass
 
 
 class _TrackedHTTPHandler(urllib.request.HTTPHandler):
@@ -143,33 +152,45 @@ _OPENER = urllib.request.build_opener(_NoRedirect, _TrackedHTTPHandler, _Tracked
 
 
 class _SocketTracker:
-    """Holds a duplicated handle to the active socket so cancel can abort a blocked read."""
+    """Holds abortable socket handles and tracks whether request bytes were sent."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._aborted = False
-        self._sockets: list[socket.socket] = []
+        self.request_sent = False
+        self._dups: list[socket.socket] = []
+        self._direct: list[socket.socket] = []
+
+    def mark_sent(self) -> None:
+        self.request_sent = True
 
     def register(self, sock: socket.socket) -> None:
+        dup = None
         try:
             dup = sock.dup()
-        except OSError:
-            return
+        except (OSError, NotImplementedError):
+            dup = None
         with self._lock:
             if self._aborted:
+                target = dup if dup is not None else sock
                 try:
-                    dup.shutdown(socket.SHUT_RDWR)
+                    target.shutdown(socket.SHUT_RDWR)
                 except OSError:
                     pass
-                dup.close()
+                if dup is not None:
+                    dup.close()
                 return
-            self._sockets.append(dup)
+            if dup is not None:
+                self._dups.append(dup)
+            else:
+                self._direct.append(sock)
 
     def abort(self) -> None:
         with self._lock:
             self._aborted = True
-            sockets, self._sockets = self._sockets, []
-        for dup in sockets:
+            dups, self._dups = self._dups, []
+            direct, self._direct = self._direct, []
+        for dup in dups:
             try:
                 dup.shutdown(socket.SHUT_RDWR)
             except OSError:
@@ -178,11 +199,17 @@ class _SocketTracker:
                 dup.close()
             except OSError:
                 pass
+        for sock in direct:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
 
     def close(self) -> None:
         with self._lock:
-            sockets, self._sockets = self._sockets, []
-        for dup in sockets:
+            dups, self._dups = self._dups, []
+            self._direct = []
+        for dup in dups:
             try:
                 dup.close()
             except OSError:
@@ -191,6 +218,10 @@ class _SocketTracker:
 
 class _ConnectionError(Exception):
     """Server could not be reached before accepting the request (retryable)."""
+
+
+class _PostSendTransportError(Exception):
+    """Connection dropped or failed after request bytes were sent (non-retryable)."""
 
 
 class _RateLimited(Exception):
@@ -473,7 +504,8 @@ def _http_request(
         data = json.dumps(json_body, ensure_ascii=False).encode("utf-8")
         req_headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
-    _THREAD_LOCAL.tracker = tracker
+    active_tracker = tracker if tracker is not None else _SocketTracker()
+    _THREAD_LOCAL.tracker = active_tracker
     try:
         try:
             response = _OPENER.open(req, timeout=timeout)
@@ -492,10 +524,17 @@ def _http_request(
             reason = error.reason
             if isinstance(reason, (TimeoutError, socket.timeout)):
                 raise _RequestTimeout() from None
+            if active_tracker.request_sent or isinstance(reason, http.client.HTTPException):
+                raise _PostSendTransportError() from None
             raise _ConnectionError() from None
         except (TimeoutError, socket.timeout):
             raise _RequestTimeout() from None
-        except (ssl.SSLError, ConnectionError, OSError, http.client.HTTPException):
+        except http.client.HTTPException:
+            # RemoteDisconnected, BadStatusLine, IncompleteRead occur after request send.
+            raise _PostSendTransportError() from None
+        except (ssl.SSLError, ConnectionError, OSError):
+            if active_tracker.request_sent:
+                raise _PostSendTransportError() from None
             raise _ConnectionError() from None
         with response:
             status = response.getcode()
@@ -512,15 +551,54 @@ def _http_request(
             except (TimeoutError, socket.timeout):
                 raise _RequestTimeout() from None
             except (OSError, http.client.HTTPException):
-                raise _ConnectionError() from None
+                raise _PostSendTransportError() from None
             content_type = (response.headers.get("Content-Type") or "").split(";")[0].strip().lower()
             return body, content_type
     finally:
         _THREAD_LOCAL.tracker = None
+        if tracker is None:
+            active_tracker.close()
 
 
-def _cancel_remote_job(base_url: str, title: str, token: str) -> None:
-    """Best-effort cancellation of an in-flight Lingarr translation request."""
+def _matches_remote_job(
+    item: dict[str, Any],
+    *,
+    title: str,
+    source_lang: str = "",
+    target_lang: str = "",
+    arr_media_id: int | None = None,
+    api_media_type: str = "",
+) -> bool:
+    if item.get("completedAt") is not None:
+        return False
+    if str(item.get("title") or "").strip() != title.strip():
+        return False
+    item_target = str(item.get("targetLanguage") or item.get("targetLanguageCode") or "").strip().lower()
+    if item_target and target_lang and item_target != target_lang.strip().lower():
+        return False
+    item_source = str(item.get("sourceLanguage") or item.get("sourceLanguageCode") or "").strip().lower()
+    if item_source and source_lang and source_lang.lower() != "auto" and item_source != source_lang.strip().lower():
+        return False
+    item_media_id = _positive_int(item.get("arrMediaId"))
+    if item_media_id is not None and arr_media_id and item_media_id != arr_media_id:
+        return False
+    item_media_type = str(item.get("mediaType") or "").strip().lower()
+    if item_media_type and api_media_type and item_media_type != api_media_type.strip().lower():
+        return False
+    return True
+
+
+def _cancel_remote_job(
+    base_url: str,
+    title: str,
+    token: str,
+    *,
+    source_lang: str = "",
+    target_lang: str = "",
+    arr_media_id: int | None = None,
+    api_media_type: str = "",
+) -> None:
+    """Best-effort cancellation of an unambiguously matched in-flight Lingarr request."""
     headers = {"Accept": "application/json"}
     if token:
         headers["X-Api-Key"] = token
@@ -528,7 +606,7 @@ def _cancel_remote_job(base_url: str, title: str, token: str) -> None:
         {
             "searchQuery": title,
             "orderBy": "CreatedAt",
-            "ascending": "true",
+            "ascending": "false",
             "pageNumber": "1",
         }
     )
@@ -543,24 +621,27 @@ def _cancel_remote_job(base_url: str, title: str, token: str) -> None:
         items = data.get("items") if isinstance(data, dict) else None
         if not isinstance(items, list):
             return
-        wanted = title.strip()
-        match = next(
-            (
-                item
-                for item in items
-                if isinstance(item, dict)
-                and str(item.get("title") or "").strip() == wanted
-                and item.get("completedAt") is None
-            ),
-            None,
-        )
-        if match is None:
+        matches = [
+            item
+            for item in items
+            if isinstance(item, dict)
+            and _matches_remote_job(
+                item,
+                title=title,
+                source_lang=source_lang,
+                target_lang=target_lang,
+                arr_media_id=arr_media_id,
+                api_media_type=api_media_type,
+            )
+        ]
+        # Skip cancelling if zero or multiple ambiguous active jobs match.
+        if len(matches) != 1:
             return
         _http_request(
             "POST",
             f"{base_url}/api/TranslationRequest/cancel",
             headers=headers,
-            json_body=match,
+            json_body=matches[0],
             timeout=CANCEL_HTTP_TIMEOUT_SECONDS,
         )
     except Exception:
@@ -723,7 +804,7 @@ class LingarrPlugin(TranslatorPlugin):
                 "Lingarr is rate limiting requests.",
                 retry_after=wait,
             ) from None
-        except _ConnectionError:
+        except (_ConnectionError, _PostSendTransportError):
             raise PluginError(
                 "dependency_unavailable",
                 "Lingarr server could not be reached.",
@@ -794,6 +875,10 @@ class LingarrPlugin(TranslatorPlugin):
             timeout_seconds=timeout_seconds,
             title=title,
             token=token,
+            source_lang=source_lang,
+            target_lang=target_lang,
+            arr_media_id=arr_media_id,
+            api_media_type=api_media_type,
             ctx=ctx,
         )
         try:
@@ -835,6 +920,10 @@ class LingarrPlugin(TranslatorPlugin):
         timeout_seconds: float,
         title: str,
         token: str,
+        source_lang: str,
+        target_lang: str,
+        arr_media_id: int,
+        api_media_type: str,
         ctx: PluginContext,
     ) -> bytes:
         delay = RETRY_DELAY_SECONDS
@@ -852,7 +941,15 @@ class LingarrPlugin(TranslatorPlugin):
                         timeout=timeout_seconds,
                         tracker=tracker,
                     ),
-                    on_cancel=lambda: _cancel_remote_job(base_url, title, token),
+                    on_cancel=lambda: _cancel_remote_job(
+                        base_url,
+                        title,
+                        token,
+                        source_lang=source_lang,
+                        target_lang=target_lang,
+                        arr_media_id=arr_media_id,
+                        api_media_type=api_media_type,
+                    ),
                 )
                 return body
             except PluginError:
@@ -873,6 +970,12 @@ class LingarrPlugin(TranslatorPlugin):
                 raise PluginError(
                     "dependency_unavailable",
                     "Lingarr translation request timed out.",
+                ) from None
+            except _PostSendTransportError:
+                # Never retry disconnects after the request was sent: avoid duplicating jobs.
+                raise PluginError(
+                    "dependency_unavailable",
+                    "Lingarr closed the connection after receiving the translation request.",
                 ) from None
             except _ClientError as error:
                 raise PluginError(
@@ -956,10 +1059,18 @@ class LingarrPlugin(TranslatorPlugin):
         last_hb = time.monotonic()
         while not done.is_set():
             if _is_cancelled(ctx):
+                # Abort the blocked socket first so the worker thread unblocks immediately,
+                # then run best-effort remote cancellation inside a strict grace budget.
+                tracker.abort()
                 if on_cancel is not None:
                     loop = asyncio.get_running_loop()
-                    await loop.run_in_executor(None, on_cancel)
-                tracker.abort()
+                    try:
+                        await asyncio.wait_for(
+                            loop.run_in_executor(None, on_cancel),
+                            timeout=CANCEL_CLEANUP_BUDGET_SECONDS,
+                        )
+                    except (asyncio.TimeoutError, Exception):
+                        pass
                 raise PluginError("cancelled", "Lingarr request was cancelled.")
             now = time.monotonic()
             if ctx is not None and now - last_hb >= hb_interval:

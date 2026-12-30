@@ -1,0 +1,111 @@
+{
+  "author": "LavX",
+  "bundle_sha256": "91723a87bf0c0cdf9c5f9ab685bd5997eddff71dca8682ea95f4be4ed5fd45d8",
+  "dependencies": {
+    "requirements": []
+  },
+  "description": "Delivers Bazarr+ subtitle notifications via JSON webhooks, Discord embeds, or ntfy endpoints with encrypted credentials.",
+  "endpoints": [],
+  "entry_class": "WebhookNotifierPlugin",
+  "entry_module": "webhook_notifier",
+  "files": {
+    "webhook_notifier.py": "2121b3d3b660edced08801d2f5f5eccb8c14cfc05e4c95b99cfae4556799d68a"
+  },
+  "id": "webhook_notifier",
+  "kind": "notifier",
+  "kind_api": "bazarr.notifier.v1",
+  "min_host_version": "2.9.0",
+  "min_sdk_version": "0.4.0",
+  "name": "Webhook Notifier",
+  "permissions": [
+    "network"
+  ],
+  "platforms": [
+    "any"
+  ],
+  "provides": [
+    "notifier.webhook.v1"
+  ],
+  "python_tags": [
+    "py3"
+  ],
+  "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/webhook_notifier",
+  "requires": [],
+  "runtime": {
+    "artifact": "python",
+    "process": "worker"
+  },
+  "schema_version": 2,
+  "settings": {
+    "fields": [
+      {
+        "default": "json",
+        "description": "Payload format to send: json, discord, or ntfy.",
+        "key": "payload_format",
+        "label": "Payload format",
+        "type": "text"
+      },
+      {
+        "default": "",
+        "description": "Destination HTTP or HTTPS webhook URL stored encrypted in secret_store.",
+        "key": "webhook_url",
+        "label": "Webhook URL",
+        "secret": true,
+        "type": "secret"
+      },
+      {
+        "default": "",
+        "description": "Optional Bearer token sent in the Authorization header.",
+        "key": "auth_token",
+        "label": "Bearer Token",
+        "secret": true,
+        "type": "secret"
+      }
+    ]
+  },
+  "settings_page": {
+    "description": "Send subtitle notifications to any JSON webhook, Discord channel webhook, or ntfy topic.",
+    "sections": [
+      {
+        "fields": [
+          {
+            "default": "json",
+            "description": "Payload format: json, discord, or ntfy.",
+            "key": "payload_format",
+            "label": "Payload format",
+            "type": "text"
+          },
+          {
+            "description": "Destination webhook URL stored encrypted in secret_store.",
+            "key": "webhook_url",
+            "label": "Webhook URL",
+            "type": "secret"
+          },
+          {
+            "description": "Optional Bearer token sent in the Authorization header.",
+            "key": "auth_token",
+            "label": "Bearer Token",
+            "type": "secret"
+          }
+        ],
+        "id": "delivery",
+        "title": "Webhook Delivery"
+      }
+    ],
+    "slug": "webhook_notifier",
+    "test_action": {
+      "label": "Send test notification",
+      "op": "test"
+    },
+    "title": "Webhook Notifier"
+  },
+  "settings_version": 1,
+  "source": {
+    "commit": "0000000000000000000000000000000000000000",
+    "path": "plugins/webhook_notifier",
+    "ref": "main",
+    "repo": "LavX/bazarr-plugin-catalog",
+    "type": "github"
+  },
+  "version": "1.0.0"
+}

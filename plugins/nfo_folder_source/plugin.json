@@ -1,0 +1,97 @@
+{
+  "author": "LavX",
+  "bundle_sha256": "f42a3e0813557fc783d1022d69322226186ad7c6198505695ca098581fda6946",
+  "dependencies": {
+    "requirements": []
+  },
+  "description": "Scans read-only media folders and parses Kodi and Jellyfin .nfo sidecar files to expose standalone movie and episode libraries.",
+  "endpoints": [],
+  "entry_class": "NfoFolderSourcePlugin",
+  "entry_module": "nfo_folder_source",
+  "files": {
+    "nfo_folder_source.py": "f37fb3a783645796908393363e2c52a859f3adaa958ded33fe6c89ef361722b0"
+  },
+  "id": "nfo_folder_source",
+  "kind": "media_source",
+  "kind_api": "bazarr.media_source.v1",
+  "min_host_version": "2.9.0",
+  "min_sdk_version": "0.4.0",
+  "name": "NFO Folder Source",
+  "permissions": [
+    "media_read"
+  ],
+  "platforms": [
+    "any"
+  ],
+  "provides": [
+    "media_source.nfo_folder.v1"
+  ],
+  "python_tags": [
+    "py3"
+  ],
+  "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/nfo_folder_source",
+  "requires": [],
+  "runtime": {
+    "artifact": "python",
+    "process": "worker"
+  },
+  "schema_version": 2,
+  "settings": {
+    "fields": [
+      {
+        "default": "",
+        "description": "Absolute media folder paths to scan, one per line.",
+        "key": "roots",
+        "label": "Media folders",
+        "type": "text"
+      },
+      {
+        "default": 500,
+        "description": "Maximum items returned per list_items scan call (1 to 5000).",
+        "key": "max_items",
+        "label": "Max items per scan",
+        "type": "number"
+      }
+    ]
+  },
+  "settings_page": {
+    "description": "Index local video libraries using sibling Kodi or Jellyfin .nfo metadata files.",
+    "sections": [
+      {
+        "fields": [
+          {
+            "default": "",
+            "description": "Absolute media folder paths to scan, one per line.",
+            "key": "roots",
+            "label": "Media folders",
+            "type": "textarea"
+          },
+          {
+            "default": 500,
+            "description": "Maximum items returned per scan call (1 to 5000).",
+            "key": "max_items",
+            "label": "Max items per scan",
+            "type": "number"
+          }
+        ],
+        "id": "folders",
+        "title": "Media Folders"
+      }
+    ],
+    "slug": "nfo_folder_source",
+    "test_action": {
+      "label": "Verify folders",
+      "op": "test"
+    },
+    "title": "NFO Folder Source"
+  },
+  "settings_version": 1,
+  "source": {
+    "commit": "0000000000000000000000000000000000000000",
+    "path": "plugins/nfo_folder_source",
+    "ref": "main",
+    "repo": "LavX/bazarr-plugin-catalog",
+    "type": "github"
+  },
+  "version": "1.0.0"
+}

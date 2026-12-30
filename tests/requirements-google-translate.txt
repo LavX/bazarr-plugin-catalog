@@ -5,5 +5,5 @@ deep-translator==1.11.4
 # socket, which relies on urllib3 2.x.
 requests>=2.32,<3
 urllib3>=2.2,<3
-# v0.3.0, by its commit
-bazarr-plugin-sdk @ git+https://github.com/LavX/bazarr-plugin-sdk@f13caa9103d5c6c7af04e4fb90a796fa6f55d362
+# v0.4.0, by its commit
+bazarr-plugin-sdk @ git+https://github.com/LavX/bazarr-plugin-sdk@c8d0e64c9f30e9ea0f2c4acf1916a00a759bd5a0

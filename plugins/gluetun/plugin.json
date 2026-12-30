@@ -1,0 +1,334 @@
+{
+  "author": "LavX",
+  "bundle_sha256": "f668c59dca7d3f082bf2e038740dc5a7d928ad1c7dceac915dfc033bab995b7b",
+  "dependencies": {
+    "requirements": []
+  },
+  "description": "Route all Bazarr+ outbound internet traffic, subtitle provider workers, and managed companion containers through a Gluetun VPN tunnel with guided provider setup, WireGuard .conf / OpenVPN .ovpn import, smart local Arr bypass, and a fail-closed kill-switch.",
+  "docs_url": "https://lavx.github.io/bazarr/guides/vpn-egress.html",
+  "endpoints": [],
+  "entry_class": "GluetunEgressPlugin",
+  "entry_module": "gluetun",
+  "files": {
+    "gluetun.py": "95fa7fc776abf160da2faaa9594956d61e28189c55cf6965351fb2d17b9dcbb1",
+    "gluetun_control.py": "ea2589d0df0c132c4fb587af324855925f5da2d5cb56d9e248b830aa45ec9c19",
+    "gluetun_parsers.py": "8670097a56ddb1c75ac3af15d9633118dfcd4639ac29c3d7276a60d617539528",
+    "gluetun_providers.py": "59f170512d4402b39feff5b8dec728cfeb2b9113148509ae01f177b0d7509a93",
+    "ui/settings.html": "b277977b06fc53f4c1d7e55d962b185edd7d0b89513f553727a9a0b774bd6389",
+    "ui/settings.js": "f19a145dc76727547a07e77ee771e627703ddba59af7d63d97a4c4317b9d5afe",
+    "ui/status.html": "00022743320775f9c249b8e308bf0796e4f818cd34b6bb9ca44ed1071a9e72dc",
+    "ui/status.js": "7168fccfb6dad997a92914e084e55ce3246863bbd9282c60c2f1b3fd20c40bcd",
+    "ui/styles.css": "749164d0505e4437c524c3cf3bba4ab4011da52d706c3adc3c088afa6fac8866",
+    "ui/widget.html": "f3cb77775e3da28df2f343f89f37c37a94f62fdbcf617ddc931341ac0fde7e76",
+    "ui/widget.js": "c5b340e3bfe6a9da5870826c9b6fbb086822ba7aa033018e33b94213c1feb3f1"
+  },
+  "id": "gluetun",
+  "kind": "egress_proxy",
+  "kind_api": "bazarr.egress_proxy.v1",
+  "min_host_version": "2.9.0",
+  "min_sdk_version": "0.4.0",
+  "name": "Gluetun VPN",
+  "permissions": [
+    "network",
+    "data_dir"
+  ],
+  "platforms": [
+    "any"
+  ],
+  "provides": [
+    "egress_proxy.gluetun.v1"
+  ],
+  "python_tags": [
+    "py3"
+  ],
+  "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/gluetun",
+  "requires": [
+    "host.egress.v1",
+    "host.managed_service.v1"
+  ],
+  "runtime": {
+    "artifact": "python",
+    "process": "worker"
+  },
+  "schema_version": 2,
+  "settings": {
+    "fields": [
+      {
+        "default": "disabled",
+        "description": "How Bazarr+ connects to Gluetun (managed_service, external_proxy, monitor_only, or disabled).",
+        "key": "mode",
+        "label": "Connection Mode",
+        "type": "text"
+      },
+      {
+        "default": true,
+        "description": "Block all non-bypassed outbound internet requests when the VPN tunnel drops.",
+        "key": "kill_switch",
+        "label": "Fail-Closed Kill-Switch",
+        "type": "toggle"
+      },
+      {
+        "default": true,
+        "description": "Automatically bypass RFC1918 LAN networks, Docker service names, and configured local Arr / Media Server hosts.",
+        "key": "bypass_local_targets",
+        "label": "Bypass Local Networks and Arr Targets",
+        "type": "toggle"
+      },
+      {
+        "default": false,
+        "description": "Route public-domain Sonarr, Radarr, Sportarr, and Media Server instances through the VPN tunnel.",
+        "key": "route_remote_arr",
+        "label": "Route Remote Public Arr Targets Through VPN",
+        "type": "toggle"
+      },
+      {
+        "default": [],
+        "description": "Additional IP addresses, CIDRs, or domain suffixes that bypass the VPN tunnel.",
+        "key": "bypass_rules",
+        "label": "Custom Bypass Rules",
+        "type": "list"
+      },
+      {
+        "default": "mullvad",
+        "description": "Gluetun VPN_SERVICE_PROVIDER identifier.",
+        "key": "vpn_service_provider",
+        "label": "VPN Provider",
+        "type": "text"
+      },
+      {
+        "default": "wireguard",
+        "description": "Tunnel protocol (wireguard or openvpn).",
+        "key": "vpn_type",
+        "label": "VPN Protocol",
+        "type": "text"
+      },
+      {
+        "default": "",
+        "description": "Comma-separated country names for server selection.",
+        "key": "server_countries",
+        "label": "Countries",
+        "type": "text"
+      },
+      {
+        "default": "",
+        "description": "Comma-separated region names for server selection.",
+        "key": "server_regions",
+        "label": "Regions",
+        "type": "text"
+      },
+      {
+        "default": "",
+        "description": "Comma-separated city names for server selection.",
+        "key": "server_cities",
+        "label": "Cities",
+        "type": "text"
+      },
+      {
+        "default": "",
+        "description": "Comma-separated server hostnames for server selection.",
+        "key": "server_hostnames",
+        "label": "Server Hostnames",
+        "type": "text"
+      },
+      {
+        "default": "",
+        "description": "Optional OpenVPN transport protocol (udp or tcp).",
+        "key": "openvpn_protocol",
+        "label": "OpenVPN Protocol",
+        "type": "text"
+      },
+      {
+        "default": "",
+        "description": "WireGuard interface IP/CIDR (e.g. 10.64.0.2/32).",
+        "key": "wireguard_addresses",
+        "label": "WireGuard Addresses",
+        "type": "text"
+      },
+      {
+        "default": "",
+        "description": "Custom WireGuard Peer PublicKey.",
+        "key": "wireguard_public_key",
+        "label": "WireGuard Public Key",
+        "type": "text"
+      },
+      {
+        "default": "",
+        "description": "Custom WireGuard Peer Endpoint IP or hostname.",
+        "key": "wireguard_endpoint_ip",
+        "label": "WireGuard Endpoint IP",
+        "type": "text"
+      },
+      {
+        "default": "",
+        "description": "Custom WireGuard Peer Endpoint UDP port.",
+        "key": "wireguard_endpoint_port",
+        "label": "WireGuard Endpoint Port",
+        "type": "text"
+      },
+      {
+        "default": "",
+        "description": "Optional WireGuard interface MTU (576 to 9000).",
+        "key": "wireguard_mtu",
+        "label": "WireGuard MTU",
+        "type": "text"
+      },
+      {
+        "default": "",
+        "description": "Comma-separated outbound CIDRs permitted by Gluetun's internal firewall.",
+        "key": "firewall_outbound_subnets",
+        "label": "Firewall Outbound Subnets",
+        "type": "text"
+      },
+      {
+        "default": true,
+        "description": "Enable DNS-over-TLS inside the managed Gluetun daemon.",
+        "key": "dns_over_tls",
+        "label": "DNS over TLS",
+        "type": "toggle"
+      },
+      {
+        "default": "",
+        "description": "External Gluetun HTTP/HTTPS proxy URL (e.g. http://gluetun:8888).",
+        "key": "external_proxy_url",
+        "label": "External Proxy URL",
+        "type": "text"
+      },
+      {
+        "default": "",
+        "description": "Gluetun Control Server URL (e.g. http://gluetun:8000).",
+        "key": "control_url",
+        "label": "Control Server URL",
+        "type": "text"
+      },
+      {
+        "default": "",
+        "description": "WireGuard private key stored in encrypted secret_store.",
+        "key": "wireguard_private_key",
+        "label": "WireGuard Private Key",
+        "secret": true,
+        "type": "secret"
+      },
+      {
+        "default": "",
+        "description": "Optional WireGuard preshared key stored in encrypted secret_store.",
+        "key": "wireguard_preshared_key",
+        "label": "WireGuard Preshared Key",
+        "secret": true,
+        "type": "secret"
+      },
+      {
+        "default": "",
+        "description": "OpenVPN username stored in encrypted secret_store.",
+        "key": "openvpn_user",
+        "label": "OpenVPN Username",
+        "secret": true,
+        "type": "secret"
+      },
+      {
+        "default": "",
+        "description": "OpenVPN password stored in encrypted secret_store.",
+        "key": "openvpn_password",
+        "label": "OpenVPN Password",
+        "secret": true,
+        "type": "secret"
+      },
+      {
+        "default": "",
+        "description": "OpenVPN client private key stored in encrypted secret_store.",
+        "key": "openvpn_key",
+        "label": "OpenVPN Client Key",
+        "secret": true,
+        "type": "secret"
+      },
+      {
+        "default": "",
+        "description": "OpenVPN client certificate stored in encrypted secret_store.",
+        "key": "openvpn_cert",
+        "label": "OpenVPN Client Certificate",
+        "secret": true,
+        "type": "secret"
+      },
+      {
+        "default": "",
+        "description": "Encrypted OpenVPN client private key stored in encrypted secret_store.",
+        "key": "openvpn_encrypted_key",
+        "label": "OpenVPN Encrypted Key",
+        "secret": true,
+        "type": "secret"
+      },
+      {
+        "default": "",
+        "description": "Passphrase for an encrypted OpenVPN client key stored in encrypted secret_store.",
+        "key": "openvpn_key_passphrase",
+        "label": "OpenVPN Key Passphrase",
+        "secret": true,
+        "type": "secret"
+      },
+      {
+        "default": "",
+        "description": "Sanitized custom OpenVPN .ovpn file stored in encrypted secret_store.",
+        "key": "openvpn_custom_config",
+        "label": "Custom OpenVPN Config",
+        "secret": true,
+        "type": "secret"
+      },
+      {
+        "default": "",
+        "description": "External Gluetun HTTP proxy username.",
+        "key": "external_proxy_username",
+        "label": "External Proxy Username",
+        "secret": true,
+        "type": "secret"
+      },
+      {
+        "default": "",
+        "description": "External Gluetun HTTP proxy password.",
+        "key": "external_proxy_password",
+        "label": "External Proxy Password",
+        "secret": true,
+        "type": "secret"
+      },
+      {
+        "default": "",
+        "description": "Gluetun Control Server X-API-Key for External or Monitor-Only modes.",
+        "key": "control_api_key",
+        "label": "Control Server API Key",
+        "secret": true,
+        "type": "secret"
+      }
+    ]
+  },
+  "settings_version": 1,
+  "source": {
+    "commit": "0000000000000000000000000000000000000000",
+    "path": "plugins/gluetun",
+    "ref": "main",
+    "repo": "LavX/bazarr-plugin-catalog",
+    "type": "github"
+  },
+  "ui": {
+    "entry": "ui/settings.html",
+    "pages": [
+      {
+        "entry": "ui/status.html",
+        "icon": "globe",
+        "id": "status",
+        "label": "VPN Status"
+      }
+    ],
+    "settings_panel": {
+      "entry": "ui/settings.html",
+      "label": "Gluetun VPN Setup"
+    },
+    "widgets": [
+      {
+        "entry": "ui/widget.html",
+        "height": 200,
+        "id": "vpn_status",
+        "label": "Gluetun VPN",
+        "size": "half"
+      }
+    ]
+  },
+  "version": "1.0.0"
+}

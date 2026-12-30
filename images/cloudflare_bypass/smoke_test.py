@@ -12,9 +12,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlencode
 
 from cf_bypasser.core.challenge import click_turnstile
+from cf_bypasser.core.turnstile import inject_and_solve_turnstile
 
 from adapter import Adapter
-from egress import url_is_public
+from egress import is_public, url_is_public
 from server import PublicBrowserPool, Session
 
 INTERSTITIAL = (
@@ -29,11 +30,14 @@ LEADS_TO_PRIVATE = {
     "/refresh": "<meta http-equiv=refresh content='0;url=%s'>",
     "/frame": "<title>Framed</title><p>rows</p><iframe src='%s'></iframe>",
 }
+# Cloudflare's own test sitekeys: the first always passes, the second always fails.
+TURNSTILE_PASSES = "1x00000000000000000000AA"
+TURNSTILE_FAILS = "2x00000000000000000000AB"
 STUCK = "<html><head><title>Just a moment...</title></head><body><script>window._cf_chl_opt={}</script></body></html>"
 
 
 def allowed(address):
-    return address == "127.0.0.1"
+    return address == "127.0.0.1" or is_public(address)  # the Turnstile widget comes from Cloudflare
 
 
 class PrivateSite(BaseHTTPRequestHandler):
@@ -125,6 +129,7 @@ async def main():
         pool,
         session_factory=Session,
         click=click_turnstile,
+        solve_turnstile=inject_and_solve_turnstile,
         url_allowed=lambda url: url_is_public(url, allowed),
         version="smoke",
     )
@@ -180,6 +185,14 @@ async def main():
     status, answer, solution, took = await ask("/frame")
     results.append(check("a page with a private frame is still returned", "rows" in solution.get("response", ""), answer))
     results.append(check("the private address was never contacted", PrivateSite.seen == [], PrivateSite.seen))
+    passed, failed = await asyncio.gather(
+        ask("/plain", "turnstile.solve", sitekey=TURNSTILE_PASSES, action="download"),
+        ask("/plain", "turnstile.solve", sitekey=TURNSTILE_FAILS, maxTimeout=8000),
+    )
+    status, answer, solution, took = passed
+    results.append(check("a Turnstile widget gives a token", status == 200 and solution.get("turnstile_token"), answer))
+    status, answer, solution, took = failed
+    results.append(check("a Turnstile widget that refuses is an error", status == 500 and took < 20, (took, answer)))
     status, answer, solution, took = await ask("/plain")
     results.append(check("the pool still works afterwards", status == 200, answer))
     print("timings", {n: round(r[3], 1) for n, r in zip(("plain", "challenged", "missing", "post", "slow", "empty", "endless", "stuck", "file"),

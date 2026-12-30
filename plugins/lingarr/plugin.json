@@ -1,0 +1,79 @@
+{
+  "author": "LavX",
+  "bundle_sha256": "1975c60a59ef3991c03b6a88265884f221c0b66c64f080e8ee6656012895fca1",
+  "dependencies": {
+    "requirements": []
+  },
+  "description": "Translates subtitles through a self-hosted Lingarr server. Configure one engine instance per Lingarr server with its URL, optional API key, and request timeout.",
+  "endpoints": [],
+  "entry_class": "LingarrPlugin",
+  "entry_module": "lingarr",
+  "files": {
+    "lingarr.py": "1615ad6b6e72a3355c1e0706117fa1fb8834620fb7d3c03e72eef061c645d536"
+  },
+  "id": "lingarr",
+  "kind": "translator",
+  "kind_api": "bazarr.translator.v1",
+  "min_host_version": "2.8.0",
+  "name": "Lingarr",
+  "permissions": [
+    "network"
+  ],
+  "platforms": [
+    "any"
+  ],
+  "python_tags": [
+    "py3"
+  ],
+  "repository": "https://github.com/LavX/bazarr-plugin-catalog/tree/main/plugins/lingarr",
+  "runtime": {
+    "artifact": "python",
+    "process": "worker"
+  },
+  "schema_version": 2,
+  "settings": {
+    "fields": [
+      {
+        "default": "http://lingarr:9876",
+        "destination": true,
+        "help": "Base URL of your Lingarr server, for example http://lingarr:9876. Each engine instance connects to one Lingarr server.",
+        "key": "server_url",
+        "label": "Server URL",
+        "required": true,
+        "secret": false,
+        "type": "text"
+      },
+      {
+        "default": null,
+        "destination": false,
+        "help": "Optional Lingarr API key sent as X-Api-Key. Bound to the server URL origin.",
+        "key": "api_token",
+        "label": "API key",
+        "required": false,
+        "secret": true,
+        "type": "secret"
+      },
+      {
+        "default": 1920,
+        "destination": false,
+        "help": "Maximum time in seconds to wait for a Lingarr translation request before timing out. Defaults to 1920 seconds (32 minutes).",
+        "key": "request_timeout_seconds",
+        "label": "Request timeout (seconds)",
+        "max": 7200,
+        "min": 30,
+        "required": false,
+        "secret": false,
+        "type": "integer"
+      }
+    ]
+  },
+  "settings_version": 1,
+  "source": {
+    "commit": "0000000000000000000000000000000000000000",
+    "path": "plugins/lingarr",
+    "ref": "main",
+    "repo": "LavX/bazarr-plugin-catalog",
+    "type": "github"
+  },
+  "version": "0.1.0"
+}

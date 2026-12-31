@@ -1,6 +1,6 @@
 {
   "author": "LavX",
-  "bundle_sha256": "be453621e180bc822061eefc73636e347c9e138763e14499778ff07e08c905d3",
+  "bundle_sha256": "4924ee8fa996b8d5908bbaf7de1248bdd9037e64024097529eb066c66654c7c0",
   "dependencies": {
     "requirements": []
   },
@@ -9,7 +9,7 @@
   "entry_class": "ShokoPlugin",
   "entry_module": "shoko",
   "files": {
-    "shoko.py": "3dfa6f9a9e426b6d42ef65204a988e12706318795bb049ffb51fb69007ca8e1a",
+    "shoko.py": "84cdda7082bcbc69894e96747ccf171ac8cf9baafd8f71784d28a4c8543f8dcf",
     "shoko_cache.py": "bc9367c8b298b34302f4b21aab1b626911f60c388852dca422540857b46007c0"
   },
   "id": "shoko",

@@ -264,6 +264,62 @@ class ShokoBehaviorTests(unittest.TestCase):
         for s in suffixes:
             self.assertNotIn("..", s)
 
+    def test_404_suffix_fallback_preserves_slash_and_multi_cour_offset_omits_bogus_absolute(self):
+        from shoko import ShokoHttpError, ShokoPlugin
+
+        requested_paths: list[str] = []
+
+        def fake_get(base_url: str, endpoint_path: str, *, api_key: str, timeout: float) -> Any:
+            requested_paths.append(endpoint_path)
+            if "/DifferentFolder/" in endpoint_path:
+                raise ShokoHttpError(404, "Shoko Server resource not found.")
+            if endpoint_path.startswith("/api/v3/File/PathEndsWith/Part2Ep03.mkv"):
+                return [
+                    {
+                        "ID": 8801,
+                        "SeriesIDs": [
+                            {
+                                "SeriesID": {"AniDB": 19001},
+                                "EpisodeIDs": [
+                                    {
+                                        "ID": 7701,
+                                        "AniDB": {"ID": 300003, "EpisodeNumber": 3, "Type": "Normal"},
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            return []
+
+        plugin = ShokoPlugin(http_get_json=fake_get)
+        res = plugin.run(
+            {
+                "op": "refine",
+                "config": {"server_url": "http://shoko.local:8111"},
+                "secrets": {"api_key": "k"},
+                "media": {
+                    "media_type": "episode",
+                    "path": "/anime/DifferentFolder/Part2Ep03.mkv",
+                    "season": 1,
+                    "episode": 15,
+                },
+            },
+            self.ctx,
+        )
+        self.assertTrue(res["ok"] and res["matched"])
+        # First request preserves "/" in 2-segment suffix (never %2F), returns 404, and falls back to bare filename.
+        self.assertEqual(len(requested_paths), 2)
+        self.assertIn("/DifferentFolder/Part2Ep03.mkv", requested_paths[0])
+        self.assertNotIn("%2F", requested_paths[0])
+        self.assertTrue(requested_paths[1].startswith("/api/v3/File/PathEndsWith/Part2Ep03.mkv"))
+        # Multi-cour Part 2 (TVDB S01E15 -> AniDB Ep 3): offset=12, and relative Ep 3 must NOT be set as absolute_episode.
+        self.assertEqual(res["identifiers"]["series_anidb_id"], 19001)
+        self.assertEqual(res["identifiers"]["series_anidb_episode_id"], 300003)
+        self.assertEqual(res["identifiers"]["series_anidb_episode_no"], 3)
+        self.assertEqual(res["identifiers"]["series_anidb_season_episode_offset"], 12)
+        self.assertNotIn("absolute_episode", res["identifiers"])
+
 
 if __name__ == "__main__":
     unittest.main()

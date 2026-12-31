@@ -336,11 +336,11 @@ def _extract_from_file_record(
         or anidb_ep_type.strip().lower() in ("special", "credits", "trailer", "parody", "other")
     )
     if not is_special and anidb_ep_no:
-        out["absolute_episode"] = anidb_ep_no
-        if requested_episode and requested_episode >= anidb_ep_no:
+        if requested_episode and requested_episode > anidb_ep_no:
             out["series_anidb_season_episode_offset"] = requested_episode - anidb_ep_no
         else:
             out["series_anidb_season_episode_offset"] = 0
+            out["absolute_episode"] = anidb_ep_no
 
     if tvdb_id:
         out["tvdb_id"] = tvdb_id
@@ -592,13 +592,18 @@ class ShokoPlugin(ExtensionPlugin):
         identifiers: dict[str, Any] = {}
         try:
             for suffix in suffixes:
-                encoded = urllib.parse.quote(suffix, safe="")
-                payload = self._http_get_json(
-                    base_url,
-                    f"/api/v3/File/PathEndsWith/{encoded}?includeXRefs=true",
-                    api_key=api_key,
-                    timeout=timeout,
-                )
+                encoded = urllib.parse.quote(suffix, safe="/")
+                try:
+                    payload = self._http_get_json(
+                        base_url,
+                        f"/api/v3/File/PathEndsWith/{encoded}?includeXRefs=true",
+                        api_key=api_key,
+                        timeout=timeout,
+                    )
+                except ShokoHttpError as exc:
+                    if exc.status == 404:
+                        continue
+                    raise
                 records = payload if isinstance(payload, list) else (
                     payload.get("List") if isinstance(payload, Mapping) and isinstance(payload.get("List"), list) else []
                 )
@@ -617,18 +622,15 @@ class ShokoPlugin(ExtensionPlugin):
                 if identifiers:
                     break
         except ShokoHttpError as exc:
-            if exc.status == 404:
-                identifiers = {}
-            else:
-                # Never cache auth or transient network errors so recovery is immediate.
-                return {
-                    "ok": False,
-                    "matched": False,
-                    "cached": False,
-                    "status": exc.status,
-                    "error": exc.message,
-                    "identifiers": {},
-                }
+            # Never cache auth or transient network errors so recovery is immediate.
+            return {
+                "ok": False,
+                "matched": False,
+                "cached": False,
+                "status": exc.status,
+                "error": exc.message,
+                "identifiers": {},
+            }
 
         matched = bool(identifiers)
         if cache is not None:

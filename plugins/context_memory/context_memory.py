@@ -744,6 +744,26 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             return self.link_league(req, ctx, target=target)
         if op == "delete_title":
             return self.delete_title(req, ctx, target=target)
+        if op in ("presets", "list_presets"):
+            return self.list_presets(req, ctx, target=target)
+        if op == "create_preset":
+            return self.create_preset(req, ctx)
+        if op == "update_preset":
+            return self.update_preset(req, ctx)
+        if op == "delete_preset":
+            return self.delete_preset(req, ctx)
+        if op == "upsert_preset_entry":
+            return self.upsert_preset_entry(req, ctx)
+        if op == "delete_preset_entry":
+            return self.delete_preset_entry(req, ctx)
+        if op == "attach_preset":
+            return self.attach_preset(req, ctx, target=target)
+        if op == "detach_preset":
+            return self.detach_preset(req, ctx, target=target)
+        if op == "export_preset_pack":
+            return self.export_preset_pack(req, ctx)
+        if op == "import_preset_pack":
+            return self.import_preset_pack(req, ctx, target=target)
         if op == "status":
             return self.status(req, ctx)
         if op == "sources_status":
@@ -802,6 +822,26 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             return self.link_league(req, ctx, target=target)
         if act == "delete_title":
             return self.delete_title(req, ctx, target=target)
+        if act in ("presets", "list_presets"):
+            return self.list_presets(req, ctx, target=target)
+        if act == "create_preset":
+            return self.create_preset(req, ctx)
+        if act == "update_preset":
+            return self.update_preset(req, ctx)
+        if act == "delete_preset":
+            return self.delete_preset(req, ctx)
+        if act == "upsert_preset_entry":
+            return self.upsert_preset_entry(req, ctx)
+        if act == "delete_preset_entry":
+            return self.delete_preset_entry(req, ctx)
+        if act == "attach_preset":
+            return self.attach_preset(req, ctx, target=target)
+        if act == "detach_preset":
+            return self.detach_preset(req, ctx, target=target)
+        if act == "export_preset_pack":
+            return self.export_preset_pack(req, ctx)
+        if act == "import_preset_pack":
+            return self.import_preset_pack(req, ctx, target=target)
         if act == "status":
             return self.status(req, ctx)
         if act == "sources_status":
@@ -3338,3 +3378,201 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
         title_key = str(req.get("title_key") or "").strip() or canonical_title_key(media)
         deleted = store.delete_title(title_key)
         return {"ok": True, "deleted": deleted, "title_key": title_key}
+
+    # ------------------------------------------------------------------ Reusable Glossary Presets
+
+    def _resolve_optional_title_key(
+        self,
+        req: dict[str, Any],
+        ctx: PluginContext | None,
+        *,
+        target: Mapping[str, Any] | None = None,
+        ensure: bool = False,
+    ) -> str:
+        store = self._get_store(ctx)
+        tgt = target or (req.get("target") if isinstance(req.get("target"), Mapping) else None)
+        raw_media = req.get("media") if isinstance(req.get("media"), Mapping) else (
+            req.get("media_identity") if isinstance(req.get("media_identity"), Mapping) else None
+        )
+        media: dict[str, Any] = {}
+        if tgt is not None:
+            media, _ = self._resolve_host_media(ctx, tgt, raw_media)
+        elif raw_media is not None:
+            media = dict(raw_media)
+        title_key = str(req.get("title_key") or "").strip()
+        if media:
+            if ensure:
+                title_key, _ = store.ensure_title(media)
+            elif not title_key:
+                title_key = canonical_title_key(media)
+        elif title_key and ensure:
+            store.ensure_title({"title_key": title_key, "media_type": "movie", "title": title_key})
+        return title_key
+
+    def list_presets(
+        self,
+        request: dict[str, Any],
+        ctx: PluginContext | None = None,
+        *,
+        target: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        req = _unwrap_request(request)
+        store = self._get_store(ctx)
+        include_entries = bool(req.get("include_entries", True))
+        presets = store.list_presets(include_entries=include_entries)
+        title_key = self._resolve_optional_title_key(req, ctx, target=target, ensure=False)
+        attached = store.list_title_presets(title_key, include_entries=False) if title_key else []
+        return {
+            "ok": True,
+            "presets": presets,
+            "title_key": title_key or None,
+            "attached_presets": attached,
+        }
+
+    def create_preset(self, request: dict[str, Any], ctx: PluginContext | None = None) -> dict[str, Any]:
+        req = _unwrap_request(request)
+        store = self._get_store(ctx)
+        name = str(req.get("name") or "").strip()
+        description = str(req.get("description") or "")
+        target_lang = str(req.get("target_lang") or req.get("target_language") or "*")
+        source_lang = str(req.get("source_lang") or req.get("source_language") or "")
+        try:
+            preset = store.create_preset(
+                name,
+                description=description,
+                target_lang=target_lang,
+                source_lang=source_lang,
+                preset_id=str(req.get("preset_id") or "").strip() or None,
+            )
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, "preset": preset}
+
+    def update_preset(self, request: dict[str, Any], ctx: PluginContext | None = None) -> dict[str, Any]:
+        req = _unwrap_request(request)
+        store = self._get_store(ctx)
+        preset_id = str(req.get("preset_id") or "").strip()
+        if not preset_id:
+            return {"ok": False, "error": "preset_id_required"}
+        try:
+            preset = store.update_preset(
+                preset_id,
+                name=str(req["name"]) if "name" in req else None,
+                description=str(req["description"]) if "description" in req else None,
+                target_lang=str(req["target_lang"]) if "target_lang" in req else (
+                    str(req["target_language"]) if "target_language" in req else None
+                ),
+                source_lang=str(req["source_lang"]) if "source_lang" in req else (
+                    str(req["source_language"]) if "source_language" in req else None
+                ),
+            )
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        if preset is None:
+            return {"ok": False, "error": "preset_not_found"}
+        return {"ok": True, "preset": preset}
+
+    def delete_preset(self, request: dict[str, Any], ctx: PluginContext | None = None) -> dict[str, Any]:
+        req = _unwrap_request(request)
+        store = self._get_store(ctx)
+        preset_id = str(req.get("preset_id") or "").strip()
+        if not preset_id:
+            return {"ok": False, "error": "preset_id_required"}
+        deleted = store.delete_preset(preset_id)
+        return {"ok": True, "deleted": deleted, "preset_id": preset_id}
+
+    def upsert_preset_entry(self, request: dict[str, Any], ctx: PluginContext | None = None) -> dict[str, Any]:
+        req = _unwrap_request(request)
+        store = self._get_store(ctx)
+        preset_id = str(req.get("preset_id") or "").strip()
+        if not preset_id:
+            return {"ok": False, "error": "preset_id_required"}
+        try:
+            entry = store.upsert_preset_entry(
+                preset_id,
+                str(req.get("source_term") or ""),
+                target_term=str(req.get("target_term") or ""),
+                target_lang=req.get("target_lang") if "target_lang" in req else req.get("target_language"),
+                source_lang=req.get("source_lang") if "source_lang" in req else req.get("source_language"),
+                dnt=bool(req.get("dnt", req.get("do_not_translate", False))),
+                note=str(req.get("note") or req.get("notes") or ""),
+                entry_id=str(req.get("entry_id") or "").strip() or None,
+            )
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        if entry is None:
+            return {"ok": False, "error": "invalid_or_missing_preset_entry"}
+        return {"ok": True, "entry": entry}
+
+    def delete_preset_entry(self, request: dict[str, Any], ctx: PluginContext | None = None) -> dict[str, Any]:
+        req = _unwrap_request(request)
+        store = self._get_store(ctx)
+        preset_id = str(req.get("preset_id") or "").strip()
+        entry_id = str(req.get("entry_id") or "").strip()
+        if not preset_id or not entry_id:
+            return {"ok": False, "error": "preset_id_and_entry_id_required"}
+        deleted = store.delete_preset_entry(preset_id, entry_id)
+        return {"ok": True, "deleted": deleted, "preset_id": preset_id, "entry_id": entry_id}
+
+    def attach_preset(
+        self,
+        request: dict[str, Any],
+        ctx: PluginContext | None = None,
+        *,
+        target: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        req = _unwrap_request(request)
+        store = self._get_store(ctx)
+        preset_id = str(req.get("preset_id") or "").strip()
+        if not preset_id:
+            return {"ok": False, "error": "preset_id_required"}
+        title_key = self._resolve_optional_title_key(req, ctx, target=target, ensure=True)
+        if not title_key:
+            return {"ok": False, "error": "missing_title_key"}
+        try:
+            priority = int(req.get("priority") if req.get("priority") is not None else 0)
+        except (TypeError, ValueError):
+            priority = 0
+        return store.attach_preset(title_key, preset_id, priority=priority)
+
+    def detach_preset(
+        self,
+        request: dict[str, Any],
+        ctx: PluginContext | None = None,
+        *,
+        target: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        req = _unwrap_request(request)
+        store = self._get_store(ctx)
+        preset_id = str(req.get("preset_id") or "").strip()
+        if not preset_id:
+            return {"ok": False, "error": "preset_id_required"}
+        title_key = self._resolve_optional_title_key(req, ctx, target=target, ensure=False)
+        if not title_key:
+            return {"ok": False, "error": "missing_title_key"}
+        detached = store.detach_preset(title_key, preset_id)
+        return {"ok": True, "detached": detached, "title_key": title_key, "preset_id": preset_id}
+
+    def export_preset_pack(self, request: dict[str, Any], ctx: PluginContext | None = None) -> dict[str, Any]:
+        req = _unwrap_request(request)
+        store = self._get_store(ctx)
+        preset_id = str(req.get("preset_id") or "").strip() or None
+        return store.export_preset_pack(preset_id=preset_id)
+
+    def import_preset_pack(
+        self,
+        request: dict[str, Any],
+        ctx: PluginContext | None = None,
+        *,
+        target: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        req = _unwrap_request(request)
+        store = self._get_store(ctx)
+        pack = req.get("pack") if isinstance(req.get("pack"), dict) else req
+        attach = bool(req.get("attach", False))
+        title_key = (
+            self._resolve_optional_title_key(req, ctx, target=target, ensure=True)
+            if attach
+            else None
+        )
+        return store.import_preset_pack(pack, attach_title_key=title_key or None)

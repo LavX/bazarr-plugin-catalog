@@ -22,6 +22,8 @@
     userPickedSourceSubKey: "",
     translateBusy: false,
     pollGeneration: 0,
+    presets: [],
+    selectedPresetId: "",
   };
 
   function el(id) {
@@ -463,6 +465,12 @@
     try {
       var data = await callRpc("entries", {});
       state.data = data;
+      try {
+        var pres = await callRpc("presets", { include_entries: true });
+        state.presets = (pres && pres.presets) || [];
+      } catch (_presetErr) {
+        state.presets = (data && data.available_presets) || [];
+      }
       renderAll();
     } catch (err) {
       showFeedback("Failed to load Context Memory: " + (err.message || String(err)), "error");
@@ -881,7 +889,15 @@
           main.appendChild(make("div", "row-secondary", details.join(", ")));
         }
         var badges = make("div", "badge-row");
-        if (item.inherited) badges.appendChild(makeBadge("League", "inherited"));
+        if (item.inherited) {
+          if (item.inherited_kind === "preset") {
+            var presetBadge = makeBadge("Preset", "inherited");
+            if (item.preset_name) presetBadge.title = "Preset: " + item.preset_name;
+            badges.appendChild(presetBadge);
+          } else {
+            badges.appendChild(makeBadge("League", "inherited"));
+          }
+        }
         var entScope = formatScopePill(item.season);
         if (entScope) badges.appendChild(makeBadge(entScope, "scope"));
         badges.appendChild(makeBadge(formatTrustTier(item.trust_tier), item.trust_tier));
@@ -938,7 +954,15 @@
         main.appendChild(make("div", "row-secondary", sub.join(", ")));
 
         var badges = make("div", "badge-row");
-        if (item.inherited) badges.appendChild(makeBadge("League", "inherited"));
+        if (item.inherited) {
+          if (item.inherited_kind === "preset") {
+            var presetBadge = makeBadge("Preset", "inherited");
+            if (item.preset_name) presetBadge.title = "Preset: " + item.preset_name;
+            badges.appendChild(presetBadge);
+          } else {
+            badges.appendChild(makeBadge("League", "inherited"));
+          }
+        }
         var glScope = formatScopePill(item.season);
         if (glScope) badges.appendChild(makeBadge(glScope, "scope"));
         badges.appendChild(makeBadge(formatTrustTier(item.trust_tier), item.trust_tier));
@@ -990,7 +1014,15 @@
         main.appendChild(make("div", "row-secondary", sub.join(", ")));
 
         var badges = make("div", "badge-row");
-        if (item.inherited) badges.appendChild(makeBadge("League", "inherited"));
+        if (item.inherited) {
+          if (item.inherited_kind === "preset") {
+            var presetBadge = makeBadge("Preset", "inherited");
+            if (item.preset_name) presetBadge.title = "Preset: " + item.preset_name;
+            badges.appendChild(presetBadge);
+          } else {
+            badges.appendChild(makeBadge("League", "inherited"));
+          }
+        }
         var regScope = formatScopePill(item.season);
         if (regScope) badges.appendChild(makeBadge(regScope, "scope"));
         badges.appendChild(makeBadge(formatTrustTier(item.trust_tier), item.trust_tier));
@@ -1034,7 +1066,15 @@
         var main = make("div", "row-main");
         main.appendChild(make("div", "row-primary", item.summary));
         var badges = make("div", "badge-row");
-        if (item.inherited) badges.appendChild(makeBadge("League", "inherited"));
+        if (item.inherited) {
+          if (item.inherited_kind === "preset") {
+            var presetBadge = makeBadge("Preset", "inherited");
+            if (item.preset_name) presetBadge.title = "Preset: " + item.preset_name;
+            badges.appendChild(presetBadge);
+          } else {
+            badges.appendChild(makeBadge("League", "inherited"));
+          }
+        }
         var fcScope = formatScopePill(item.season || item.season_from);
         if (fcScope) badges.appendChild(makeBadge(fcScope, "scope"));
         badges.appendChild(makeBadge(formatTrustTier(item.trust_tier), item.trust_tier));
@@ -1507,6 +1547,154 @@
     return payload;
   }
 
+  function renderPresets() {
+    var attachedContainer = el("attached-presets-list");
+    var attachSelect = el("preset-attach-select");
+    var manageWrap = el("preset-manager-wrap");
+    var manageSelect = el("preset-manage-select");
+    var entryEditor = el("preset-entry-editor");
+    var entriesContainer = el("preset-entries-list");
+    var countNode = el("count-presets");
+    if (!attachedContainer || !attachSelect || !manageWrap || !manageSelect) return;
+
+    var attached = (state.data && state.data.attached_presets) || [];
+    var allPresets = state.presets || (state.data && state.data.available_presets) || [];
+    if (countNode) {
+      countNode.textContent = attached.length + " attached";
+    }
+
+    clearNode(attachedContainer);
+    if (!attached.length) {
+      attachedContainer.appendChild(make("div", "list-empty", "No glossary presets attached to this title."));
+    } else {
+      for (var i = 0; i < attached.length; i++) {
+        (function (p) {
+          var row = make("div", "list-row");
+          var main = make("div", "row-main");
+          main.appendChild(make("div", "row-primary", p.name));
+          var subBits = [
+            "Priority " + (p.priority !== undefined ? p.priority : 0),
+            "Target: " + (p.target_lang || "*"),
+            plural(p.entries_count || 0, "term", "terms"),
+          ];
+          if (p.description) subBits.push(p.description);
+          main.appendChild(make("div", "row-secondary", subBits.join(", ")));
+          var actions = make("div", "row-actions");
+          actions.appendChild(makeButton("Edit", "btn-secondary", function () {
+            state.selectedPresetId = p.preset_id;
+            renderPresets();
+          }));
+          actions.appendChild(makeButton("Detach", "btn-secondary", async function () {
+            try {
+              await callRpc("detach_preset", { preset_id: p.preset_id });
+              showFeedback("Detached preset: " + p.name, "success");
+              await refreshEntries();
+            } catch (err) {
+              showFeedback("Detach failed: " + (err.message || String(err)), "error");
+            }
+          }));
+          row.appendChild(main);
+          row.appendChild(actions);
+          attachedContainer.appendChild(row);
+        })(attached[i]);
+      }
+    }
+
+    var attachedIds = {};
+    for (var a = 0; a < attached.length; a++) attachedIds[attached[a].preset_id] = true;
+    var prevAttach = attachSelect.value;
+    clearNode(attachSelect);
+    var defaultAttachOpt = document.createElement("option");
+    defaultAttachOpt.value = "";
+    defaultAttachOpt.textContent = allPresets.length ? "Select a preset" : "Create a preset below first";
+    attachSelect.appendChild(defaultAttachOpt);
+    for (var j = 0; j < allPresets.length; j++) {
+      var opt = document.createElement("option");
+      opt.value = allPresets[j].preset_id;
+      opt.textContent =
+        allPresets[j].name +
+        " (" + (allPresets[j].entries_count || 0) + " terms, " + (allPresets[j].target_lang || "*") + ")" +
+        (attachedIds[allPresets[j].preset_id] ? " [attached]" : "");
+      attachSelect.appendChild(opt);
+    }
+    if (prevAttach) attachSelect.value = prevAttach;
+
+    if (!allPresets.length) {
+      manageWrap.classList.add("hidden");
+      return;
+    }
+    manageWrap.classList.remove("hidden");
+
+    var selectedStillExists = false;
+    clearNode(manageSelect);
+    var defaultManageOpt = document.createElement("option");
+    defaultManageOpt.value = "";
+    defaultManageOpt.textContent = "Select preset to edit";
+    manageSelect.appendChild(defaultManageOpt);
+    for (var m = 0; m < allPresets.length; m++) {
+      var mOpt = document.createElement("option");
+      mOpt.value = allPresets[m].preset_id;
+      mOpt.textContent = allPresets[m].name + " (" + (allPresets[m].entries_count || 0) + " terms)";
+      manageSelect.appendChild(mOpt);
+      if (allPresets[m].preset_id === state.selectedPresetId) {
+        selectedStillExists = true;
+      }
+    }
+    if (!selectedStillExists) {
+      state.selectedPresetId = allPresets[0].preset_id;
+    }
+    manageSelect.value = state.selectedPresetId;
+
+    var activePreset = null;
+    for (var k = 0; k < allPresets.length; k++) {
+      if (allPresets[k].preset_id === state.selectedPresetId) {
+        activePreset = allPresets[k];
+        break;
+      }
+    }
+    if (!activePreset) {
+      entryEditor.classList.add("hidden");
+      return;
+    }
+    entryEditor.classList.remove("hidden");
+    var peTlang = el("pe-tlang");
+    if (peTlang && !peTlang.dataset.touched) {
+      peTlang.value = activePreset.target_lang || "*";
+    }
+    clearNode(entriesContainer);
+    var pEntries = activePreset.entries || [];
+    if (!pEntries.length) {
+      entriesContainer.appendChild(make("div", "list-empty", "No terms in this preset yet."));
+      return;
+    }
+    for (var e = 0; e < pEntries.length; e++) {
+      (function (entry) {
+        var row = make("div", "list-row");
+        var main = make("div", "row-main");
+        var targetLabel = entry.dnt ? entry.source_term + " (do not translate)" : (entry.target_term || "(unset)");
+        main.appendChild(make("div", "row-primary", entry.source_term + " -> " + targetLabel));
+        var sub = [(entry.source_lang || "any") + " -> " + (entry.target_lang || "*")];
+        if (entry.note) sub.push(entry.note);
+        main.appendChild(make("div", "row-secondary", sub.join(", ")));
+        var actions = make("div", "row-actions");
+        actions.appendChild(makeButton("Delete", "btn-secondary", async function () {
+          try {
+            await callRpc("delete_preset_entry", {
+              preset_id: activePreset.preset_id,
+              entry_id: entry.entry_id,
+            });
+            await refreshEntries();
+          } catch (err) {
+            showFeedback("Delete term failed: " + (err.message || String(err)), "error");
+          }
+        }));
+        row.appendChild(main);
+        row.appendChild(actions);
+        entriesContainer.appendChild(row);
+      })(pEntries[e]);
+    }
+  }
+
   function renderAll() {
     renderHeader();
     renderEntities();
@@ -1515,6 +1703,7 @@
     renderFactCards();
     renderInbox();
     renderTranslatePanel();
+    renderPresets();
   }
 
   async function runReview(action, itemType, itemId, fields) {
@@ -2189,6 +2378,127 @@
       }
     });
 
+    el("btn-attach-preset").addEventListener("click", async function () {
+      var presetId = el("preset-attach-select").value;
+      if (!presetId) {
+        showFeedback("Select a glossary preset to attach.", "warning");
+        return;
+      }
+      var prio = Number(el("preset-attach-priority").value || 0);
+      try {
+        var res = await callRpc("attach_preset", { preset_id: presetId, priority: prio });
+        if (res && res.ok === false) {
+          showFeedback("Attach failed: " + (res.error || "unknown error"), "error");
+          return;
+        }
+        showFeedback("Attached preset: " + ((res && res.preset_name) || presetId), "success");
+        await refreshEntries();
+      } catch (err) {
+        showFeedback("Attach failed: " + (err.message || String(err)), "error");
+      }
+    });
+
+    el("btn-create-preset").addEventListener("click", async function () {
+      var name = el("preset-new-name").value.trim();
+      var tlang = el("preset-new-tlang").value.trim() || "*";
+      var desc = el("preset-new-desc").value.trim();
+      if (!name) {
+        showFeedback("Enter a preset name.", "warning");
+        return;
+      }
+      try {
+        var res = await callRpc("create_preset", {
+          name: name,
+          target_lang: tlang,
+          description: desc,
+        });
+        if (res && res.ok === false) {
+          showFeedback("Create preset failed: " + (res.error || "invalid input"), "error");
+          return;
+        }
+        if (res && res.preset && res.preset.preset_id) {
+          state.selectedPresetId = res.preset.preset_id;
+        }
+        el("preset-new-name").value = "";
+        el("preset-new-desc").value = "";
+        showFeedback("Created preset: " + name, "success");
+        await refreshEntries();
+      } catch (err) {
+        showFeedback("Create preset failed: " + (err.message || String(err)), "error");
+      }
+    });
+
+    el("preset-manage-select").addEventListener("change", function () {
+      state.selectedPresetId = el("preset-manage-select").value;
+      var peTlang = el("pe-tlang");
+      if (peTlang) delete peTlang.dataset.touched;
+      renderPresets();
+    });
+
+    el("pe-tlang").addEventListener("input", function () {
+      el("pe-tlang").dataset.touched = "1";
+    });
+
+    el("btn-add-preset-entry").addEventListener("click", async function () {
+      var presetId = state.selectedPresetId || el("preset-manage-select").value;
+      var src = el("pe-source").value.trim();
+      var tgt = el("pe-target").value.trim();
+      var tlang = el("pe-tlang").value.trim() || "*";
+      var dnt = Boolean(el("pe-dnt").checked);
+      if (!presetId || !src || (!dnt && !tgt)) {
+        showFeedback("Select a preset and enter source and target terms.", "warning");
+        return;
+      }
+      try {
+        var res = await callRpc("upsert_preset_entry", {
+          preset_id: presetId,
+          source_term: src,
+          target_term: tgt,
+          target_lang: tlang,
+          dnt: dnt,
+        });
+        if (res && res.ok === false) {
+          showFeedback("Add preset term failed: " + (res.error || "invalid input"), "error");
+          return;
+        }
+        el("pe-source").value = "";
+        el("pe-target").value = "";
+        el("pe-dnt").checked = false;
+        showFeedback("Added preset term: " + src, "success");
+        await refreshEntries();
+      } catch (err) {
+        showFeedback("Add preset term failed: " + (err.message || String(err)), "error");
+      }
+    });
+
+    el("btn-export-preset").addEventListener("click", async function () {
+      var presetId = state.selectedPresetId || el("preset-manage-select").value;
+      if (!presetId) return;
+      try {
+        var pack = await callRpc("export_preset_pack", { preset_id: presetId });
+        var safeName = presetId.replace(/[^a-zA-Z0-9._-]+/g, "_") + ".preset-pack.json";
+        if (state.bridge && typeof state.bridge.download === "function") {
+          state.bridge.download(safeName, JSON.stringify(pack, null, 2), "application/json");
+        }
+        showFeedback("Exported preset JSON pack: " + safeName, "success");
+      } catch (err) {
+        showFeedback("Preset export failed: " + (err.message || String(err)), "error");
+      }
+    });
+
+    el("btn-delete-preset").addEventListener("click", async function () {
+      var presetId = state.selectedPresetId || el("preset-manage-select").value;
+      if (!presetId) return;
+      try {
+        await callRpc("delete_preset", { preset_id: presetId });
+        state.selectedPresetId = "";
+        showFeedback("Deleted glossary preset.", "success");
+        await refreshEntries();
+      } catch (err) {
+        showFeedback("Delete preset failed: " + (err.message || String(err)), "error");
+      }
+    });
+
     el("btn-export").addEventListener("click", async function () {
       try {
         var includeExternal = !el("export-pinned-only").checked;
@@ -2230,12 +2540,13 @@
       try {
         var res = await callRpc("import_pack", { pack: parsed });
         var imp = (res && res.imported) || {};
+        var presetSuffix = imp.presets ? (", " + imp.presets + " presets (" + (imp.preset_entries || 0) + " terms)") : "";
         showFeedback(
           "Imported into Review Inbox: " +
             (imp.entities || 0) + " entities, " +
             (imp.glossary || 0) + " glossary, " +
             (imp.registers || 0) + " registers, " +
-            (imp.fact_cards || 0) + " fact cards.",
+            (imp.fact_cards || 0) + " fact cards" + presetSuffix + ".",
           "success"
         );
         el("import-json").value = "";

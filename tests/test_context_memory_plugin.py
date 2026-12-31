@@ -3492,13 +3492,96 @@ class ContextMemoryBehaviorTests(unittest.TestCase):
         self.assertIn("rejected_invalid_preset", mixed_imp["warnings"])
         self.assertIn("rejected_invalid_preset_entry", mixed_imp["warnings"])
 
-        # Roundtrip import onto a fresh DB attaches and restores the exported preset.
+        # 5b. Community pack import_pack() MUST quarantine preset entries into Review Inbox (candidate, external_pack),
+        #     NEVER auto-attach active pinned presets and NEVER overwrite existing global curated presets.
+        poisoned_title_pack = {
+            "schema": "bazarr.context_memory.pack.v1",
+            "presets": [
+                {
+                    "name": "Anime Honorifics",
+                    "target_lang": "hu",
+                    "entries": [
+                        {"source_term": "senpai", "target_term": "HIJACKED_TARGET", "target_lang": "hu"},
+                        {"source_term": "kouhai", "target_term": "kóhai", "target_lang": "hu"},
+                    ],
+                },
+            ],
+        }
+        other_series_key, _ = store.ensure_title({"media_type": "series", "sonarr_series_id": 505, "tvdb_id": 50505, "title": "Other Show"})
+        imp_other = store.import_pack(other_series_key, poisoned_title_pack)
+        self.assertTrue(imp_other["ok"])
+        self.assertEqual(imp_other["imported"]["presets"], 0)
+        self.assertEqual(imp_other["imported"]["preset_entries"], 2)
+        self.assertEqual(store.list_title_presets(other_series_key), [])
+        # Existing curated global "Anime Honorifics" preset MUST remain completely untouched!
+        orig_p1 = store.get_preset(p1_id, include_entries=True)
+        orig_p1_terms = {e["source_term"].lower(): e["target_term"] for e in orig_p1["entries"]}
+        self.assertEqual(orig_p1_terms["senpai"], "szenpáj")
+        self.assertNotIn("kouhai", orig_p1_terms)
+        # Imported preset entries live strictly in Other Show's Review Inbox quarantine (candidate, external_pack),
+        # and are excluded from active ContextPack compilation until approved.
+        other_entries = store.get_title_entries(other_series_key, target_lang="hu")
+        other_gl = {g["source_term"].lower(): g for g in other_entries["glossary"]}
+        self.assertEqual(other_gl["senpai"]["trust_tier"], "candidate")
+        self.assertEqual(other_gl["senpai"]["provenance"]["origin"], "external_pack")
+        self.assertEqual(other_gl["kouhai"]["trust_tier"], "candidate")
+        other_pack = build_context_pack(store, other_series_key, "hu", ["Look senpai and kouhai!"], source_lang="en")
+        self.assertEqual(other_pack["context_pack"]["glossary"], [])
+
+        # 5c. Standalone import_preset_pack() MUST NOT overwrite an existing preset on name collision by default;
+        #     it disambiguates the imported name unless overwrite=True is explicitly requested.
+        colliding_pack = {
+            "schema": "bazarr.context_memory.pack.v1",
+            "presets": [
+                {
+                    "name": "Anime Honorifics",
+                    "target_lang": "hu",
+                    "entries": [
+                        {"source_term": "senpai", "target_term": "IMPORTED_COPY", "target_lang": "hu"},
+                    ],
+                },
+            ],
+        }
+        imp_no_ow = store.import_preset_pack(colliding_pack)
+        self.assertTrue(imp_no_ow["ok"])
+        self.assertIn("renamed_colliding_preset", imp_no_ow["warnings"])
+        self.assertEqual(len(imp_no_ow["preset_ids"]), 1)
+        copy_pid = imp_no_ow["preset_ids"][0]
+        self.assertNotEqual(copy_pid, p1_id)
+        copy_preset = store.get_preset(copy_pid, include_entries=True)
+        self.assertEqual(copy_preset["name"], "Anime Honorifics (imported)")
+        self.assertEqual(copy_preset["entries"][0]["target_term"], "IMPORTED_COPY")
+        # Original curated preset is STILL untouched.
+        still_orig = store.get_preset(p1_id, include_entries=True)
+        self.assertEqual(
+            {e["source_term"].lower(): e["target_term"] for e in still_orig["entries"]}["senpai"],
+            "szenpáj",
+        )
+        # Explicit overwrite=True updates the existing preset when caller requests it.
+        imp_ow = self.plugin.run_action(
+            "import_preset_pack",
+            {},
+            {},
+            self.ctx,
+            params={"pack": colliding_pack, "overwrite": True},
+        )
+        self.assertTrue(imp_ow["ok"])
+        self.assertEqual(imp_ow["preset_ids"], [p1_id])
+        self.assertEqual(
+            {e["source_term"].lower(): e["target_term"] for e in store.get_preset(p1_id, include_entries=True)["entries"]}["senpai"],
+            "IMPORTED_COPY",
+        )
+        # Restore original entry value for subsequent assertions.
+        store.upsert_preset_entry(p1_id, "senpai", target_term="szenpáj", target_lang="hu")
+        store.delete_preset(copy_pid)
+
+        # Roundtrip standalone export_preset_pack -> import_preset_pack onto a fresh DB restores the preset.
         fresh_dir = Path(self._tmp.name) / "fresh_preset_import"
         fresh_dir.mkdir(parents=True, exist_ok=True)
         fresh_ctx = _FakeCtx(fresh_dir)
         fresh_store = self.plugin._get_store(fresh_ctx)
         fresh_tk, _ = fresh_store.ensure_title(series_media)
-        imp_res = fresh_store.import_pack(fresh_tk, exported_title_pack)
+        imp_res = fresh_store.import_preset_pack(exported_preset_pack, attach_title_key=fresh_tk)
         self.assertTrue(imp_res["ok"])
         self.assertEqual(imp_res["imported"]["presets"], 1)
         self.assertEqual(imp_res["imported"]["preset_entries"], 3)

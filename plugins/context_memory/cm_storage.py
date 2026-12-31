@@ -3279,13 +3279,63 @@ class ContextMemoryStore:
 
         raw_presets = pack.get("presets")
         if isinstance(raw_presets, list) and raw_presets:
-            preset_res = self.import_preset_pack(
-                {"schema": PACK_SCHEMA, "presets": raw_presets},
-                attach_title_key=title_key,
-            )
-            counts["presets"] += int((preset_res.get("imported") or {}).get("presets") or 0)
-            counts["preset_entries"] += int((preset_res.get("imported") or {}).get("preset_entries") or 0)
-            warnings.extend(preset_res.get("warnings") or [])
+            for raw_p in raw_presets[:MAX_PRESETS_PER_PACK]:
+                if not isinstance(raw_p, dict):
+                    warnings.append("rejected_invalid_preset")
+                    continue
+                p_name = clean_text(str(raw_p.get("name") or ""), max_chars=MAX_PRESET_NAME_CHARS)
+                if p_name and not validate_no_injection(p_name)[0]:
+                    warnings.append("rejected_invalid_preset")
+                    continue
+                p_tlang = self._normalize_preset_target_lang(
+                    raw_p.get("target_lang") or raw_p.get("target_language") or "*"
+                )
+                p_slang = self._normalize_preset_source_lang(
+                    raw_p.get("source_lang") or raw_p.get("source_language") or ""
+                )
+                raw_entries = raw_p.get("entries")
+                if not isinstance(raw_entries, list):
+                    continue
+                for raw_e in raw_entries[:MAX_PRESET_ENTRIES]:
+                    if not isinstance(raw_e, dict):
+                        warnings.append("rejected_invalid_preset_entry")
+                        continue
+                    eff_tlang = self._normalize_preset_target_lang(
+                        raw_e.get("target_lang")
+                        if raw_e.get("target_lang") is not None
+                        else (raw_e.get("target_language") if raw_e.get("target_language") is not None else p_tlang)
+                    )
+                    eff_slang = self._normalize_preset_source_lang(
+                        raw_e.get("source_lang")
+                        if raw_e.get("source_lang") is not None
+                        else (raw_e.get("source_language") if raw_e.get("source_language") is not None else p_slang)
+                    )
+                    raw_note = clean_text(str(raw_e.get("note") or raw_e.get("notes") or ""), max_chars=MAX_NOTE_CHARS)
+                    if p_name:
+                        prefix = f"Preset {p_name}"
+                        combined_note = f"{prefix}: {raw_note}" if raw_note else prefix
+                    else:
+                        combined_note = raw_note
+                    gid = self.upsert_glossary_rule(
+                        title_key,
+                        str(raw_e.get("source_term") or ""),
+                        eff_tlang,
+                        target_term=str(raw_e.get("target_term") or ""),
+                        source_lang=eff_slang,
+                        dnt=bool(raw_e.get("dnt", raw_e.get("do_not_translate", False))),
+                        note=clean_text(combined_note, max_chars=MAX_NOTE_CHARS),
+                        trust_tier="candidate",
+                        origin="external_pack",
+                        source_kind="pack_import",
+                        scope_season=0,
+                    )
+                    if gid is not None:
+                        counts["glossary"] += 1
+                        counts["preset_entries"] += 1
+                    else:
+                        warnings.append("rejected_invalid_preset_entry")
+            if len(raw_presets) > MAX_PRESETS_PER_PACK:
+                warnings.append("truncated_presets_limit")
 
         return {"ok": True, "imported": counts, "warnings": sorted(set(warnings))}
 
@@ -3703,13 +3753,33 @@ class ContextMemoryStore:
             "presets": presets_out,
         }
 
+    def _disambiguate_preset_name(self, base_name: str) -> str:
+        """Return a unique preset name without overwriting an existing curated preset."""
+        with self.read_conn() as conn:
+            for idx in range(1, MAX_PRESETS + 2):
+                suffix = " (imported)" if idx == 1 else f" (imported {idx})"
+                max_base = max(1, MAX_PRESET_NAME_CHARS - len(suffix))
+                candidate = f"{base_name[:max_base].rstrip()}{suffix}"
+                hit = conn.execute(
+                    "SELECT 1 FROM glossary_presets WHERE name = ? COLLATE NOCASE;",
+                    (candidate,),
+                ).fetchone()
+                if hit is None:
+                    return candidate
+        raise ValueError("Unable to allocate unique preset name.")
+
     def import_preset_pack(
         self,
         pack: dict[str, Any],
         *,
         attach_title_key: str | None = None,
+        overwrite: bool = False,
     ) -> dict[str, Any]:
-        """Validate and import Glossary Presets from a bazarr.context_memory.pack.v1 pack."""
+        """Validate and import Glossary Presets from a bazarr.context_memory.pack.v1 pack.
+
+        Never overwrites an existing preset on name collision unless ``overwrite=True`` is explicitly passed;
+        by default creates a disambiguated copy (e.g. ``<name> (imported)``).
+        """
         if not isinstance(pack, dict):
             return {"ok": False, "error": "pack_must_be_object", "imported": {}, "warnings": []}
         schema = pack.get("schema")
@@ -3745,12 +3815,15 @@ class ContextMemoryStore:
                     "SELECT preset_id FROM glossary_presets WHERE name = ? COLLATE NOCASE;",
                     (raw_name,),
                 ).fetchone()
-            if existing is not None:
+            if existing is not None and overwrite:
                 pid = str(existing["preset_id"])
             else:
+                target_name = self._disambiguate_preset_name(raw_name) if existing is not None else raw_name
+                if existing is not None:
+                    warnings.append("renamed_colliding_preset")
                 try:
                     created = self.create_preset(
-                        raw_name,
+                        target_name,
                         description=raw_desc,
                         target_lang=p_tlang,
                         source_lang=p_slang,

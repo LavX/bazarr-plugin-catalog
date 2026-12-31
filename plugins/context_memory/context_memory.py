@@ -3575,4 +3575,8 @@ class ContextMemoryStorePlugin(ExtensionPlugin):
             if attach
             else None
         )
-        return store.import_preset_pack(pack, attach_title_key=title_key or None)
+        return store.import_preset_pack(
+            pack,
+            attach_title_key=title_key or None,
+            overwrite=bool(req.get("overwrite", False)),
+        )

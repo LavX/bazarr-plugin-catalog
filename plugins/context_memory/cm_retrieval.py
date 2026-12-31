@@ -908,7 +908,9 @@ def build_context_pack(
                 if g_src_low in seen_gl_sources:
                     continue
                 seen_gl_sources.add(g_src_low)
-                g_rows.append(grow)
+                g_dict = dict(grow)
+                g_dict["_scope_priority"] = tk_idx
+                g_rows.append(g_dict)
 
             if same_lang_repair:
                 if s_is_wild:
@@ -959,6 +961,110 @@ def build_context_pack(
                     continue
                 seen_reg_keys.add(rkey)
                 r_rows.append(rrow)
+
+        # Merge attached Glossary Presets after Title and League entries:
+        # deterministic precedence Title > League > Attached Presets (by link priority ASC, preset_id ASC).
+        seen_preset_ids: set[str] = set()
+        preset_scope_idx = len(key_order)
+        for tk in key_order:
+            p_links = conn.execute(
+                """
+                SELECT tpl.preset_id, tpl.priority
+                FROM title_preset_links tpl
+                WHERE tpl.title_key = ?
+                ORDER BY tpl.priority ASC, tpl.preset_id ASC;
+                """,
+                (tk,),
+            ).fetchall()
+            for pl in p_links:
+                pid = str(pl["preset_id"])
+                if pid in seen_preset_ids:
+                    continue
+                seen_preset_ids.add(pid)
+                if s_is_wild:
+                    p_entries = conn.execute(
+                        """
+                        SELECT source_lang, target_lang, source_term, target_term, dnt, note
+                        FROM glossary_preset_entries
+                        WHERE preset_id = ? AND target_lang IN (?, ?, '*', '')
+                        ORDER BY
+                            CASE
+                                WHEN target_lang = ? THEN 0
+                                WHEN target_lang = ? THEN 1
+                                ELSE 2
+                            END,
+                            source_term COLLATE NOCASE ASC;
+                        """,
+                        (pid, t_lang, t_base, t_lang, t_base),
+                    ).fetchall()
+                else:
+                    p_entries = conn.execute(
+                        """
+                        SELECT source_lang, target_lang, source_term, target_term, dnt, note
+                        FROM glossary_preset_entries
+                        WHERE preset_id = ? AND target_lang IN (?, ?, '*', '')
+                          AND source_lang IN ('', '*', ?, ?)
+                        ORDER BY
+                            CASE
+                                WHEN target_lang = ? THEN 0
+                                WHEN target_lang = ? THEN 1
+                                ELSE 2
+                            END,
+                            source_term COLLATE NOCASE ASC;
+                        """,
+                        (pid, t_lang, t_base, s_lang, s_base, t_lang, t_base),
+                    ).fetchall()
+                for pe in p_entries:
+                    src_low = str(pe["source_term"]).lower()
+                    if src_low in seen_gl_sources:
+                        continue
+                    seen_gl_sources.add(src_low)
+                    g_rows.append({
+                        "source_lang": str(pe["source_lang"] or ""),
+                        "target_lang": str(pe["target_lang"] or "*"),
+                        "source_term": str(pe["source_term"]),
+                        "target_term": str(pe["target_term"] or ""),
+                        "dnt": bool(pe["dnt"]),
+                        "note": str(pe["note"] or ""),
+                        "trust_tier": "pinned",
+                        "season": 0,
+                        "_scope_priority": preset_scope_idx,
+                    })
+                if same_lang_repair:
+                    if s_is_wild:
+                        p_all = conn.execute(
+                            """
+                            SELECT source_lang, target_lang, source_term, target_term, dnt, note
+                            FROM glossary_preset_entries
+                            WHERE preset_id = ?
+                            ORDER BY source_term COLLATE NOCASE ASC;
+                            """,
+                            (pid,),
+                        ).fetchall()
+                    else:
+                        p_all = conn.execute(
+                            """
+                            SELECT source_lang, target_lang, source_term, target_term, dnt, note
+                            FROM glossary_preset_entries
+                            WHERE preset_id = ? AND source_lang IN ('', '*', ?, ?)
+                            ORDER BY source_term COLLATE NOCASE ASC;
+                            """,
+                            (pid, s_lang, s_base),
+                        ).fetchall()
+                    for pe in p_all:
+                        src_low = str(pe["source_term"]).lower()
+                        if src_low in banned_gl_sources:
+                            continue
+                        spelling_ref_rows.append({
+                            "source_lang": str(pe["source_lang"] or ""),
+                            "target_lang": str(pe["target_lang"] or "*"),
+                            "source_term": str(pe["source_term"]),
+                            "target_term": str(pe["target_term"] or ""),
+                            "dnt": bool(pe["dnt"]),
+                            "note": str(pe["note"] or ""),
+                            "trust_tier": "pinned",
+                        })
+                preset_scope_idx += 1
 
     aliases_by_entity: dict[int, list[dict[str, str]]] = {}
     for a in a_rows:
@@ -1092,6 +1198,7 @@ def build_context_pack(
             "dnt": bool(g["dnt"]),
             "note": g["note"] or "",
             "_rank": trust_rank(g["trust_tier"]),
+            "_scope_priority": int(g.get("_scope_priority", 0)) if isinstance(g, dict) else 0,
         }
         if is_hit:
             matched_glossary.append(entry_g)
@@ -1142,8 +1249,8 @@ def build_context_pack(
             else:
                 unmatched_glossary_fallback.append(entry_ref)
 
-    matched_glossary.sort(key=lambda x: (-x["_rank"], x["source"].lower()))
-    unmatched_glossary_fallback.sort(key=lambda x: (-x["_rank"], x["source"].lower()))
+    matched_glossary.sort(key=lambda x: (x.get("_scope_priority", 0), -x["_rank"], x["source"].lower()))
+    unmatched_glossary_fallback.sort(key=lambda x: (x.get("_scope_priority", 0), -x["_rank"], x["source"].lower()))
     unmatched_glossary_fallback = unmatched_glossary_fallback[:15]
 
     # 3. Match pairwise T/V register rules where at least one participant is active/core.

@@ -443,6 +443,83 @@
           </div>
         </div>
 
+        <div id="presets-section" class="section-block">
+          <div class="section-head">
+            <h2 class="section-title">Glossary Presets</h2>
+            <span id="count-presets" class="muted-count">0 attached</span>
+          </div>
+          <p class="helper-text">
+            Define reusable glossary presets once and attach them across multiple series, movies, or leagues. Title entries and league entries always take precedence over attached presets.
+          </p>
+          <div class="inline-form" aria-label="Attach glossary preset">
+            <div class="field-group grow">
+              <label for="preset-attach-select">Attach preset to this title</label>
+              <select id="preset-attach-select">
+                <option value="">Select a preset</option>
+              </select>
+            </div>
+            <div class="field-group narrow">
+              <label for="preset-attach-priority">Priority</label>
+              <input id="preset-attach-priority" type="number" min="0" max="100" value="0">
+            </div>
+            <button id="btn-attach-preset" type="button" class="btn btn-primary">Attach</button>
+          </div>
+          <div id="attached-presets-list" class="item-list"></div>
+
+          <div class="inline-form" aria-label="Create glossary preset">
+            <div class="field-group grow">
+              <label for="preset-new-name">New preset name</label>
+              <input id="preset-new-name" type="text" maxlength="80" placeholder="e.g. Anime Honorifics">
+            </div>
+            <div class="field-group narrow">
+              <label for="preset-new-tlang">Target language</label>
+              <input id="preset-new-tlang" type="text" maxlength="12" value="*" placeholder="* or hu">
+            </div>
+            <div class="field-group grow">
+              <label for="preset-new-desc">Description</label>
+              <input id="preset-new-desc" type="text" maxlength="240" placeholder="Optional notes">
+            </div>
+            <button id="btn-create-preset" type="button" class="btn btn-secondary">Create Preset</button>
+          </div>
+
+          <div id="preset-manager-wrap" class="hidden">
+            <div class="inline-form" aria-label="Manage preset entries">
+              <div class="field-group grow">
+                <label for="preset-manage-select">Edit preset</label>
+                <select id="preset-manage-select">
+                  <option value="">Select preset to edit</option>
+                </select>
+              </div>
+              <button id="btn-export-preset" type="button" class="btn btn-secondary">Export Preset</button>
+              <button id="btn-delete-preset" type="button" class="btn btn-danger">Delete Preset</button>
+            </div>
+            <div id="preset-entry-editor" class="hidden">
+              <div class="inline-form" aria-label="Add preset glossary entry">
+                <div class="field-group grow">
+                  <label for="pe-source">Source term</label>
+                  <input id="pe-source" type="text" maxlength="60" placeholder="e.g. senpai">
+                </div>
+                <div class="field-group grow">
+                  <label for="pe-target">Target term</label>
+                  <input id="pe-target" type="text" maxlength="60" placeholder="Canonical translation">
+                </div>
+                <div class="field-group narrow">
+                  <label for="pe-tlang">Target language</label>
+                  <input id="pe-tlang" type="text" maxlength="12" value="*" placeholder="*">
+                </div>
+                <div class="field-group check-group">
+                  <label class="checkbox-label">
+                    <input id="pe-dnt" type="checkbox">
+                    <span>Do not translate</span>
+                  </label>
+                </div>
+                <button id="btn-add-preset-entry" type="button" class="btn btn-primary">Add Term</button>
+              </div>
+              <div id="preset-entries-list" class="item-list"></div>
+            </div>
+          </div>
+        </div>
+
         <div class="section-block">
           <h2 class="section-title">Portable JSON Pack</h2>
           <div class="inline-form">

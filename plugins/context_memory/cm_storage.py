@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sqlite3
+import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -32,11 +33,16 @@ from cm_security import (
 )
 
 DB_FILENAME = "context_memory.sqlite"
-SCHEMA_VERSION = "3"
+SCHEMA_VERSION = "4"
 PACK_SCHEMA = "bazarr.context_memory.pack.v1"
 
 MAX_ENTITIES_PER_TITLE = 500
 MAX_FACT_CARDS_PER_TITLE = 300
+MAX_PRESETS = 100
+MAX_PRESET_ENTRIES = 300
+MAX_PRESETS_PER_PACK = 20
+MAX_PRESET_NAME_CHARS = 80
+MAX_PRESET_DESC_CHARS = 240
 
 WARN_BYTES = 40 * 1024 * 1024      # 40 MiB warning threshold
 LIMIT_BYTES = 50 * 1024 * 1024     # 50 MiB auto-compaction trigger
@@ -424,6 +430,38 @@ CREATE TABLE IF NOT EXISTS job_results (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS glossary_presets (
+    preset_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    description TEXT NOT NULL DEFAULT '',
+    source_lang TEXT NOT NULL DEFAULT '',
+    target_lang TEXT NOT NULL DEFAULT '*',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS glossary_preset_entries (
+    entry_id TEXT PRIMARY KEY,
+    preset_id TEXT NOT NULL REFERENCES glossary_presets(preset_id) ON DELETE CASCADE,
+    source_lang TEXT NOT NULL DEFAULT '',
+    target_lang TEXT NOT NULL DEFAULT '*',
+    source_term TEXT NOT NULL,
+    target_term TEXT NOT NULL DEFAULT '',
+    dnt INTEGER NOT NULL DEFAULT 0,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(preset_id, source_lang, target_lang, source_term COLLATE NOCASE)
+);
+
+CREATE TABLE IF NOT EXISTS title_preset_links (
+    title_key TEXT NOT NULL REFERENCES titles(title_key) ON DELETE CASCADE,
+    preset_id TEXT NOT NULL REFERENCES glossary_presets(preset_id) ON DELETE CASCADE,
+    priority INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (title_key, preset_id)
+);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS fact_cards_fts_u61 USING fts5(
     title_key UNINDEXED,
     card_id UNINDEXED,
@@ -447,6 +485,8 @@ CREATE INDEX IF NOT EXISTS idx_register_title_lang ON register_rules(title_key, 
 CREATE INDEX IF NOT EXISTS idx_facts_title_tier ON fact_cards(title_key, trust_tier, season_from);
 CREATE INDEX IF NOT EXISTS idx_vectors_title_model ON fact_vectors(title_key, embed_model);
 CREATE INDEX IF NOT EXISTS idx_prov_title_sha ON provenance(title_key, source_sub_sha256);
+CREATE INDEX IF NOT EXISTS idx_preset_entries_preset ON glossary_preset_entries(preset_id, target_lang);
+CREATE INDEX IF NOT EXISTS idx_title_preset_links_title ON title_preset_links(title_key, priority, preset_id);
 """
 
 
@@ -2516,9 +2556,12 @@ class ContextMemoryStore:
             for pg in parent_data.get("glossary") or []:
                 if pg["trust_tier"] in ("banned", "candidate"):
                     continue
+                if pg.get("inherited_kind") == "preset":
+                    continue
                 if (pg["source_term"].lower(), pg["target_lang"], int(pg.get("season") or 0)) not in local_gl_keys:
                     inherited_g = dict(pg)
                     inherited_g["inherited"] = True
+                    inherited_g["inherited_kind"] = "league"
                     inherited_g["inherited_from"] = parent_key
                     glossary.append(inherited_g)
 
@@ -2541,6 +2584,77 @@ class ContextMemoryStore:
                     inherited_f["inherited"] = True
                     inherited_f["inherited_from"] = parent_key
                     fact_cards.append(inherited_f)
+
+        # Merge attached Glossary Presets after Title and League entries (Title > League > Preset priority).
+        attached_presets = self.list_title_presets(title_key, include_entries=True)
+        available_presets = self.list_presets(include_entries=False)
+        preset_chain = list(attached_presets)
+        if parent_key and parent_key != title_key:
+            attached_ids = {p["preset_id"] for p in preset_chain}
+            for lp in self.list_title_presets(parent_key, include_entries=True):
+                if lp["preset_id"] not in attached_ids:
+                    preset_chain.append(lp)
+
+        banned_gl_terms_all = {
+            g["source_term"].lower() for g in glossary if g.get("trust_tier") == "banned"
+        }
+        seen_preset_gl_keys = {
+            (g["source_term"].lower(), str(g.get("target_lang") or "*"))
+            for g in glossary
+            if g.get("trust_tier") != "candidate"
+        }
+        seen_preset_gl_terms_filtered = {
+            g["source_term"].lower()
+            for g in glossary
+            if g.get("trust_tier") != "candidate"
+        }
+        t_filter_norm = normalize_lang(target_lang) if target_lang else ""
+        t_filter_base = t_filter_norm.split("-", 1)[0].lower() if t_filter_norm else ""
+        for preset in preset_chain:
+            p_id = preset["preset_id"]
+            p_name = preset["name"]
+            p_prio = int(preset.get("priority") or 0)
+            for pe in preset.get("entries") or []:
+                src_low = str(pe["source_term"]).lower()
+                if src_low in banned_gl_terms_all:
+                    continue
+                eff_tlang = str(pe.get("target_lang") or "*")
+                if t_filter_norm and eff_tlang not in ("*", t_filter_norm, t_filter_base):
+                    continue
+                if t_filter_norm:
+                    if src_low in seen_preset_gl_terms_filtered:
+                        continue
+                    seen_preset_gl_terms_filtered.add(src_low)
+                else:
+                    dedup_key = (src_low, eff_tlang)
+                    if dedup_key in seen_preset_gl_keys:
+                        continue
+                    seen_preset_gl_keys.add(dedup_key)
+                glossary.append({
+                    "id": pe["entry_id"],
+                    "entry_id": pe["entry_id"],
+                    "source_lang": pe["source_lang"],
+                    "target_lang": eff_tlang,
+                    "source_term": pe["source_term"],
+                    "target_term": pe["target_term"],
+                    "dnt": bool(pe["dnt"]),
+                    "note": pe["note"] or None,
+                    "season": 0,
+                    "trust_tier": "pinned",
+                    "inherited": True,
+                    "inherited_kind": "preset",
+                    "inherited_from": p_id,
+                    "preset_id": p_id,
+                    "preset_name": p_name,
+                    "preset_priority": p_prio,
+                    "provenance": {
+                        "origin": "preset",
+                        "source_kind": "glossary_preset",
+                        "model_id": None,
+                        "stale": False,
+                        "source_sub_sha256": None,
+                    },
+                })
 
         # Collect distinct non-zero seasons/years across own + inherited entries before optional season filtering.
         seasons_set: set[int] = set()
@@ -2582,6 +2696,10 @@ class ContextMemoryStore:
             "parent_title_key": parent_key or None,
             "linked_league": linked_league,
             "available_leagues": available_leagues,
+            "attached_presets": [
+                {k: v for k, v in p.items() if k != "entries"} for p in attached_presets
+            ],
+            "available_presets": available_presets,
             "available_seasons": available_seasons,
             "drift": drift,
             "external_bindings": [dict(x) for x in ext_rows],
@@ -2948,6 +3066,8 @@ class ContextMemoryStore:
 
         glossary_out = []
         for g in data["glossary"]:
+            if g.get("inherited_kind") == "preset":
+                continue
             entry = {
                 "source_lang": g["source_lang"],
                 "target_lang": g["target_lang"],
@@ -3015,6 +3135,32 @@ class ContextMemoryStore:
             else {}
         )
 
+        presets_out = []
+        for p in self.list_title_presets(title_key, include_entries=True):
+            p_entries = []
+            for pe in p.get("entries") or []:
+                ok_src, _ = validate_no_injection(pe["source_term"])
+                ok_tgt = True if pe["dnt"] else validate_no_injection(pe["target_term"])[0]
+                ok_note = True if not pe["note"] else validate_no_injection(pe["note"])[0]
+                if not (ok_src and ok_tgt and ok_note):
+                    continue
+                p_entries.append({
+                    "source_lang": pe["source_lang"],
+                    "target_lang": pe["target_lang"],
+                    "source_term": pe["source_term"],
+                    "target_term": pe["target_term"],
+                    "dnt": bool(pe["dnt"]),
+                    "note": pe["note"] or "",
+                })
+            presets_out.append({
+                "name": p["name"],
+                "description": p["description"],
+                "source_lang": p["source_lang"],
+                "target_lang": p["target_lang"],
+                "priority": int(p.get("priority") or 0),
+                "entries": p_entries,
+            })
+
         return {
             "schema": PACK_SCHEMA,
             "version": "1",
@@ -3027,6 +3173,7 @@ class ContextMemoryStore:
             "relationships": registers_out,
             "registers": registers_out,
             "fact_cards": cards_out,
+            "presets": presets_out,
             "provenance": [],
         }
 
@@ -3039,7 +3186,7 @@ class ContextMemoryStore:
             return {"ok": False, "error": f"unsupported_pack_schema:{schema}", "imported": {}, "warnings": []}
 
         warnings: list[str] = []
-        counts = {"entities": 0, "glossary": 0, "registers": 0, "fact_cards": 0}
+        counts = {"entities": 0, "glossary": 0, "registers": 0, "fact_cards": 0, "presets": 0, "preset_entries": 0}
         # All imported pack entries land in candidate quarantine with origin="external_pack"
         # so untrusted community packs never bypass user review or overwrite pinned items.
         for e in pack.get("entities") or []:
@@ -3130,7 +3277,604 @@ class ContextMemoryStore:
             else:
                 warnings.append("rejected_invalid_fact_card")
 
+        raw_presets = pack.get("presets")
+        if isinstance(raw_presets, list) and raw_presets:
+            for raw_p in raw_presets[:MAX_PRESETS_PER_PACK]:
+                if not isinstance(raw_p, dict):
+                    warnings.append("rejected_invalid_preset")
+                    continue
+                p_name = clean_text(str(raw_p.get("name") or ""), max_chars=MAX_PRESET_NAME_CHARS)
+                if p_name and not validate_no_injection(p_name)[0]:
+                    warnings.append("rejected_invalid_preset")
+                    continue
+                p_tlang = self._normalize_preset_target_lang(
+                    raw_p.get("target_lang") or raw_p.get("target_language") or "*"
+                )
+                p_slang = self._normalize_preset_source_lang(
+                    raw_p.get("source_lang") or raw_p.get("source_language") or ""
+                )
+                raw_entries = raw_p.get("entries")
+                if not isinstance(raw_entries, list):
+                    continue
+                for raw_e in raw_entries[:MAX_PRESET_ENTRIES]:
+                    if not isinstance(raw_e, dict):
+                        warnings.append("rejected_invalid_preset_entry")
+                        continue
+                    eff_tlang = self._normalize_preset_target_lang(
+                        raw_e.get("target_lang")
+                        if raw_e.get("target_lang") is not None
+                        else (raw_e.get("target_language") if raw_e.get("target_language") is not None else p_tlang)
+                    )
+                    eff_slang = self._normalize_preset_source_lang(
+                        raw_e.get("source_lang")
+                        if raw_e.get("source_lang") is not None
+                        else (raw_e.get("source_language") if raw_e.get("source_language") is not None else p_slang)
+                    )
+                    raw_note = clean_text(str(raw_e.get("note") or raw_e.get("notes") or ""), max_chars=MAX_NOTE_CHARS)
+                    if p_name:
+                        prefix = f"Preset {p_name}"
+                        combined_note = f"{prefix}: {raw_note}" if raw_note else prefix
+                    else:
+                        combined_note = raw_note
+                    gid = self.upsert_glossary_rule(
+                        title_key,
+                        str(raw_e.get("source_term") or ""),
+                        eff_tlang,
+                        target_term=str(raw_e.get("target_term") or ""),
+                        source_lang=eff_slang,
+                        dnt=bool(raw_e.get("dnt", raw_e.get("do_not_translate", False))),
+                        note=clean_text(combined_note, max_chars=MAX_NOTE_CHARS),
+                        trust_tier="candidate",
+                        origin="external_pack",
+                        source_kind="pack_import",
+                        scope_season=0,
+                    )
+                    if gid is not None:
+                        counts["glossary"] += 1
+                        counts["preset_entries"] += 1
+                    else:
+                        warnings.append("rejected_invalid_preset_entry")
+            if len(raw_presets) > MAX_PRESETS_PER_PACK:
+                warnings.append("truncated_presets_limit")
+
         return {"ok": True, "imported": counts, "warnings": sorted(set(warnings))}
+
+    # ------------------------------------------------------------------ reusable glossary presets
+
+    @staticmethod
+    def _normalize_preset_target_lang(code: str | None) -> str:
+        raw = str(code or "").strip()
+        if not raw or raw in ("*", "any", "all"):
+            return "*"
+        return normalize_lang(raw) or "*"
+
+    @staticmethod
+    def _normalize_preset_source_lang(code: str | None) -> str:
+        raw = str(code or "").strip()
+        if not raw or raw in ("*", "any", "all"):
+            return ""
+        return normalize_lang(raw)
+
+    def _serialize_preset_row(
+        self,
+        conn: sqlite3.Connection,
+        row: sqlite3.Row,
+        *,
+        include_entries: bool = True,
+        priority: int | None = None,
+    ) -> dict[str, Any]:
+        pid = str(row["preset_id"])
+        entry_rows = conn.execute(
+            """
+            SELECT entry_id, preset_id, source_lang, target_lang, source_term, target_term, dnt, note, created_at, updated_at
+            FROM glossary_preset_entries
+            WHERE preset_id = ?
+            ORDER BY target_lang ASC, source_term COLLATE NOCASE ASC;
+            """,
+            (pid,),
+        ).fetchall()
+        attached_count = conn.execute(
+            "SELECT count(*) FROM title_preset_links WHERE preset_id = ?;",
+            (pid,),
+        ).fetchone()[0]
+        obj: dict[str, Any] = {
+            "preset_id": pid,
+            "name": str(row["name"]),
+            "description": str(row["description"] or ""),
+            "source_lang": str(row["source_lang"] or ""),
+            "target_lang": str(row["target_lang"] or "*"),
+            "entries_count": len(entry_rows),
+            "attached_titles_count": int(attached_count),
+            "created_at": str(row["created_at"] or ""),
+            "updated_at": str(row["updated_at"] or ""),
+        }
+        if priority is not None:
+            obj["priority"] = int(priority)
+        if include_entries:
+            obj["entries"] = [
+                {
+                    "entry_id": str(er["entry_id"]),
+                    "preset_id": str(er["preset_id"]),
+                    "source_lang": str(er["source_lang"] or ""),
+                    "target_lang": str(er["target_lang"] or "*"),
+                    "source_term": str(er["source_term"]),
+                    "target_term": str(er["target_term"] or ""),
+                    "dnt": bool(er["dnt"]),
+                    "note": str(er["note"] or ""),
+                    "created_at": str(er["created_at"] or ""),
+                    "updated_at": str(er["updated_at"] or ""),
+                }
+                for er in entry_rows
+            ]
+        return obj
+
+    def create_preset(
+        self,
+        name: str,
+        *,
+        description: str = "",
+        target_lang: str = "*",
+        source_lang: str = "",
+        preset_id: str | None = None,
+    ) -> dict[str, Any]:
+        clean_name = clean_text(name, max_chars=MAX_PRESET_NAME_CHARS)
+        ok_n, reason_n = validate_no_injection(clean_name)
+        if not ok_n:
+            raise ValueError(f"Invalid preset name: {reason_n}")
+        clean_desc = clean_text(description, max_chars=MAX_PRESET_DESC_CHARS)
+        if clean_desc:
+            ok_d, reason_d = validate_no_injection(clean_desc)
+            if not ok_d:
+                raise ValueError(f"Invalid preset description: {reason_d}")
+        norm_t = self._normalize_preset_target_lang(target_lang)
+        norm_s = self._normalize_preset_source_lang(source_lang)
+        pid = clean_text(preset_id or "", max_chars=64) or f"preset_{uuid.uuid4().hex[:12]}"
+        now = _now_iso()
+        with self.write_tx() as conn:
+            total = conn.execute("SELECT count(*) FROM glossary_presets;").fetchone()[0]
+            if total >= MAX_PRESETS:
+                raise ValueError(f"Preset limit reached ({MAX_PRESETS}).")
+            existing = conn.execute(
+                "SELECT preset_id FROM glossary_presets WHERE name = ? COLLATE NOCASE;",
+                (clean_name,),
+            ).fetchone()
+            if existing is not None:
+                raise ValueError(f"A preset named '{clean_name}' already exists.")
+            conn.execute(
+                """
+                INSERT INTO glossary_presets(preset_id, name, description, source_lang, target_lang, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?);
+                """,
+                (pid, clean_name, clean_desc, norm_s, norm_t, now, now),
+            )
+            row = conn.execute("SELECT * FROM glossary_presets WHERE preset_id = ?;", (pid,)).fetchone()
+            return self._serialize_preset_row(conn, row, include_entries=True)
+
+    def get_preset(self, preset_id: str, *, include_entries: bool = True) -> dict[str, Any] | None:
+        pid = clean_text(preset_id, max_chars=64)
+        if not pid:
+            return None
+        with self.read_conn() as conn:
+            row = conn.execute("SELECT * FROM glossary_presets WHERE preset_id = ?;", (pid,)).fetchone()
+            if row is None:
+                return None
+            return self._serialize_preset_row(conn, row, include_entries=include_entries)
+
+    def list_presets(self, *, include_entries: bool = True) -> list[dict[str, Any]]:
+        with self.read_conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM glossary_presets ORDER BY name COLLATE NOCASE ASC, preset_id ASC;"
+            ).fetchall()
+            return [self._serialize_preset_row(conn, r, include_entries=include_entries) for r in rows]
+
+    def update_preset(
+        self,
+        preset_id: str,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+        target_lang: str | None = None,
+        source_lang: str | None = None,
+    ) -> dict[str, Any] | None:
+        pid = clean_text(preset_id, max_chars=64)
+        if not pid:
+            return None
+        now = _now_iso()
+        with self.write_tx() as conn:
+            existing = conn.execute("SELECT * FROM glossary_presets WHERE preset_id = ?;", (pid,)).fetchone()
+            if existing is None:
+                return None
+            new_name = str(existing["name"])
+            if name is not None:
+                clean_name = clean_text(name, max_chars=MAX_PRESET_NAME_CHARS)
+                ok_n, reason_n = validate_no_injection(clean_name)
+                if not ok_n:
+                    raise ValueError(f"Invalid preset name: {reason_n}")
+                dup = conn.execute(
+                    "SELECT preset_id FROM glossary_presets WHERE name = ? COLLATE NOCASE AND preset_id != ?;",
+                    (clean_name, pid),
+                ).fetchone()
+                if dup is not None:
+                    raise ValueError(f"A preset named '{clean_name}' already exists.")
+                new_name = clean_name
+            new_desc = str(existing["description"] or "")
+            if description is not None:
+                clean_desc = clean_text(description, max_chars=MAX_PRESET_DESC_CHARS)
+                if clean_desc:
+                    ok_d, reason_d = validate_no_injection(clean_desc)
+                    if not ok_d:
+                        raise ValueError(f"Invalid preset description: {reason_d}")
+                new_desc = clean_desc
+            new_t = (
+                self._normalize_preset_target_lang(target_lang)
+                if target_lang is not None
+                else str(existing["target_lang"] or "*")
+            )
+            new_s = (
+                self._normalize_preset_source_lang(source_lang)
+                if source_lang is not None
+                else str(existing["source_lang"] or "")
+            )
+            conn.execute(
+                """
+                UPDATE glossary_presets
+                SET name = ?, description = ?, source_lang = ?, target_lang = ?, updated_at = ?
+                WHERE preset_id = ?;
+                """,
+                (new_name, new_desc, new_s, new_t, now, pid),
+            )
+            row = conn.execute("SELECT * FROM glossary_presets WHERE preset_id = ?;", (pid,)).fetchone()
+            return self._serialize_preset_row(conn, row, include_entries=True)
+
+    def delete_preset(self, preset_id: str) -> bool:
+        pid = clean_text(preset_id, max_chars=64)
+        if not pid:
+            return False
+        with self.write_tx() as conn:
+            cur = conn.execute("DELETE FROM glossary_presets WHERE preset_id = ?;", (pid,))
+            return cur.rowcount > 0
+
+    def upsert_preset_entry(
+        self,
+        preset_id: str,
+        source_term: str,
+        *,
+        target_term: str = "",
+        target_lang: str | None = None,
+        source_lang: str | None = None,
+        dnt: bool = False,
+        note: str = "",
+        entry_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        pid = clean_text(preset_id, max_chars=64)
+        if not pid:
+            return None
+        clean_src = clean_text(source_term, max_chars=MAX_NAME_CHARS)
+        ok_src, _ = validate_no_injection(clean_src)
+        if not ok_src:
+            return None
+        clean_tgt = clean_text(target_term, max_chars=MAX_NAME_CHARS)
+        if dnt:
+            clean_tgt = clean_tgt or clean_src
+        else:
+            ok_tgt, _ = validate_no_injection(clean_tgt)
+            if not ok_tgt:
+                return None
+        clean_note = clean_text(note, max_chars=MAX_NOTE_CHARS)
+        if clean_note:
+            ok_note, _ = validate_no_injection(clean_note)
+            if not ok_note:
+                return None
+        now = _now_iso()
+        with self.write_tx() as conn:
+            p_row = conn.execute("SELECT * FROM glossary_presets WHERE preset_id = ?;", (pid,)).fetchone()
+            if p_row is None:
+                return None
+            eff_t = (
+                self._normalize_preset_target_lang(target_lang)
+                if target_lang is not None and str(target_lang).strip() != ""
+                else str(p_row["target_lang"] or "*")
+            )
+            eff_s = (
+                self._normalize_preset_source_lang(source_lang)
+                if source_lang is not None
+                else str(p_row["source_lang"] or "")
+            )
+            existing = None
+            if entry_id:
+                existing = conn.execute(
+                    "SELECT * FROM glossary_preset_entries WHERE entry_id = ? AND preset_id = ?;",
+                    (clean_text(entry_id, max_chars=64), pid),
+                ).fetchone()
+            if existing is None:
+                existing = conn.execute(
+                    """
+                    SELECT * FROM glossary_preset_entries
+                    WHERE preset_id = ? AND source_lang = ? AND target_lang = ? AND source_term = ? COLLATE NOCASE;
+                    """,
+                    (pid, eff_s, eff_t, clean_src),
+                ).fetchone()
+            if existing is not None:
+                eid = str(existing["entry_id"])
+                conn.execute(
+                    """
+                    UPDATE glossary_preset_entries
+                    SET source_lang = ?, target_lang = ?, source_term = ?, target_term = ?, dnt = ?, note = ?, updated_at = ?
+                    WHERE entry_id = ? AND preset_id = ?;
+                    """,
+                    (eff_s, eff_t, clean_src, clean_tgt, 1 if dnt else 0, clean_note, now, eid, pid),
+                )
+            else:
+                cnt = conn.execute(
+                    "SELECT count(*) FROM glossary_preset_entries WHERE preset_id = ?;",
+                    (pid,),
+                ).fetchone()[0]
+                if cnt >= MAX_PRESET_ENTRIES:
+                    raise ValueError(f"Preset entry limit reached ({MAX_PRESET_ENTRIES}).")
+                eid = f"pentry_{uuid.uuid4().hex[:12]}"
+                conn.execute(
+                    """
+                    INSERT INTO glossary_preset_entries(
+                        entry_id, preset_id, source_lang, target_lang, source_term, target_term, dnt, note, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    (eid, pid, eff_s, eff_t, clean_src, clean_tgt, 1 if dnt else 0, clean_note, now, now),
+                )
+            conn.execute("UPDATE glossary_presets SET updated_at = ? WHERE preset_id = ?;", (now, pid))
+            out_row = conn.execute(
+                "SELECT * FROM glossary_preset_entries WHERE entry_id = ?;",
+                (eid,),
+            ).fetchone()
+            return {
+                "entry_id": str(out_row["entry_id"]),
+                "preset_id": str(out_row["preset_id"]),
+                "source_lang": str(out_row["source_lang"] or ""),
+                "target_lang": str(out_row["target_lang"] or "*"),
+                "source_term": str(out_row["source_term"]),
+                "target_term": str(out_row["target_term"] or ""),
+                "dnt": bool(out_row["dnt"]),
+                "note": str(out_row["note"] or ""),
+                "created_at": str(out_row["created_at"] or ""),
+                "updated_at": str(out_row["updated_at"] or ""),
+            }
+
+    def delete_preset_entry(self, preset_id: str, entry_id: str) -> bool:
+        pid = clean_text(preset_id, max_chars=64)
+        eid = clean_text(entry_id, max_chars=64)
+        if not pid or not eid:
+            return False
+        now = _now_iso()
+        with self.write_tx() as conn:
+            cur = conn.execute(
+                "DELETE FROM glossary_preset_entries WHERE preset_id = ? AND entry_id = ?;",
+                (pid, eid),
+            )
+            if cur.rowcount > 0:
+                conn.execute("UPDATE glossary_presets SET updated_at = ? WHERE preset_id = ?;", (now, pid))
+                return True
+            return False
+
+    def attach_preset(self, title_key: str, preset_id: str, *, priority: int = 0) -> dict[str, Any]:
+        pid = clean_text(preset_id, max_chars=64)
+        prio = max(0, min(1000, int(priority)))
+        now = _now_iso()
+        with self.write_tx() as conn:
+            t_exists = conn.execute("SELECT 1 FROM titles WHERE title_key = ?;", (title_key,)).fetchone()
+            if t_exists is None:
+                return {"ok": False, "error": "title_not_found"}
+            p_exists = conn.execute("SELECT name FROM glossary_presets WHERE preset_id = ?;", (pid,)).fetchone()
+            if p_exists is None:
+                return {"ok": False, "error": "preset_not_found"}
+            conn.execute(
+                """
+                INSERT INTO title_preset_links(title_key, preset_id, priority, created_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(title_key, preset_id) DO UPDATE SET priority = excluded.priority;
+                """,
+                (title_key, pid, prio, now),
+            )
+            return {
+                "ok": True,
+                "title_key": title_key,
+                "preset_id": pid,
+                "preset_name": str(p_exists["name"]),
+                "priority": prio,
+            }
+
+    def detach_preset(self, title_key: str, preset_id: str) -> bool:
+        pid = clean_text(preset_id, max_chars=64)
+        if not pid:
+            return False
+        with self.write_tx() as conn:
+            cur = conn.execute(
+                "DELETE FROM title_preset_links WHERE title_key = ? AND preset_id = ?;",
+                (title_key, pid),
+            )
+            return cur.rowcount > 0
+
+    def list_title_presets(self, title_key: str, *, include_entries: bool = True) -> list[dict[str, Any]]:
+        with self.read_conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT gp.*, tpl.priority AS link_priority
+                FROM title_preset_links tpl
+                JOIN glossary_presets gp ON gp.preset_id = tpl.preset_id
+                WHERE tpl.title_key = ?
+                ORDER BY tpl.priority ASC, gp.preset_id ASC;
+                """,
+                (title_key,),
+            ).fetchall()
+            return [
+                self._serialize_preset_row(
+                    conn,
+                    r,
+                    include_entries=include_entries,
+                    priority=int(r["link_priority"] or 0),
+                )
+                for r in rows
+            ]
+
+    def export_preset_pack(self, preset_id: str | None = None) -> dict[str, Any]:
+        """Export one or all Glossary Presets inside a bazarr.context_memory.pack.v1 JSON pack."""
+        if preset_id:
+            p = self.get_preset(preset_id, include_entries=True)
+            presets = [p] if p is not None else []
+        else:
+            presets = self.list_presets(include_entries=True)
+        presets_out = []
+        for p in presets:
+            entries_out = []
+            for pe in p.get("entries") or []:
+                ok_src, _ = validate_no_injection(pe["source_term"])
+                ok_tgt = True if pe["dnt"] else validate_no_injection(pe["target_term"])[0]
+                ok_note = True if not pe["note"] else validate_no_injection(pe["note"])[0]
+                if not (ok_src and ok_tgt and ok_note):
+                    continue
+                entries_out.append({
+                    "source_lang": pe["source_lang"],
+                    "target_lang": pe["target_lang"],
+                    "source_term": pe["source_term"],
+                    "target_term": pe["target_term"],
+                    "dnt": bool(pe["dnt"]),
+                    "note": pe["note"] or "",
+                })
+            presets_out.append({
+                "name": p["name"],
+                "description": p["description"],
+                "source_lang": p["source_lang"],
+                "target_lang": p["target_lang"],
+                "entries": entries_out,
+            })
+        return {
+            "schema": PACK_SCHEMA,
+            "version": "1",
+            "kind": "glossary_presets",
+            "exported_at": _now_iso(),
+            "presets": presets_out,
+        }
+
+    def _disambiguate_preset_name(self, base_name: str) -> str:
+        """Return a unique preset name without overwriting an existing curated preset."""
+        with self.read_conn() as conn:
+            for idx in range(1, MAX_PRESETS + 2):
+                suffix = " (imported)" if idx == 1 else f" (imported {idx})"
+                max_base = max(1, MAX_PRESET_NAME_CHARS - len(suffix))
+                candidate = f"{base_name[:max_base].rstrip()}{suffix}"
+                hit = conn.execute(
+                    "SELECT 1 FROM glossary_presets WHERE name = ? COLLATE NOCASE;",
+                    (candidate,),
+                ).fetchone()
+                if hit is None:
+                    return candidate
+        raise ValueError("Unable to allocate unique preset name.")
+
+    def import_preset_pack(
+        self,
+        pack: dict[str, Any],
+        *,
+        attach_title_key: str | None = None,
+        overwrite: bool = False,
+    ) -> dict[str, Any]:
+        """Validate and import Glossary Presets from a bazarr.context_memory.pack.v1 pack.
+
+        Never overwrites an existing preset on name collision unless ``overwrite=True`` is explicitly passed;
+        by default creates a disambiguated copy (e.g. ``<name> (imported)``).
+        """
+        if not isinstance(pack, dict):
+            return {"ok": False, "error": "pack_must_be_object", "imported": {}, "warnings": []}
+        schema = pack.get("schema")
+        if schema and schema != PACK_SCHEMA:
+            return {"ok": False, "error": f"unsupported_pack_schema:{schema}", "imported": {}, "warnings": []}
+        raw_presets = pack.get("presets")
+        if not isinstance(raw_presets, list):
+            return {"ok": False, "error": "presets_must_be_list", "imported": {}, "warnings": []}
+
+        warnings: list[str] = []
+        imported_presets = 0
+        imported_entries = 0
+        preset_ids: list[str] = []
+
+        for idx, raw_p in enumerate(raw_presets[:MAX_PRESETS_PER_PACK]):
+            if not isinstance(raw_p, dict):
+                warnings.append("rejected_invalid_preset")
+                continue
+            raw_name = clean_text(str(raw_p.get("name") or ""), max_chars=MAX_PRESET_NAME_CHARS)
+            ok_n, _ = validate_no_injection(raw_name)
+            if not ok_n:
+                warnings.append("rejected_invalid_preset")
+                continue
+            raw_desc = clean_text(str(raw_p.get("description") or ""), max_chars=MAX_PRESET_DESC_CHARS)
+            if raw_desc and not validate_no_injection(raw_desc)[0]:
+                warnings.append("rejected_invalid_preset")
+                continue
+            p_tlang = self._normalize_preset_target_lang(raw_p.get("target_lang") or raw_p.get("target_language") or "*")
+            p_slang = self._normalize_preset_source_lang(raw_p.get("source_lang") or raw_p.get("source_language") or "")
+
+            with self.read_conn() as conn:
+                existing = conn.execute(
+                    "SELECT preset_id FROM glossary_presets WHERE name = ? COLLATE NOCASE;",
+                    (raw_name,),
+                ).fetchone()
+            if existing is not None and overwrite:
+                pid = str(existing["preset_id"])
+            else:
+                target_name = self._disambiguate_preset_name(raw_name) if existing is not None else raw_name
+                if existing is not None:
+                    warnings.append("renamed_colliding_preset")
+                try:
+                    created = self.create_preset(
+                        target_name,
+                        description=raw_desc,
+                        target_lang=p_tlang,
+                        source_lang=p_slang,
+                    )
+                    pid = created["preset_id"]
+                except ValueError:
+                    warnings.append("rejected_invalid_preset")
+                    continue
+            imported_presets += 1
+            preset_ids.append(pid)
+
+            raw_entries = raw_p.get("entries")
+            if isinstance(raw_entries, list):
+                for raw_e in raw_entries[:MAX_PRESET_ENTRIES]:
+                    if not isinstance(raw_e, dict):
+                        warnings.append("rejected_invalid_preset_entry")
+                        continue
+                    try:
+                        saved = self.upsert_preset_entry(
+                            pid,
+                            str(raw_e.get("source_term") or ""),
+                            target_term=str(raw_e.get("target_term") or ""),
+                            target_lang=raw_e.get("target_lang") if raw_e.get("target_lang") is not None else p_tlang,
+                            source_lang=raw_e.get("source_lang") if raw_e.get("source_lang") is not None else p_slang,
+                            dnt=bool(raw_e.get("dnt", raw_e.get("do_not_translate", False))),
+                            note=str(raw_e.get("note") or raw_e.get("notes") or ""),
+                        )
+                    except ValueError:
+                        saved = None
+                    if saved is not None:
+                        imported_entries += 1
+                    else:
+                        warnings.append("rejected_invalid_preset_entry")
+
+            if attach_title_key:
+                raw_prio = raw_p.get("priority", idx)
+                try:
+                    prio_val = int(raw_prio)
+                except (TypeError, ValueError):
+                    prio_val = idx
+                self.attach_preset(attach_title_key, pid, priority=prio_val)
+
+        if len(raw_presets) > MAX_PRESETS_PER_PACK:
+            warnings.append("truncated_presets_limit")
+
+        return {
+            "ok": True,
+            "imported": {"presets": imported_presets, "preset_entries": imported_entries},
+            "preset_ids": preset_ids,
+            "warnings": sorted(set(warnings)),
+        }
 
     # ------------------------------------------------------------------ sports league metadata & linking
 
@@ -3318,11 +4062,13 @@ class ContextMemoryStore:
             glossary_count = conn.execute("SELECT count(*) FROM glossary_rules;").fetchone()[0]
             cards_count = conn.execute("SELECT count(*) FROM fact_cards;").fetchone()[0]
             vectors_count = conn.execute("SELECT count(*) FROM fact_vectors;").fetchone()[0]
+            presets_count = conn.execute("SELECT count(*) FROM glossary_presets;").fetchone()[0]
         return {
             "titles": titles_count,
             "entities": entities_count,
             "glossary": glossary_count,
             "fact_cards": cards_count,
             "fact_vectors": vectors_count,
+            "presets": presets_count,
             "storage": self.storage_status(),
         }
